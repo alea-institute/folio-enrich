@@ -105,8 +105,13 @@ class OWLUpdateManager:
         loop = asyncio.get_event_loop()
 
         # Step 1: Download + validate (ensure_owl_fresh handles atomic write)
-        from app.services.folio.owl_cache import ensure_owl_fresh
-        await loop.run_in_executor(None, ensure_owl_fresh)
+        from app.services.folio.owl_cache import ensure_owl_fresh, get_owl_status
+        content_changed = await loop.run_in_executor(None, ensure_owl_fresh)
+        if not content_changed:
+            self._status.update_available = False
+            self._status.last_check_at = datetime.now(timezone.utc).isoformat()
+            self._status.current_etag = get_owl_status().get("etag")
+            return None
 
         # Step 2: Wait for idle pipeline
         from app.storage.job_store import JobStore
@@ -142,7 +147,6 @@ class OWLUpdateManager:
             logger.warning("Embedding re-index failed after OWL update", exc_info=True)
 
         # Step 5: Update status
-        from app.services.folio.owl_cache import get_owl_status
         self._status.last_update_at = datetime.now(timezone.utc).isoformat()
         self._status.update_available = False
         self._status.current_etag = get_owl_status().get("etag")

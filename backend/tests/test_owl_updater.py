@@ -95,7 +95,7 @@ class TestApply:
         mock_emb_svc = MagicMock()
         mock_emb_svc.index_folio_labels = MagicMock()
 
-        with patch("app.services.folio.owl_cache.ensure_owl_fresh"), \
+        with patch("app.services.folio.owl_cache.ensure_owl_fresh", return_value=True), \
              patch("app.storage.job_store.JobStore", return_value=mock_store), \
              patch("app.services.folio.folio_service.FolioService.get_instance", return_value=mock_folio_svc), \
              patch("app.services.embedding.service.EmbeddingService.get_instance", return_value=mock_emb_svc), \
@@ -109,6 +109,33 @@ class TestApply:
         assert manager._status.update_available is False
         assert manager._status.last_update_at is not None
         assert manager._status.update_in_progress is False
+
+    @pytest.mark.asyncio
+    async def test_unchanged_owl_skips_idle_wait_reload_and_reindex(self):
+        manager = OWLUpdateManager.get_instance()
+        manager._status.update_available = True
+        mock_folio_svc = MagicMock()
+        mock_folio_svc._reload.return_value = {"concepts_before": 100, "concepts_after": 100}
+
+        with patch("app.services.folio.owl_cache.ensure_owl_fresh", return_value=False), \
+             patch("app.storage.job_store.JobStore") as store, \
+             patch("app.services.folio.folio_service.FolioService.get_instance", return_value=mock_folio_svc), \
+             patch("app.services.embedding.service.EmbeddingService.get_instance") as embedding, \
+             patch("app.services.embedding.service.build_embedding_index") as build_index, \
+             patch("app.services.folio.owl_cache.get_owl_content_hash", return_value="same-hash"), \
+             patch("app.services.folio.owl_cache.get_owl_status", return_value={"etag": "new"}):
+            store.return_value.count_active = AsyncMock(return_value=0)
+            result = await manager._do_apply()
+
+        mock_folio_svc._reload.assert_not_called()
+        store.assert_not_called()
+        embedding.assert_not_called()
+        build_index.assert_not_called()
+        assert result is None
+        assert manager._status.update_available is False
+        assert manager._status.last_check_at is not None
+        assert manager._status.current_etag == "new"
+        assert manager._status.last_update_at is None
 
     @pytest.mark.asyncio
     async def test_apply_prevents_concurrent(self):
