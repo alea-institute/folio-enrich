@@ -96,10 +96,6 @@ def _fetch_source_commit_date() -> str | None:
     return None
 
 
-def _owl_content_digest(content: bytes) -> str:
-    return hashlib.sha256(content).hexdigest()
-
-
 def get_owl_content_hash() -> str:
     """Return a SHA-256 hex digest (16 chars) of the cached OWL file.
 
@@ -107,19 +103,22 @@ def get_owl_content_hash() -> str:
     """
     if not _CACHE_FILE.exists():
         return ""
-    return _owl_content_digest(_CACHE_FILE.read_bytes())[:16]
+    return hashlib.sha256(_CACHE_FILE.read_bytes()).hexdigest()[:16]
+
+
+def _repair_legacy_etag(stored_etag: str) -> str:
+    if stored_etag.startswith('W/"') and not stored_etag[3:].endswith('"'):
+        return stored_etag + '"'
+    if '"' not in stored_etag:
+        return f'"{stored_etag}"'
+    return stored_etag
 
 
 def _conditional_headers(stored_etag: str | None) -> dict[str, str]:
     if not stored_etag or not _CACHE_FILE.exists():
         return {}
 
-    # Older metadata stripped quotes from strong tags and the closing quote from weak tags.
-    if stored_etag.startswith('W/"') and not stored_etag[3:].endswith('"'):
-        stored_etag += '"'
-    elif '"' not in stored_etag:
-        stored_etag = f'"{stored_etag}"'
-    return {"If-None-Match": stored_etag}
+    return {"If-None-Match": _repair_legacy_etag(stored_etag)}
 
 
 def check_owl_freshness() -> tuple[bool, str | None]:
@@ -220,11 +219,11 @@ def ensure_owl_fresh() -> bool:
         "owl_bytes": len(content),
     }
 
-    # Step 4: Rotate and write only when content changed
+    # Step 4: Rotate and write
     _CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
 
     if _CACHE_FILE.exists():
-        if _owl_content_digest(content) == _owl_content_digest(_CACHE_FILE.read_bytes()):
+        if _CACHE_FILE.stat().st_size == len(content) and _CACHE_FILE.read_bytes() == content:
             _save_metadata({**meta, **new_meta})
             logger.info("FOLIO OWL content is unchanged (etag: %s)", new_etag)
             return False
