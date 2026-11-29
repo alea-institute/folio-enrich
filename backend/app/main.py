@@ -32,7 +32,6 @@ async def _index_folio_embeddings() -> None:
         from app.services.embedding.service import EmbeddingService, build_embedding_index
         from app.services.ontology.registry import get_registry
 
-        # Ensure OWL cache is fresh before FOLIO init reads it
         loop = asyncio.get_event_loop()
         await loop.run_in_executor(None, ensure_owl_fresh)
 

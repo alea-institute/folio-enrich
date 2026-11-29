@@ -103,8 +103,22 @@ def get_owl_content_hash() -> str:
     """
     if not _CACHE_FILE.exists():
         return ""
-    content = _CACHE_FILE.read_bytes()
-    return hashlib.sha256(content).hexdigest()[:16]
+    return hashlib.sha256(_CACHE_FILE.read_bytes()).hexdigest()[:16]
+
+
+def _repair_legacy_etag(stored_etag: str) -> str:
+    if stored_etag.startswith('W/"') and not stored_etag[3:].endswith('"'):
+        return stored_etag + '"'
+    if '"' not in stored_etag:
+        return f'"{stored_etag}"'
+    return stored_etag
+
+
+def _conditional_headers(stored_etag: str | None) -> dict[str, str]:
+    if not stored_etag or not _CACHE_FILE.exists():
+        return {}
+
+    return {"If-None-Match": _repair_legacy_etag(stored_etag)}
 
 
 def check_owl_freshness() -> tuple[bool, str | None]:
@@ -113,11 +127,7 @@ def check_owl_freshness() -> tuple[bool, str | None]:
     Returns (False, None) on 304 or error (i.e. no update available).
     """
     meta = _load_metadata()
-    stored_etag = meta.get("etag")
-
-    headers: dict[str, str] = {}
-    if stored_etag and _CACHE_FILE.exists():
-        headers["If-None-Match"] = stored_etag
+    headers = _conditional_headers(meta.get("etag"))
 
     try:
         with httpx.Client(timeout=_REQUEST_TIMEOUT, follow_redirects=True) as client:
@@ -141,7 +151,7 @@ def check_owl_freshness() -> tuple[bool, str | None]:
         )
         return (False, None)
 
-    new_etag = head_resp.headers.get("etag", "").strip('"')
+    new_etag = head_resp.headers.get("etag", "")
     # Fetch source commit date from GitHub API
     _fetch_source_commit_date()
     return (True, new_etag)
@@ -151,22 +161,20 @@ class OWLDownloadError(RuntimeError):
     """Raised when the OWL file download or validation fails."""
 
 
-def ensure_owl_fresh() -> None:
+def ensure_owl_fresh() -> bool:
     """Check if the cached FOLIO OWL is up to date; download if stale.
 
     Uses HTTP conditional requests (ETag / If-None-Match) to avoid
     re-downloading the full ~18 MB file when nothing has changed.
+    Returns True when new content is written to the cache, False otherwise.
 
     Raises OWLDownloadError on network, HTTP, or XML validation failures
     so callers (e.g. OWLUpdateManager) can surface errors to the UI.
     """
     meta = _load_metadata()
-    stored_etag = meta.get("etag")
 
     # Step 1: HEAD request with conditional header
-    headers: dict[str, str] = {}
-    if stored_etag and _CACHE_FILE.exists():
-        headers["If-None-Match"] = stored_etag
+    headers = _conditional_headers(meta.get("etag"))
 
     try:
         with httpx.Client(timeout=_REQUEST_TIMEOUT, follow_redirects=True) as client:
@@ -178,14 +186,14 @@ def ensure_owl_fresh() -> None:
         logger.info("FOLIO OWL is up to date (304 Not Modified)")
         meta["checked_at"] = datetime.now(timezone.utc).isoformat()
         _save_metadata(meta)
-        return
+        return False
 
     if head_resp.status_code != 200:
         raise OWLDownloadError(
             f"OWL freshness HEAD returned unexpected status {head_resp.status_code}"
         )
 
-    new_etag = head_resp.headers.get("etag", "").strip('"')
+    new_etag = head_resp.headers.get("etag", "")
 
     # Step 2: Download the full OWL
     try:
@@ -205,10 +213,21 @@ def ensure_owl_fresh() -> None:
             f"Downloaded OWL failed XML validation — keeping previous version: {exc}"
         ) from exc
 
+    new_meta: dict = {
+        "etag": new_etag,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "owl_bytes": len(content),
+    }
+
     # Step 4: Rotate and write
     _CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
 
     if _CACHE_FILE.exists():
+        if _CACHE_FILE.stat().st_size == len(content) and _CACHE_FILE.read_bytes() == content:
+            _save_metadata({**meta, **new_meta})
+            logger.info("FOLIO OWL content is unchanged (etag: %s)", new_etag)
+            return False
+
         # Keep one-version backup
         if _PREVIOUS_FILE.exists():
             _PREVIOUS_FILE.unlink()
@@ -220,11 +239,6 @@ def ensure_owl_fresh() -> None:
 
     # Step 5: Update metadata (preserve source_last_modified if present)
     old_source = meta.get("source_last_modified")
-    new_meta: dict = {
-        "etag": new_etag,
-        "checked_at": datetime.now(timezone.utc).isoformat(),
-        "owl_bytes": len(content),
-    }
     if old_source:
         new_meta["source_last_modified"] = old_source
     _save_metadata(new_meta)
@@ -235,6 +249,7 @@ def ensure_owl_fresh() -> None:
 
     # Fetch source commit date from GitHub API (best effort)
     _fetch_source_commit_date()
+    return True
 
 
 def rollback_owl() -> None:
