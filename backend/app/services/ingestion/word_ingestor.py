@@ -35,7 +35,7 @@ class WordIngestor(IngestorBase):
         return self._extract_all_text(document)
 
     def _extract_all_text(self, document: DocxDocument) -> str:
-        """Gather every ``w:t`` text node, grouped by paragraph, in document order.
+        """Gather paragraph text and inline controls in document order.
 
         Iterating python-docx ``document.paragraphs`` skips paragraphs nested
         inside ``w:sdt``/``w:sdtContent`` (block-level content controls), so
@@ -86,6 +86,8 @@ class WordIngestor(IngestorBase):
                 if tag == f"{{{w}}}t":
                     if child.text:
                         parts.append(child.text)
+                elif tag == f"{{{w}}}noBreakHyphen":
+                    parts.append("\u2011")
                 elif tag == f"{{{w}}}tab":
                     parts.append("\t")
                 elif tag in (f"{{{w}}}br", f"{{{w}}}cr"):

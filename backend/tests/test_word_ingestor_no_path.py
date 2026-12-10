@@ -1,4 +1,4 @@
-"""WordIngestor must never treat request content as a server filesystem path.
+"""Regression tests for in-memory Word ingestion.
 
 python-docx's ``Document(x)`` opens ``x`` as a path when it is a str. The old
 fallback passed undecodable request content straight to it, so a body like
@@ -44,3 +44,27 @@ def test_valid_docx_still_ingests():
     d.save(buf)
     b64 = base64.b64encode(buf.getvalue()).decode()
     assert "tenant shall pay rent" in WordIngestor().ingest(DocumentInput(content=b64))
+
+
+def test_nonbreaking_hyphens_in_body_and_table_cell():
+    from docx import Document
+    from docx.oxml import OxmlElement
+
+    document = Document()
+    body = document.add_paragraph()
+    body.add_run("re")
+    body.add_run()._r.append(OxmlElement("w:noBreakHyphen"))
+    body.add_run("enter\tNext\nline")
+
+    cell = document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+    cell.add_run("co")
+    cell.add_run()._r.append(OxmlElement("w:noBreakHyphen"))
+    cell.add_run("operate")
+
+    buffer = io.BytesIO()
+    document.save(buffer)
+    content = base64.b64encode(buffer.getvalue()).decode()
+
+    assert WordIngestor().ingest(DocumentInput(content=content)) == (
+        "re\u2011enter\tNext\nline\n\nco\u2011operate"
+    )
