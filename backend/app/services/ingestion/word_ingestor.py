@@ -14,9 +14,7 @@ if TYPE_CHECKING:
 class WordIngestor(IngestorBase):
     # WordprocessingML main namespace
     _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-    # Markup Compatibility: Word writes each text box twice, in mc:Choice
-    # (DrawingML) and mc:Fallback (VML); read only the Choice copy.
-    _MC_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
+    _MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 
     def ingest(self, doc: DocumentInput) -> str:
         from docx import Document
@@ -60,13 +58,29 @@ class WordIngestor(IngestorBase):
 
         paragraphs: list[str] = []
         for para in body.iter(f"{{{w}}}p"):
-            if any(a.tag == self._MC_FALLBACK for a in para.iterancestors()):
-                continue  # duplicate VML copy of a text box
+            if self._skip_fallback_paragraph(para):
+                continue
             text = self._para_text(para)
             if text:
                 paragraphs.append(text)
 
         return "\n\n".join(paragraphs)
+
+    def _skip_fallback_paragraph(self, para) -> bool:
+        """Skip fallback paragraphs unless they supply an otherwise missing text box."""
+        w = self._W_NS
+        mc = self._MC_NS
+        for fallback in para.iterancestors(f"{{{mc}}}Fallback"):
+            alternate_content = fallback.getparent()
+            if (
+                alternate_content.tag != f"{{{mc}}}AlternateContent"
+                or next(para.iterancestors(f"{{{w}}}txbxContent"), None) is None
+                or alternate_content.find(
+                    f"./{{{mc}}}Choice//{{{w}}}txbxContent//{{{w}}}p"
+                ) is not None
+            ):
+                return True
+        return False
 
     def _para_text(self, para) -> str:
         """Collect a paragraph's text, skipping any descendant ``w:p``.
