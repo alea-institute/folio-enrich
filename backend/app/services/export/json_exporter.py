@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 
 from app.models.job import Job
-from app.services.export.base import ExporterBase, union_fields
+from app.services.export.base import ExporterBase, triple_link_fields, union_fields
 
 
 class JSONExporter(ExporterBase):
@@ -133,9 +133,7 @@ class JSONExporter(ExporterBase):
                         "normalized": t.normalized,
                         "confidence": t.confidence,
                         "source": t.source,
-                        "subject_links": [l.model_dump() for l in t.subject_links] or None,
-                        "predicate_links": [l.model_dump() for l in t.predicate_links] or None,
-                        "object_links": [l.model_dump() for l in t.object_links] or None,
+                        **triple_link_fields(t),
                     }.items()
                     if v is not None
                 }
