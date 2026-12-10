@@ -8,6 +8,7 @@ import re
 
 from app.models.document import DocumentInput
 from app.services.ingestion.base import IngestorBase
+from app.services.ingestion.html_ingestor import extract_html_text
 
 
 class EmailIngestor(IngestorBase):
@@ -49,14 +50,7 @@ class EmailIngestor(IngestorBase):
         if body is not None:
             body_content = body.get_content()
             if body.get_content_type() == "text/html":
-                # Strip HTML tags for plain text
-                try:
-                    from bs4 import BeautifulSoup
-                    soup = BeautifulSoup(body_content, "html.parser")
-                    body_content = soup.get_text(separator="\n")
-                except ImportError:
-                    import re
-                    body_content = re.sub(r"<[^>]+>", "", body_content)
+                body_content = extract_html_text(body_content)
             parts.append(body_content)
 
         return "\n".join(parts)
