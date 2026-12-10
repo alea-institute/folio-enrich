@@ -3,7 +3,7 @@ from __future__ import annotations
 import abc
 import json
 
-from app.models.annotation import UNION_CONCEPT_FIELDS
+from app.models.annotation import SPOTriple, UNION_CONCEPT_FIELDS
 from app.models.job import Job
 
 
@@ -17,6 +17,19 @@ def union_cells(concept) -> list:
         value = getattr(concept, key)
         cells.append(json.dumps(value) if isinstance(value, list) else value)
     return cells
+
+
+def triple_link_fields(triple: SPOTriple) -> dict[str, list[dict]]:
+    link_sets = {
+        "subject_links": triple.subject_links,
+        "predicate_links": triple.predicate_links,
+        "object_links": triple.object_links,
+    }
+    return {
+        key: [link.model_dump() for link in links]
+        for key, links in link_sets.items()
+        if links
+    }
 
 
 class ExporterBase(abc.ABC):

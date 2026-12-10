@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 
 from app.models.job import Job
-from app.services.export.base import ExporterBase, union_fields
+from app.services.export.base import ExporterBase, triple_link_fields, union_fields
 
 
 class JSONLExporter(ExporterBase):
@@ -88,6 +88,7 @@ class JSONLExporter(ExporterBase):
 
         # Triple records
         for t in job.result.triples:
+            links = triple_link_fields(t)
             record = {
                 "record_type": "triple",
                 "id": t.id,
@@ -99,7 +100,8 @@ class JSONLExporter(ExporterBase):
                 "normalized": t.normalized,
                 "confidence": t.confidence,
                 "source": t.source,
-                "has_folio_link": bool(t.subject_links or t.object_links or t.predicate_links),
+                "has_folio_link": bool(links),
+                **links,
             }
             lines.append(json.dumps(record))
 
