@@ -2,7 +2,14 @@ import json
 
 import pytest
 
-from app.models.annotation import Annotation, ConceptMatch, Span
+from app.models.annotation import (
+    Annotation,
+    ConceptMatch,
+    Individual,
+    IndividualClassLink,
+    PropertyAnnotation,
+    Span,
+)
 from app.models.job import Job
 from app.services.export.brat_exporter import BratExporter
 from app.services.export.elasticsearch_exporter import ElasticsearchExporter
@@ -82,10 +89,53 @@ class TestTier2Exports:
 
     def test_brat_export(self):
         job = _make_export_job()
-        result = BratExporter().export(job)
-        assert result.startswith("T1\t")
-        assert "4 9" in result  # offsets
-        assert "court" in result
+        assert BratExporter().export(job).splitlines() == [
+            "T1\tLegal_Entity 4 9\tcourt",
+            "A1\tFOLIO_IRI T1 https://folio.openlegalstandard.org/R123",
+            "A2\tFOLIO_Label T1 Court",
+        ]
+
+    @pytest.mark.parametrize("whitespace", ["\t", "\r", "\n"], ids=["tab", "cr", "lf"])
+    def test_brat_type_labels_stay_on_one_line(self, whitespace):
+        job = make_job(
+            text="Judge Lane granted Reed's motion.",
+            annotations=[Annotation(
+                span=Span(start=26, end=32, text="motion"),
+                concepts=[ConceptMatch(
+                    concept_text="motion",
+                    branches=[f"Legal{whitespace}Document"],
+                    folio_label="Court\tMotion",
+                )],
+            )],
+            individuals=[
+                Individual(
+                    name="Judge\tLane",
+                    mention_text="Judge Lane",
+                    individual_type=f"named{whitespace}entity",
+                    span=Span(start=0, end=10, text="Judge Lane"),
+                ),
+                Individual(
+                    name="Reed",
+                    mention_text="Reed",
+                    span=Span(start=19, end=23, text="Reed"),
+                    class_links=[IndividualClassLink(folio_label=f"Legal{whitespace}Person")],
+                ),
+            ],
+            properties=[PropertyAnnotation(
+                property_text="granted",
+                span=Span(start=11, end=18, text="granted"),
+                folio_label=f"Grants{whitespace}Motion",
+            )],
+        )
+
+        assert BratExporter().export(job).splitlines() == [
+            "T1\tLegal_Document 26 32\tmotion",
+            "A1\tFOLIO_Label T1 Court Motion",
+            "T2\tNAMED_ENTITY 0 10\tJudge Lane",
+            "A2\tCanonicalName T2 Judge Lane",
+            "T3\tLegal_Person 19 23\tReed",
+            "T4\tGrants_Motion 11 18\tgranted",
+        ]
 
     def test_html_export(self):
         job = _make_export_job()
