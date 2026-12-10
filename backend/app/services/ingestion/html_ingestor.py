@@ -34,6 +34,11 @@ def _parse_html(content: str) -> BeautifulSoup:
 
 
 def _extract_text(root: Tag) -> str:
+    return "\n".join(_extract_lines(root))
+
+
+def _extract_lines(root: Tag, *, preformatted: bool = False) -> list[str]:
+    lines: list[str] = []
     parts: list[str] = []
     nodes: list[PageElement | None] = list(reversed(root.contents))
 
@@ -42,6 +47,11 @@ def _extract_text(root: Tag) -> str:
         if node is None or (isinstance(node, Tag) and node.name == "br"):
             parts.append("\n")
         elif isinstance(node, Tag):
+            if node.name == "pre" and not preformatted:
+                lines.extend(_clean_lines(parts))
+                parts.clear()
+                lines.extend(_extract_lines(node, preformatted=True))
+                continue
             if node.name in _BLOCK_TAGS:
                 parts.append("\n")
                 nodes.append(None)  # End the block after its children.
@@ -56,8 +66,15 @@ def _extract_text(root: Tag) -> str:
             if text:
                 parts.append(text)
 
+    if preformatted:
+        return "".join(parts).splitlines()
+    lines.extend(_clean_lines(parts))
+    return lines
+
+
+def _clean_lines(parts: list[str]) -> list[str]:
     lines = (line.strip(" \t\f") for line in "".join(parts).splitlines())
-    return "\n".join(line for line in lines if line.strip())
+    return [line for line in lines if line.strip()]
 
 
 class HTMLIngestor(IngestorBase):

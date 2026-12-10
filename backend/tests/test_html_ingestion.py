@@ -45,6 +45,31 @@ class TestHTMLIngestor:
         text, elements = HTMLIngestor().ingest_with_elements(doc)
         assert (text, [element.text for element in elements]) == (expected, [expected])
 
+    def test_preserves_preformatted_whitespace(self):
+        doc = DocumentInput(
+            content=(
+                "<p>  Before\n   the example.  </p>\n"
+                '<pre><code><span class="keyword">if</span> ready:\n'
+                '\t  <span class="call">start</span>()  \n\n'
+                "    finish()\n</code></pre>\n"
+                "<p>  After\n   the example.  </p>"
+            ),
+            format=DocumentFormat.HTML,
+        )
+        ingestor = HTMLIngestor()
+        expected = (
+            "Before the example.\nif ready:\n\t  start()  \n\n"
+            "    finish()\nAfter the example."
+        )
+
+        text, elements = ingestor.ingest_with_elements(doc)
+
+        assert ingestor.ingest(doc) == text == expected
+        assert [(element.element_type, element.text) for element in elements] == [
+            ("paragraph", "Before the example."),
+            ("paragraph", "After the example."),
+        ]
+
     def test_preserves_text_structure(self):
         doc = DocumentInput(
             content=(
