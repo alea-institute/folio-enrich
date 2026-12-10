@@ -1,8 +1,11 @@
 """Tests for RTF ingestion."""
 
+import base64
+
 import pytest
 
 from app.models.document import DocumentFormat, DocumentInput
+from app.services.ingestion.registry import detect_format, get_ingestor, ingest_with_elements
 
 
 class TestRTFIngestion:
@@ -10,22 +13,71 @@ class TestRTFIngestion:
         assert DocumentFormat.RTF == "rtf"
 
     def test_rtf_ingestor_simple(self):
-        from app.services.ingestion.rtf_ingestor import RTFIngestor
-
-        rtf_content = r"{\rtf1\ansi Hello World.}"
-        doc = DocumentInput(content=rtf_content, format=DocumentFormat.RTF)
-        ingestor = RTFIngestor()
-        text = ingestor.ingest(doc)
-        assert "Hello World" in text
+        content = r"{\rtf1\ansi\ansicpg1252 Café\par Hello World.}"
+        doc = DocumentInput(content=content, format=DocumentFormat.RTF)
+        text, _ = ingest_with_elements(doc)
+        assert text == "Café\nHello World."
 
     def test_rtf_registered_in_registry(self):
-        from app.services.ingestion.registry import get_ingestor
-
         ingestor = get_ingestor(DocumentFormat.RTF)
         assert ingestor is not None
 
     def test_detect_format_rtf(self):
-        from app.services.ingestion.registry import detect_format
-
         fmt = detect_format("document.rtf", "")
         assert fmt == DocumentFormat.RTF
+
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            pytest.param(
+                b"{\\rtf1\\ansi\\ansicpg1252 Caf\xe9 \x96 \x80}",
+                "Café – €",
+                id="literal-windows-1252",
+            ),
+            pytest.param(
+                b"{\\rtf1\\ansi\\ansicpg932 " + "表".encode("cp932") + b"}",
+                "表",
+                id="literal-windows-932",
+            ),
+            pytest.param(
+                b"{\\rtf1\\ansi Caf\xe9}",
+                "Café",
+                id="default-windows-1252",
+            ),
+            pytest.param(
+                b"{\\rtf1\\ansi\\ansicpg99999 Caf\xc3\xa9}",
+                "Café",
+                id="unknown-code-page",
+            ),
+            pytest.param(
+                rb"{\rtf1\ansi\ansicpg1252 Caf\'e9\par\uc1 \u937?}",
+                "Café\nΩ",
+                id="hex-escape-and-unicode",
+            ),
+            pytest.param(
+                rb"{\rtf1\ansi\uc1 \u-10179?\u-8704?}",
+                "😀",
+                id="supplementary-unicode",
+            ),
+        ],
+    )
+    def test_rtf_upload(self, source, expected):
+        filename = "document.rtf"
+        content = base64.b64encode(source).decode("ascii")
+        fmt = detect_format(filename, content)
+        assert fmt == DocumentFormat.RTF
+
+        doc = DocumentInput(content=content, format=fmt, filename=filename)
+        text, _ = ingest_with_elements(doc)
+        assert text == expected
+
+    def test_plain_text_with_rtf_filename_preserves_line_breaks(self):
+        filename = "document.rtf"
+        content = "Café\r\n\r\nSecond paragraph.\n"
+        detected = detect_format(filename, content)
+        assert detected == DocumentFormat.PLAIN_TEXT
+
+        for fmt in (detected, DocumentFormat.RTF):
+            doc = DocumentInput(content=content, format=fmt, filename=filename)
+            text, _ = ingest_with_elements(doc)
+            assert text == content
