@@ -130,8 +130,8 @@ def detect_format(filename: str | None, content: str) -> DocumentFormat:
     if stripped.startswith("UEsDB"):
         return DocumentFormat.WORD
 
-    # RTF
-    if stripped.startswith("{\\rtf"):
+    # Raw or base64-encoded RTF
+    if _is_rtf(stripped):
         return DocumentFormat.RTF
 
     # Email (RFC 2822 headers)
