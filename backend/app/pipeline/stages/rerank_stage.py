@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from datetime import datetime, timezone
 
 from app.models.job import Job, JobStatus
@@ -97,7 +98,6 @@ class ContextualRerankStage(PipelineStage):
     @staticmethod
     def _parse_scores(raw: str) -> dict[tuple[str, str], float]:
         """Parse LLM response into {(concept_text, folio_iri): score} map."""
-        scores: dict[tuple[str, str], float] = {}
         try:
             # Try to extract JSON from response
             text = raw.strip()
@@ -113,13 +113,30 @@ class ContextualRerankStage(PipelineStage):
                         text = inner[first_newline + 1:]
 
             data = json.loads(text)
-            items = data.get("scores", []) if isinstance(data, dict) else data
-            for item in items:
-                ct = item.get("concept_text", "").lower()
-                iri = item.get("folio_iri", "")
-                score = float(item.get("contextual_score", 0.5))
-                score = max(0.0, min(1.0, score))
-                scores[(ct, iri)] = score
-        except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
+        except (ValueError, TypeError, AttributeError):
             logger.debug("Failed to parse rerank scores", exc_info=True)
+            return {}
+
+        items = data.get("scores") if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            return {}
+
+        scores: dict[tuple[str, str], float] = {}
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            concept_text = item.get("concept_text")
+            iri = item.get("folio_iri")
+            if not isinstance(concept_text, str) or not isinstance(iri, str):
+                continue
+
+            raw_score = item.get("contextual_score")
+            if raw_score is None or isinstance(raw_score, bool):
+                continue
+            try:
+                score = float(raw_score)
+            except (ValueError, TypeError, OverflowError):
+                continue
+            if math.isfinite(score):
+                scores[(concept_text.lower(), iri)] = max(0.0, min(1.0, score))
         return scores
