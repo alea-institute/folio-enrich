@@ -5,20 +5,30 @@ import json
 import logging
 import re
 import tempfile
+from _thread import LockType
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Lock
 from uuid import UUID
+from weakref import WeakValueDictionary
 
 from app.config import settings
-from app.models.job import Job, JobStatus
+from app.models.job import Job
 
 logger = logging.getLogger(__name__)
 
 # Newest post-job state written in this process, per job id. The pipeline and
 # the annotation routes save whole jobs from in-memory copies that may predate a
 # user's review/push override; save() substitutes the newest revision so those
-# writers never roll it back. (Single-process store, like the asyncio locks.)
+# writers never roll it back.
 _POST_JOB_LATEST: dict[str, object] = {}
+
+# Mutations can run on the event loop or on a scan thread, across store
+# instances. Keep one lock per job path while a caller holds or awaits it.
+_JOB_LOCKS: WeakValueDictionary[Path, LockType] = WeakValueDictionary()
+_JOB_LOCKS_GUARD = Lock()
+_TERMINAL_STATUSES = ("completed", "failed")
+_INACTIVE_STATUSES = (*_TERMINAL_STATUSES, "pending")
 
 # Job IDs that must never be auto-deleted by cleanup_expired (e.g. seeded demo jobs
 # that back demo-mode exports). Populated at startup by app.services.demo_seed.
@@ -36,6 +46,35 @@ _STATUS_RE = re.compile(r'"status"\s*:\s*"([^"]*)"')
 _CREATED_RE = re.compile(r'"created_at"\s*:\s*"([^"]*)"')
 _UPDATED_RE = re.compile(r'"updated_at"\s*:\s*"([^"]*)"')
 _INPUT_RE = re.compile(r'"(input|result)"\s*:')
+
+
+def _job_lock(path: Path) -> LockType:
+    key = path.parent.resolve() / path.name
+    with _JOB_LOCKS_GUARD:
+        lock = _JOB_LOCKS.get(key)
+        if lock is None:
+            lock = Lock()
+            _JOB_LOCKS[key] = lock
+        return lock
+
+
+def _write_job_atomically(path: Path, data: str) -> None:
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with open(fd, "w") as f:
+            f.write(data)
+        tmp_path.replace(path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _fail_job(path: Path, data: dict, error: str) -> None:
+    data["status"] = "failed"
+    data["error"] = error
+    data["updated_at"] = datetime.now(timezone.utc).isoformat()
+    _write_job_atomically(path, json.dumps(data, indent=2))
 
 
 def _job_header(path: Path) -> tuple[str, str | None]:
@@ -73,18 +112,10 @@ class JobStore:
         return self.base_dir / f"{job_id}.json"
 
     async def save(self, job: Job) -> None:
-        self._merge_post_job(job)
         path = self._job_path(job.id)
-        data = job.model_dump_json(indent=2)
-        # Atomic write: write to temp file then rename
-        fd, tmp_path = tempfile.mkstemp(dir=self.base_dir, suffix=".tmp")
-        try:
-            with open(fd, "w") as f:
-                f.write(data)
-            Path(tmp_path).rename(path)
-        except BaseException:
-            Path(tmp_path).unlink(missing_ok=True)
-            raise
+        with _job_lock(path):
+            self._merge_post_job(job)
+            _write_job_atomically(path, job.model_dump_json(indent=2))
 
     @staticmethod
     def _merge_post_job(job: Job) -> None:
@@ -113,12 +144,14 @@ class JobStore:
         return jobs
 
     async def delete(self, job_id: UUID) -> bool:
-        _POST_JOB_LATEST.pop(str(job_id), None)
         path = self._job_path(job_id)
-        if path.exists():
-            path.unlink()
+        with _job_lock(path):
+            _POST_JOB_LATEST.pop(str(job_id), None)
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                return False
             return True
-        return False
 
     async def count_active(self) -> int:
         """Count jobs currently in progress, auto-failing stale ones.
@@ -139,30 +172,28 @@ class JobStore:
             seen.add(key)
             try:
                 status, updated = _job_header(path)
-                if status in ("completed", "failed", "pending"):
+                if status in _INACTIVE_STATUSES:
                     continue
-                # Check if this in-progress job is stale
-                if updated:
-                    ts = datetime.fromisoformat(updated)
-                    if ts < cutoff:
+                if updated and datetime.fromisoformat(updated) < cutoff:
+                    # The header can predate a save or deletion. Recheck the
+                    # current record while holding the lock through publication.
+                    with _job_lock(path):
                         data = json.loads(path.read_text())
-                        if data.get("status", "") in ("completed", "failed", "pending"):
-                            continue  # finished since the header read
-                        data["status"] = "failed"
-                        data["error"] = "Job timed out (stale)"
-                        data["updated_at"] = datetime.now(
-                            timezone.utc
-                        ).isoformat()
-                        path.write_text(json.dumps(data, indent=2))
-                        logger.info("Marked stale job %s as failed", path.stem)
-                        continue
+                        if data.get("status", "") in _INACTIVE_STATUSES:
+                            continue
+                        latest = data.get("updated_at") or data.get("created_at")
+                        if latest and datetime.fromisoformat(latest) < cutoff:
+                            _fail_job(path, data, "Job timed out (stale)")
+                            logger.info("Marked stale job %s as failed", path.stem)
+                            continue
                 count += 1
             except Exception:
                 continue
         # Forget headers of deleted job files in this directory.
         base = str(self.base_dir)
-        for key in [k for k in _HEADER_CACHE if k not in seen and str(Path(k).parent) == base]:
-            _HEADER_CACHE.pop(key, None)
+        for key in _HEADER_CACHE.copy():
+            if key not in seen and str(Path(key).parent) == base:
+                _HEADER_CACHE.pop(key, None)
         return count
 
     async def fail_orphaned_jobs(self) -> int:
@@ -176,18 +207,15 @@ class JobStore:
         "Too many concurrent jobs". Reconcile them to ``failed`` so the active
         count reflects reality. Returns the number reconciled.
         """
-        terminal = ("completed", "failed")
         reconciled = 0
         for path in self.base_dir.glob("*.json"):
             try:
-                data = json.loads(path.read_text())
-                if data.get("status", "") in terminal:
-                    continue
-                data["status"] = "failed"
-                data["error"] = "Job interrupted by server restart"
-                data["updated_at"] = datetime.now(timezone.utc).isoformat()
-                path.write_text(json.dumps(data, indent=2))
-                reconciled += 1
+                with _job_lock(path):
+                    data = json.loads(path.read_text())
+                    if data.get("status", "") in _TERMINAL_STATUSES:
+                        continue
+                    _fail_job(path, data, "Job interrupted by server restart")
+                    reconciled += 1
             except Exception:
                 continue
         if reconciled:
@@ -215,14 +243,15 @@ class JobStore:
             if path.stem in PROTECTED_JOB_IDS or path.stem in unexported_job_ids:
                 continue
             try:
-                data = json.loads(path.read_text())
-                updated = data.get("updated_at") or data.get("created_at")
-                if updated:
-                    ts = datetime.fromisoformat(updated)
-                    if ts < cutoff:
-                        path.unlink()
-                        _POST_JOB_LATEST.pop(path.stem, None)
-                        deleted += 1
+                with _job_lock(path):
+                    data = json.loads(path.read_text())
+                    updated = data.get("updated_at") or data.get("created_at")
+                    if updated:
+                        ts = datetime.fromisoformat(updated)
+                        if ts < cutoff:
+                            path.unlink()
+                            _POST_JOB_LATEST.pop(path.stem, None)
+                            deleted += 1
             except Exception:
                 continue
 
