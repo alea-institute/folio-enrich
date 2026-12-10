@@ -49,26 +49,37 @@ class TestEmailIngestion:
 
         assert ingest(doc).strip() == "Subject: Café receipt\n\nTotal: €10 at the café"
 
-    @pytest.mark.parametrize("include_plain", [True, False], ids=["prefer-plain", "html-fallback"])
+    @pytest.mark.parametrize("include_plain", [True, False], ids=["prefer-plain", "html-only"])
     def test_eml_upload_selects_quoted_printable_body(self, include_plain):
         message = EmailMessage()
+        message["From"] = "sender@example.com"
+        message["To"] = "recipient@example.com"
         message["Subject"] = "Alternatives"
+        message["Date"] = "Mon, 01 Jan 2024 00:00:00 +0000"
+        html = "<p>Long<em>word</em> at the <strong>café</strong> today.<br>Bring €10.</p>"
         if include_plain:
             message.set_content("Plain text: déjà vu.", charset="windows-1252", cte="quoted-printable")
-        message.add_alternative(
-            "<p>HTML text: déjà vu.</p>",
-            subtype="html",
-            charset="windows-1252",
-            cte="quoted-printable",
-        )
+            message.add_alternative(
+                html, subtype="html", charset="windows-1252", cte="quoted-printable"
+            )
+        else:
+            message.set_content(html, subtype="html", charset="windows-1252", cte="quoted-printable")
         doc = DocumentInput(
             content=b64encode(message.as_bytes()).decode("ascii"),
             format=DocumentFormat.EMAIL,
             filename="alternatives.eml",
         )
 
-        expected_body = "Plain text: déjà vu." if include_plain else "HTML text: déjà vu."
-        assert ingest(doc).strip() == f"Subject: Alternatives\n\n{expected_body}"
+        expected_body = (
+            "Plain text: déjà vu." if include_plain else "Longword at the café today.\nBring €10."
+        )
+        assert ingest(doc).rstrip("\r\n") == (
+            "From: sender@example.com\n"
+            "To: recipient@example.com\n"
+            "Subject: Alternatives\n"
+            "Date: Mon, 01 Jan 2024 00:00:00 +0000\n\n"
+            f"{expected_body}"
+        )
 
     def test_email_registered_in_registry(self):
         from app.services.ingestion.registry import get_ingestor

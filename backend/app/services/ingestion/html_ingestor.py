@@ -21,6 +21,18 @@ _BLOCK_TAGS = _ELEMENT_TAGS | {
 _HTML_WHITESPACE = re.compile(r"[ \t\r\n\f]+")
 
 
+def extract_html_text(content: str) -> str:
+    """Extract visible text while preserving inline words and line boundaries."""
+    return _extract_text(_parse_html(content))
+
+
+def _parse_html(content: str) -> BeautifulSoup:
+    soup = BeautifulSoup(content, "html.parser")
+    for element in soup(["script", "style", "head"]):
+        element.decompose()
+    return soup
+
+
 def _extract_text(root: Tag) -> str:
     parts: list[str] = []
     nodes: list[PageElement | None] = list(reversed(root.contents))
@@ -50,14 +62,10 @@ def _extract_text(root: Tag) -> str:
 
 class HTMLIngestor(IngestorBase):
     def ingest(self, doc: DocumentInput) -> str:
-        text, _ = self.ingest_with_elements(doc)
-        return text
+        return extract_html_text(doc.content)
 
     def ingest_with_elements(self, doc: DocumentInput) -> tuple[str, list[TextElement]]:
-        soup = BeautifulSoup(doc.content, "html.parser")
-
-        for element in soup(["script", "style", "head"]):
-            element.decompose()
+        soup = _parse_html(doc.content)
 
         elements: list[TextElement] = []
         section_path: list[str] = []
