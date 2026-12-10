@@ -28,11 +28,11 @@ class EmailIngestor(IngestorBase):
         # Content may be base64-encoded raw bytes or the EML text directly.
         # Lenient b64decode drops non-alphabet chars, so raw RFC 822 text often
         # "decodes" into garbage; decode strictly and keep only real headers.
-        decoded = _decode_b64_eml(content)
-        if decoded is not None:
-            content = decoded
-
-        msg = email.message_from_string(content, policy=email.policy.default)
+        raw_eml = _decode_b64_eml(content)
+        if raw_eml is None:
+            msg = email.message_from_string(content, policy=email.policy.default)
+        else:
+            msg = email.message_from_bytes(raw_eml, policy=email.policy.default)
         parts = []
 
         # Add headers
@@ -107,8 +107,8 @@ class EmailIngestor(IngestorBase):
 _HEADER_LINE = re.compile(rb"^(?:[!-9;-~]+:[ \t]?\S|From )")
 
 
-def _decode_b64_eml(content: str) -> str | None:
-    """Return the base64-decoded EML text, or None if *content* is raw text."""
+def _decode_b64_eml(content: str) -> bytes | None:
+    """Return the base64-decoded EML bytes, or None if *content* is raw text."""
     try:
         raw = base64.b64decode("".join(content.split()), validate=True)
     except (binascii.Error, ValueError):
@@ -116,7 +116,7 @@ def _decode_b64_eml(content: str) -> str | None:
     first_line = raw.lstrip(b"\r\n").split(b"\n", 1)[0]
     if not _HEADER_LINE.match(first_line):
         return None
-    return raw.decode("utf-8", errors="replace")
+    return raw
 
 
 def _msg_str(ole, prop_id: str) -> str | None:

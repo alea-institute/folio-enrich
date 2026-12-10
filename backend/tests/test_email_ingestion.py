@@ -1,35 +1,74 @@
 """Tests for Email ingestion."""
 
+from base64 import b64encode
+from email.message import EmailMessage
+
 import pytest
 
 from app.models.document import DocumentFormat, DocumentInput
+from app.services.ingestion.registry import ingest
 
 
 class TestEmailIngestion:
     def test_email_format_enum(self):
         assert DocumentFormat.EMAIL == "email"
 
-    def test_eml_ingestor(self):
-        from app.services.ingestion.email_ingestor import EmailIngestor
-
+    def test_eml_ingestor_accepts_pasted_text(self):
         eml_content = (
             "From: sender@example.com\r\n"
             "To: recipient@example.com\r\n"
             "Subject: Test Email\r\n"
             "Date: Mon, 1 Jan 2024 00:00:00 +0000\r\n"
+            "Content-Type: text/plain; charset=iso-8859-1\r\n"
             "\r\n"
-            "This is the body of the test email.\r\n"
+            "Café meeting\r\n"
         )
         doc = DocumentInput(
             content=eml_content,
             format=DocumentFormat.EMAIL,
-            filename="test.eml",
         )
-        ingestor = EmailIngestor()
-        text = ingestor.ingest(doc)
+        text = ingest(doc)
         assert "sender@example.com" in text
         assert "Test Email" in text
-        assert "body of the test email" in text
+        assert text.split("\n\n", 1)[1].strip() == "Café meeting"
+
+    def test_eml_upload_preserves_8bit_windows_1252(self):
+        raw_eml = (
+            b"Subject: =?windows-1252?Q?Caf=E9_receipt?=\r\n"
+            b"MIME-Version: 1.0\r\n"
+            b"Content-Type: text/plain; charset=windows-1252\r\n"
+            b"Content-Transfer-Encoding: 8bit\r\n"
+            b"\r\n"
+            b"Total: \x8010 at the caf\xe9\r\n"
+        )
+        doc = DocumentInput(
+            content=b64encode(raw_eml).decode("ascii"),
+            format=DocumentFormat.EMAIL,
+            filename="receipt.eml",
+        )
+
+        assert ingest(doc).strip() == "Subject: Café receipt\n\nTotal: €10 at the café"
+
+    @pytest.mark.parametrize("include_plain", [True, False], ids=["prefer-plain", "html-fallback"])
+    def test_eml_upload_selects_quoted_printable_body(self, include_plain):
+        message = EmailMessage()
+        message["Subject"] = "Alternatives"
+        if include_plain:
+            message.set_content("Plain text: déjà vu.", charset="windows-1252", cte="quoted-printable")
+        message.add_alternative(
+            "<p>HTML text: déjà vu.</p>",
+            subtype="html",
+            charset="windows-1252",
+            cte="quoted-printable",
+        )
+        doc = DocumentInput(
+            content=b64encode(message.as_bytes()).decode("ascii"),
+            format=DocumentFormat.EMAIL,
+            filename="alternatives.eml",
+        )
+
+        expected_body = "Plain text: déjà vu." if include_plain else "HTML text: déjà vu."
+        assert ingest(doc).strip() == f"Subject: Alternatives\n\n{expected_body}"
 
     def test_email_registered_in_registry(self):
         from app.services.ingestion.registry import get_ingestor
