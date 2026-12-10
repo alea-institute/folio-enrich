@@ -1,3 +1,5 @@
+import pytest
+
 from app.models.document import DocumentFormat, DocumentInput
 from app.services.ingestion.html_ingestor import HTMLIngestor
 from app.services.ingestion.markdown_ingestor import MarkdownIngestor
@@ -17,24 +19,47 @@ class TestHTMLIngestor:
 
     def test_removes_scripts_and_styles(self):
         doc = DocumentInput(
-            content="<html><head><style>body{}</style></head><body><script>alert('x')</script><p>Content</p></body></html>",
+            content=(
+                "<html><head><title>Hidden title</title><style>body{}</style></head>"
+                "<body><p>Keep<script>alert('x')</script> this<style>p{}</style>."
+                "</p></body></html>"
+            ),
             format=DocumentFormat.HTML,
         )
-        ingestor = HTMLIngestor()
-        text = ingestor.ingest(doc)
-        assert "Content" in text
-        assert "alert" not in text
-        assert "body{}" not in text
+        text, elements = HTMLIngestor().ingest_with_elements(doc)
+        assert (text, [element.text for element in elements]) == ("Keep this.", ["Keep this."])
+
+    @pytest.mark.parametrize(
+        ("html", "expected"),
+        [
+            ("<p>The <em>court</em> ruled.</p>", "The court ruled."),
+            ("<p>Re<em>con</em>sidered.</p>", "Reconsidered."),
+            ('<p>Read <a href="/opinion">the opinion</a>, then reply.</p>',
+             "Read the opinion, then reply."),
+            ("<p>First\n  <strong>line</strong><br>Second line.</p>", "First line\nSecond line."),
+            ("<p>Keep&nbsp;<b>together</b>.</p>", "Keep\u00a0together."),
+        ],
+    )
+    def test_inline_text(self, html, expected):
+        doc = DocumentInput(content=html, format=DocumentFormat.HTML)
+        text, elements = HTMLIngestor().ingest_with_elements(doc)
+        assert (text, [element.text for element in elements]) == (expected, [expected])
 
     def test_preserves_text_structure(self):
         doc = DocumentInput(
-            content="<h1>Title</h1><p>First paragraph.</p><p>Second paragraph.</p>",
+            content=(
+                "<h1>The <em>title</em></h1><p>First paragraph.</p>"
+                "<div>Before<div>Nested block.</div>After<p>Second paragraph.</p></div>"
+            ),
             format=DocumentFormat.HTML,
         )
-        ingestor = HTMLIngestor()
-        text = ingestor.ingest(doc)
-        assert "Title" in text
-        assert "First paragraph." in text
+        text, elements = HTMLIngestor().ingest_with_elements(doc)
+        assert text == "The title\nFirst paragraph.\nBefore\nNested block.\nAfter\nSecond paragraph."
+        assert [(element.element_type, element.text, element.section_path) for element in elements] == [
+            ("heading", "The title", ["The title"]),
+            ("paragraph", "First paragraph.", ["The title"]),
+            ("paragraph", "Second paragraph.", ["The title"]),
+        ]
 
 
 class TestMarkdownIngestor:
