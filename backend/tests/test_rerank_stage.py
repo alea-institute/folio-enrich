@@ -189,6 +189,42 @@ class TestContextualRerankStage:
         # damages: 0.70*0.5 + 0.40*0.5 = 0.55
         assert abs(resolved[1]["confidence"] - 0.55) < 1e-4
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("wrapped", [False, True], ids=["list", "object"])
+    async def test_reranks_valid_rows_on_both_sides_of_damaged_row(self, wrapped):
+        original_event = {"stage": "resolution", "action": "resolved"}
+        job = _make_job([
+            {"concept_text": "breach", "folio_iri": "iri1", "confidence": 0.80},
+            {
+                "concept_text": "court",
+                "folio_iri": "iri2",
+                "confidence": 0.75,
+                "_lineage_events": [original_event.copy()],
+            },
+            {"concept_text": "damages", "folio_iri": "iri3", "confidence": 0.70},
+        ])
+        rows = [
+            {"concept_text": "Breach", "folio_iri": "iri1", "contextual_score": 0.90},
+            None,
+            {"concept_text": "Damages", "folio_iri": "iri3", "contextual_score": 0.40},
+        ]
+        response = {"scores": rows} if wrapped else rows
+        stage = ContextualRerankStage(_make_llm(json.dumps(response)))
+
+        with patch("app.config.settings") as mock_settings:
+            mock_settings.contextual_rerank_enabled = True
+            result = await stage.execute(job)
+
+        before, unmatched, after = result.result.metadata["resolved_concepts"]
+        assert unmatched["confidence"] == 0.75
+        assert unmatched["_lineage_events"] == [original_event]
+        for concept, confidence in [(before, 0.85), (after, 0.55)]:
+            assert concept["confidence"] == confidence
+            (event,) = concept["_lineage_events"]
+            assert event["stage"] == "contextual_rerank"
+            assert event["action"] == "reranked"
+            assert event["confidence"] == confidence
+
 
 class TestParseScores:
     def test_parses_valid_json(self):
@@ -216,6 +252,32 @@ class TestParseScores:
         result = ContextualRerankStage._parse_scores(raw)
         assert result[("a", "iri")] == 1.0
         assert result[("b", "iri2")] == 0.0
+
+    @pytest.mark.parametrize("damaged_fields", [
+        {"concept_text": None},
+        {"folio_iri": 42},
+        {"folio_iri": []},
+        {"contextual_score": None},
+        {"contextual_score": True},
+        {"contextual_score": False},
+        {"contextual_score": float("nan")},
+        {"contextual_score": float("inf")},
+        {"contextual_score": "-Infinity"},
+        {"contextual_score": "invalid"},
+        {"contextual_score": 10**400},
+    ])
+    def test_skips_invalid_fields_and_keeps_later_row(self, damaged_fields):
+        raw = json.dumps([
+            {"concept_text": "bad", "folio_iri": "iri1", "contextual_score": 0.1, **damaged_fields},
+            {"concept_text": "GOOD", "folio_iri": "iri2", "contextual_score": "0.8"},
+        ])
+        assert ContextualRerankStage._parse_scores(raw) == {("good", "iri2"): 0.8}
+
+    @pytest.mark.parametrize("field", ["concept_text", "folio_iri", "contextual_score"])
+    def test_skips_rows_with_missing_fields(self, field):
+        row = {"concept_text": "bad", "folio_iri": "iri1", "contextual_score": 0.1}
+        del row[field]
+        assert ContextualRerankStage._parse_scores(json.dumps([row])) == {}
 
     def test_returns_empty_on_garbage(self):
         assert ContextualRerankStage._parse_scores("not json") == {}
