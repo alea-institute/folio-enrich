@@ -25,6 +25,7 @@ import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 from lxml import etree
@@ -161,6 +162,47 @@ class OWLDownloadError(RuntimeError):
     """Raised when the OWL file download or validation fails."""
 
 
+def _validate_owl(content: bytes) -> None:
+    try:
+        etree.fromstring(content)
+    except etree.XMLSyntaxError as exc:
+        raise OWLDownloadError(
+            f"Downloaded OWL failed XML validation — keeping previous version: {exc}"
+        ) from exc
+
+
+def _stage_and_publish_owl(content: bytes) -> None:
+    """Stage and validate an update before replacing either cache generation."""
+    _CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    staged = _CACHE_FILE.with_name(f".{_CACHE_FILE.name}.{uuid4().hex}.tmp")
+    backup = staged.with_suffix(".backup")
+    stream = staged.open("xb")
+    try:
+        with stream:
+            stream.write(content)
+        _validate_owl(staged.read_bytes())
+
+        # Keep the old active inode readable while preparing its rollback path.
+        had_active = _CACHE_FILE.exists()
+        if had_active:
+            backup.hardlink_to(_CACHE_FILE)
+        try:
+            staged.replace(_CACHE_FILE)
+        except OSError:
+            backup.unlink(missing_ok=True)
+            raise
+
+        if had_active:
+            try:
+                backup.replace(_PREVIOUS_FILE)
+            except OSError:
+                # Restore the original active OWL if rollback publication fails.
+                backup.replace(_CACHE_FILE)
+                raise
+    finally:
+        staged.unlink(missing_ok=True)
+
+
 def ensure_owl_fresh() -> bool:
     """Check if the cached FOLIO OWL is up to date; download if stale.
 
@@ -204,40 +246,25 @@ def ensure_owl_fresh() -> bool:
         raise OWLDownloadError(f"OWL download failed: {exc}") from exc
 
     content = get_resp.content
-
-    # Step 3: Validate XML
-    try:
-        etree.fromstring(content)
-    except etree.XMLSyntaxError as exc:
-        raise OWLDownloadError(
-            f"Downloaded OWL failed XML validation — keeping previous version: {exc}"
-        ) from exc
-
     new_meta: dict = {
         "etag": new_etag,
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "owl_bytes": len(content),
     }
 
-    # Step 4: Rotate and write
-    _CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    # Step 3: Validate and publish changed content.
+    if (
+        _CACHE_FILE.exists()
+        and _CACHE_FILE.stat().st_size == len(content)
+        and _CACHE_FILE.read_bytes() == content
+    ):
+        _validate_owl(content)
+        _save_metadata({**meta, **new_meta})
+        logger.info("FOLIO OWL content is unchanged (etag: %s)", new_etag)
+        return False
+    _stage_and_publish_owl(content)
 
-    if _CACHE_FILE.exists():
-        if _CACHE_FILE.stat().st_size == len(content) and _CACHE_FILE.read_bytes() == content:
-            _save_metadata({**meta, **new_meta})
-            logger.info("FOLIO OWL content is unchanged (etag: %s)", new_etag)
-            return False
-
-        # Keep one-version backup
-        if _PREVIOUS_FILE.exists():
-            _PREVIOUS_FILE.unlink()
-        _CACHE_FILE.rename(_PREVIOUS_FILE)
-
-    tmp = _CACHE_FILE.with_suffix(".owl.tmp")
-    tmp.write_bytes(content)
-    tmp.rename(_CACHE_FILE)
-
-    # Step 5: Update metadata (preserve source_last_modified if present)
+    # Step 4: Update metadata (preserve source_last_modified if present)
     old_source = meta.get("source_last_modified")
     if old_source:
         new_meta["source_last_modified"] = old_source
