@@ -41,7 +41,7 @@ class JSONLDExporter(ExporterBase):
                         for k, v in {
                             "@type": "skos:Concept",
                             **({f"{p}:{k}": v for k, v in union_fields(concept).items()} if job.result.ontology_id == "both" else {}),
-                            "@id": concept.folio_iri or "",
+                            "@id": concept.folio_iri or None,
                             "skos:prefLabel": concept.folio_label or concept.concept_text,
                             "skos:definition": concept.folio_definition or "",
                             f"{p}:branch": concept.branches[0] if concept.branches else "",

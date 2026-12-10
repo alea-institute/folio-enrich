@@ -65,6 +65,41 @@ class TestTier1Exports:
         assert ann["@type"] == "oa:Annotation"
         assert ann["oa:hasBody"]["@id"] == "https://folio.openlegalstandard.org/R123"
 
+    def test_jsonld_unlinked_annotation_bodies_have_no_id(self):
+        license_iri = "https://folio.openlegalstandard.org/RKKRGOkIme6pnG2BSePt1Z"
+        job = make_job(
+            text="depot ferry license",
+            annotations=[
+                Annotation(
+                    span=Span(start=0, end=5, text="depot"),
+                    concepts=[ConceptMatch(concept_text="depot", folio_label="Depot")],
+                ),
+                Annotation(
+                    span=Span(start=6, end=11, text="ferry"),
+                    concepts=[ConceptMatch(concept_text="ferry", folio_iri="")],
+                ),
+                Annotation(
+                    span=Span(start=12, end=19, text="license"),
+                    concepts=[
+                        ConceptMatch(
+                            concept_text="license",
+                            folio_iri=license_iri,
+                            folio_label="License",
+                        )
+                    ],
+                ),
+            ],
+        )
+
+        data = json.loads(JSONLDExporter().export(job))
+        depot, ferry, license_body = [ann["oa:hasBody"] for ann in data["annotations"]]
+        assert depot["skos:prefLabel"] == "Depot"
+        assert ferry["skos:prefLabel"] == "ferry"
+        assert license_body["skos:prefLabel"] == "License"
+        assert "@id" not in depot
+        assert "@id" not in ferry
+        assert license_body["@id"] == license_iri
+
     def test_xml_export(self):
         job = _make_export_job()
         xml_str = XMLExporter().export(job)
