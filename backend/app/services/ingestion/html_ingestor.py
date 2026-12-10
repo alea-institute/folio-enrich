@@ -1,11 +1,51 @@
 from __future__ import annotations
 
+import re
+
+from bs4 import BeautifulSoup
+from bs4.element import CData, NavigableString, PageElement, Tag
+
 from app.models.document import DocumentInput, TextElement
 from app.services.ingestion.base import IngestorBase
 
 _HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 _LIST_TAGS = {"li"}
 _TABLE_CELL_TAGS = {"td", "th"}
+_ELEMENT_TAGS = _HEADING_TAGS | _LIST_TAGS | _TABLE_CELL_TAGS | {"p"}
+_BLOCK_TAGS = _ELEMENT_TAGS | {
+    "address", "article", "aside", "blockquote", "caption", "dd", "details",
+    "dialog", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer",
+    "form", "header", "hgroup", "hr", "main", "menu", "nav", "ol", "pre",
+    "section", "summary", "table", "tbody", "tfoot", "thead", "tr", "ul",
+}
+_HTML_WHITESPACE = re.compile(r"[ \t\r\n\f]+")
+
+
+def _extract_text(root: Tag) -> str:
+    parts: list[str] = []
+    nodes: list[PageElement | None] = list(reversed(root.contents))
+
+    while nodes:
+        node = nodes.pop()
+        if node is None or (isinstance(node, Tag) and node.name == "br"):
+            parts.append("\n")
+        elif isinstance(node, Tag):
+            if node.name in _BLOCK_TAGS:
+                parts.append("\n")
+                nodes.append(None)  # End the block after its children.
+            nodes.extend(reversed(node.contents))
+        elif type(node) in (NavigableString, CData):
+            # Inline nodes supply only the whitespace present in their text.
+            text = str(node)
+            if node.find_parent("pre") is None:
+                text = _HTML_WHITESPACE.sub(" ", text)
+                if parts and parts[-1].endswith(" "):
+                    text = text.lstrip(" ")
+            if text:
+                parts.append(text)
+
+    lines = (line.strip(" \t\f") for line in "".join(parts).splitlines())
+    return "\n".join(line for line in lines if line.strip())
 
 
 class HTMLIngestor(IngestorBase):
@@ -14,20 +54,17 @@ class HTMLIngestor(IngestorBase):
         return text
 
     def ingest_with_elements(self, doc: DocumentInput) -> tuple[str, list[TextElement]]:
-        from bs4 import BeautifulSoup
-
         soup = BeautifulSoup(doc.content, "html.parser")
 
-        # Remove script and style elements
         for element in soup(["script", "style", "head"]):
             element.decompose()
 
         elements: list[TextElement] = []
         section_path: list[str] = []
 
-        for tag in soup.find_all(True):
-            tag_name = tag.name.lower() if tag.name else ""
-            text_content = tag.get_text(strip=True)
+        for tag in soup.find_all(_ELEMENT_TAGS):
+            tag_name = tag.name
+            text_content = _extract_text(tag)
             if not text_content:
                 continue
 
@@ -61,8 +98,4 @@ class HTMLIngestor(IngestorBase):
                     section_path=list(section_path),
                 ))
 
-        # Also return the full text as before
-        full_text = soup.get_text(separator="\n")
-        lines = [line.strip() for line in full_text.splitlines()]
-        clean_text = "\n".join(line for line in lines if line)
-        return clean_text, elements
+        return _extract_text(soup), elements
