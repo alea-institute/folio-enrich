@@ -5,7 +5,12 @@ import base64
 import pytest
 
 from app.models.document import DocumentFormat, DocumentInput
-from app.services.ingestion.registry import detect_format, get_ingestor, ingest_with_elements
+from app.services.ingestion.registry import (
+    detect_format,
+    get_ingestor,
+    ingest,
+    ingest_with_elements,
+)
 
 
 class TestRTFIngestion:
@@ -70,6 +75,20 @@ class TestRTFIngestion:
         doc = DocumentInput(content=content, format=fmt, filename=filename)
         text, _ = ingest_with_elements(doc)
         assert text == expected
+
+    @pytest.mark.parametrize("filename", [None, "document.unknown"])
+    def test_rtf_upload_without_recognized_extension(self, filename):
+        source = rb"{\rtf1\ansi First paragraph.\par Second paragraph.}"
+        content = base64.b64encode(source).decode("ascii")
+        fmt = detect_format(filename, content)
+        assert fmt == DocumentFormat.RTF
+
+        doc = DocumentInput(content=content, format=fmt, filename=filename)
+        assert ingest(doc) == "First paragraph.\nSecond paragraph."
+
+    def test_ordinary_base64_is_plain_text(self):
+        content = base64.b64encode(b"An ordinary string.").decode("ascii")
+        assert detect_format(None, content) == DocumentFormat.PLAIN_TEXT
 
     def test_plain_text_with_rtf_filename_preserves_line_breaks(self):
         filename = "document.rtf"
