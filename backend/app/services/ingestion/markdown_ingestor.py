@@ -1,29 +1,47 @@
 from __future__ import annotations
 
-import re
+from markdown_it import MarkdownIt
+from markdown_it.token import Token
 
 from app.models.document import DocumentInput
 from app.services.ingestion.base import IngestorBase
 
+_MARKDOWN = MarkdownIt("commonmark", {"html": False})
+
+
+def _inline_text(tokens: list[Token]) -> str:
+    parts: list[str] = []
+    for token in tokens:
+        if token.type in {"text", "code_inline"}:
+            parts.append(token.content)
+        elif token.type in {"softbreak", "hardbreak"}:
+            parts.append("\n")
+        elif token.type == "image":
+            parts.append(_inline_text(token.children or []))
+    return "".join(parts)
+
 
 class MarkdownIngestor(IngestorBase):
     def ingest(self, doc: DocumentInput) -> str:
-        text = doc.content
-        # Strip markdown formatting but preserve structure
-        # Remove headers markers but keep text
-        text = re.sub(r"^#{1,6}\s+", "", text, flags=re.MULTILINE)
-        # Remove bold/italic markers
-        text = re.sub(r"\*{1,3}([^*]+)\*{1,3}", r"\1", text)
-        text = re.sub(r"_{1,3}([^_]+)_{1,3}", r"\1", text)
-        # Remove link formatting but keep text
-        text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
-        # Remove image formatting
-        text = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", text)
-        # Remove inline code backticks
-        text = re.sub(r"`([^`]+)`", r"\1", text)
-        # Remove horizontal rules
-        text = re.sub(r"^[-*_]{3,}\s*$", "", text, flags=re.MULTILINE)
-        # Remove list markers
-        text = re.sub(r"^[\s]*[-*+]\s+", "", text, flags=re.MULTILINE)
-        text = re.sub(r"^[\s]*\d+\.\s+", "", text, flags=re.MULTILINE)
-        return text.strip()
+        parts: list[str] = []
+        previous_end = 0
+        for token in _MARKDOWN.parse(doc.content):
+            if token.type == "inline":
+                text = _inline_text(token.children or [])
+            elif token.type in {"fence", "code_block"}:
+                text = token.content
+            else:
+                continue
+            if not text or token.map is None:
+                continue
+
+            start, end = token.map
+            if parts:
+                # Adjacent blocks get a line break. A source gap gets a blank line.
+                line_breaks = 2 if start > previous_end else 1
+                previous_text = parts[-1]
+                trailing_breaks = len(previous_text) - len(previous_text.rstrip("\n"))
+                parts.append("\n" * max(0, line_breaks - trailing_breaks))
+            parts.append(text)
+            previous_end = end
+        return "".join(parts)

@@ -4,6 +4,7 @@ import io
 import pytest
 
 from app.models.document import DocumentFormat, DocumentInput
+from app.services.ingestion.markdown_ingestor import MarkdownIngestor
 from app.services.ingestion.pdf_ingestor import PDFIngestor
 from app.services.ingestion.plain_text import PlainTextIngestor
 from app.services.ingestion.registry import detect_format, ingest
@@ -19,6 +20,27 @@ class TestPlainTextIngestor:
         doc = DocumentInput(content="Line 1\n\nLine 2")
         ingestor = PlainTextIngestor()
         assert ingestor.ingest(doc) == "Line 1\n\nLine 2"
+
+
+class TestMarkdownIngestor:
+    def test_preserves_identifiers_and_renders_labels(self):
+        doc = DocumentInput(
+            content=(
+                "# Notice\nThe case_id and docket_ref use __bold__ and _emphasis_.\n\n"
+                "[Read **order**](https://example.test/a_(b)) and "
+                "![Final *order* `case_id`](order.png)."
+            ),
+            format=DocumentFormat.MARKDOWN,
+        )
+        assert MarkdownIngestor().ingest(doc) == (
+            "Notice\nThe case_id and docket_ref use bold and emphasis.\n\n"
+            "Read order and Final order case_id."
+        )
+
+    def test_preserves_literal_fenced_code(self):
+        code = "\n  # literal_header\n    __literal__ **stars**  \n\n"
+        doc = DocumentInput(content=f"```python\n{code}```", format=DocumentFormat.MARKDOWN)
+        assert MarkdownIngestor().ingest(doc) == code
 
 
 class TestFormatDetection:
@@ -185,9 +207,27 @@ class TestExtractEndpoint:
             "/enrich/extract", json={"content": md, "filename": "note.md"}
         )
         assert r.status_code == 200
-        text = r.json()["text"]
-        assert "Master Agreement" in text
-        assert "**" not in text and "#" not in text
+        assert r.json()["text"] == "Master Agreement\n\nAcme Corp agrees to indemnify Beta LLC."
+
+    async def test_extract_markdown_preserves_literal_text_and_boundaries(self, client):
+        md = (
+            "See [order_id](order.md) and ![case_file](case.png).\n\n"
+            "- First item\n  - Nested item\n- Last item\n\n"
+            "~~~text\n# literal_header\n  _literal_ **stars**\n~~~\n\n"
+            "1. Next step\n2. Final step"
+        )
+        r = await client.post(
+            "/enrich/extract", json={"content": md, "filename": "note.md"}
+        )
+        assert r.status_code == 200
+        assert r.json() == {
+            "text": (
+                "See order_id and case_file.\n\nFirst item\nNested item\nLast item\n\n"
+                "# literal_header\n  _literal_ **stars**\n\nNext step\nFinal step"
+            ),
+            "format": "markdown",
+            "filename": "note.md",
+        }
 
 
 class TestWordSdtContentControls:
