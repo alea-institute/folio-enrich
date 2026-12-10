@@ -53,13 +53,17 @@ _REQUEST_TIMEOUT = 30.0
 
 
 def _load_metadata() -> dict:
-    """Load metadata JSON, returning empty dict if missing or corrupt."""
-    if not _METADATA_FILE.exists():
-        return {}
+    """Load a metadata object and discard any non-string ETag."""
     try:
-        return json.loads(_METADATA_FILE.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+        metadata = json.loads(_METADATA_FILE.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return {}
+
+    if not isinstance(metadata, dict):
+        return {}
+    if not isinstance(metadata.get("etag"), str):
+        metadata.pop("etag", None)
+    return metadata
 
 
 def _save_metadata(data: dict) -> None:
