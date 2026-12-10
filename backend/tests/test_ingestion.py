@@ -340,8 +340,11 @@ class TestWordNestedParagraphs:
         # And the two are not glued together into one token.
         assert "OUTER_TEXTTEXTBOX_TEXT" not in text
 
-    def test_text_box_alternate_content_appears_once(self):
-        """Word stores text boxes in mc:Choice and again in mc:Fallback."""
+    @pytest.mark.parametrize(
+        "choice_has_text_box", [True, False], ids=["paired", "fallback-only"]
+    )
+    def test_text_box_alternate_content_appears_once(self, choice_has_text_box):
+        """Recover VML text when the choice drawing has no text box."""
         from docx import Document
         from lxml import etree
 
@@ -351,10 +354,13 @@ class TestWordNestedParagraphs:
         w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
         mc = "http://schemas.openxmlformats.org/markup-compatibility/2006"
         box = '<w:txbxContent><w:p><w:r><w:t>TEXTBOX_TEXT</w:t></w:r></w:p></w:txbxContent>'
+        choice = box if choice_has_text_box else ""
         run = (
-            f'<w:r xmlns:w="{w}" xmlns:mc="{mc}"><mc:AlternateContent>'
-            f'<mc:Choice Requires="wps"><w:drawing>{box}</w:drawing></mc:Choice>'
-            f"<mc:Fallback><w:pict>{box}</w:pict></mc:Fallback>"
+            f'<w:r xmlns:w="{w}" xmlns:mc="{mc}" xmlns:v="urn:schemas-microsoft-com:vml">'
+            "<mc:AlternateContent>"
+            f'<mc:Choice Requires="wps"><w:drawing>{choice}</w:drawing></mc:Choice>'
+            f"<mc:Fallback><w:pict><v:shape><v:textbox>{box}</v:textbox></v:shape>"
+            "</w:pict></mc:Fallback>"
             "</mc:AlternateContent></w:r>"
         )
         d = Document()
@@ -363,5 +369,5 @@ class TestWordNestedParagraphs:
         d.save(buf)
         b64 = base64.b64encode(buf.getvalue()).decode()
         text = WordIngestor().ingest(DocumentInput(content=b64))
-        assert text.count("TEXTBOX_TEXT") == 1
         assert text.count("OUTER_TEXT") == 1
+        assert text.count("TEXTBOX_TEXT") == 1
