@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from app.models.annotation import UNION_CONCEPT_FIELDS
 from app.models.job import Job
@@ -11,6 +12,11 @@ from folio_propositions import Proposition
 def _field(value: str) -> str:
     """Keep a value on one standoff line: brat is tab- and newline-delimited."""
     return value.replace("\r\n", " ").replace("\r", " ").replace("\n", " ").replace("\t", " ")
+
+
+def _type_token(value: str) -> str:
+    """Keep a brat entity type in a single whitespace-delimited token."""
+    return re.sub(r"\s", "_", value)
 
 
 class BratExporter(ExporterBase):
@@ -32,10 +38,12 @@ class BratExporter(ExporterBase):
         for ann in job.result.annotations:
             label = "FOLIO_CONCEPT"
             if ann.concepts and ann.concepts[0].branches:
-                label = ann.concepts[0].branches[0].replace(" ", "_")
+                label = ann.concepts[0].branches[0]
 
             # T line: entity annotation
-            lines.append(f"T{t_idx}\t{label} {ann.span.start} {ann.span.end}\t{_field(ann.span.text)}")
+            lines.append(
+                f"T{t_idx}\t{_type_token(label)} {ann.span.start} {ann.span.end}\t{_field(ann.span.text)}"
+            )
 
             # A lines: attributes
             for concept in ann.concepts:
@@ -56,11 +64,13 @@ class BratExporter(ExporterBase):
 
         # Individual annotations
         for ind in job.result.individuals:
-            label = ind.individual_type.upper().replace(" ", "_")
+            label = ind.individual_type.upper()
             if ind.class_links and ind.class_links[0].folio_label:
-                label = ind.class_links[0].folio_label.replace(" ", "_")
+                label = ind.class_links[0].folio_label
 
-            lines.append(f"T{t_idx}\t{label} {ind.span.start} {ind.span.end}\t{_field(ind.mention_text)}")
+            lines.append(
+                f"T{t_idx}\t{_type_token(label)} {ind.span.start} {ind.span.end}\t{_field(ind.mention_text)}"
+            )
 
             if ind.name != ind.mention_text:
                 lines.append(f"A{a_idx}\tCanonicalName T{t_idx} {_field(ind.name)}")
@@ -75,8 +85,10 @@ class BratExporter(ExporterBase):
 
         # Property annotations
         for prop in job.result.properties:
-            label = (prop.folio_label or "PROPERTY").replace(" ", "_")
-            lines.append(f"T{t_idx}\t{label} {prop.span.start} {prop.span.end}\t{_field(prop.property_text)}")
+            label = prop.folio_label or "PROPERTY"
+            lines.append(
+                f"T{t_idx}\t{_type_token(label)} {prop.span.start} {prop.span.end}\t{_field(prop.property_text)}"
+            )
 
             if prop.folio_iri:
                 lines.append(f"A{a_idx}\tFOLIO_IRI T{t_idx} {prop.folio_iri}")
