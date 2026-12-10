@@ -159,6 +159,69 @@ def populated_owl_cache(owl_cache_paths):
     return owl_cache_paths
 
 
+@pytest.mark.parametrize(
+    ("sidecar", "prior_checked_at"),
+    [
+        pytest.param(None, None, id="missing"),
+        pytest.param(b'{"etag":', None, id="malformed-json"),
+        pytest.param(b"\xff", None, id="invalid-utf8"),
+        pytest.param(b"[]", None, id="array"),
+        pytest.param(b"null", None, id="null"),
+        pytest.param(
+            b'{"etag": 123, "checked_at": "2000-01-01T00:00:00+00:00"}',
+            "2000-01-01T00:00:00+00:00",
+            id="numeric-etag",
+        ),
+    ],
+)
+def test_freshness_recovers_from_unusable_metadata(
+    populated_owl_cache, mock_owl_http, sidecar, prior_checked_at,
+):
+    cache, previous, metadata = populated_owl_cache
+    old_content = cache.read_bytes()
+    if sidecar is None:
+        metadata.unlink()
+    else:
+        metadata.write_bytes(sidecar)
+
+    assert owl_cache.get_owl_status() == {
+        "cached": True,
+        "etag": None,
+        "checked_at": prior_checked_at,
+        "owl_bytes": None,
+        "has_previous_version": True,
+        "source_last_modified": None,
+    }
+
+    content = b"<owl>new</owl>"
+    etag = 'W/"new-tag"'
+    source_date = "2026-11-30T00:00:00Z"
+    requests = mock_owl_http(
+        httpx.Response(200, headers={"ETag": etag}),
+        httpx.Response(404),
+        httpx.Response(200, headers={"ETag": etag}),
+        httpx.Response(200, content=content),
+        httpx.Response(200, json=[{"commit": {"committer": {"date": source_date}}}]),
+        httpx.Response(304),
+    )
+
+    assert owl_cache.check_owl_freshness() == (True, etag)
+    assert owl_cache.ensure_owl_fresh() is True
+    assert cache.read_bytes() == content
+    assert previous.read_bytes() == old_content
+    status = owl_cache.get_owl_status()
+    assert status["etag"] == etag
+    assert status["checked_at"]
+    assert status["owl_bytes"] == len(content)
+    assert status["source_last_modified"] == source_date
+
+    assert owl_cache.check_owl_freshness() == (False, None)
+    assert [request.method for request in requests] == ["HEAD", "GET", "HEAD", "GET", "GET", "HEAD"]
+    assert "If-None-Match" not in requests[0].headers
+    assert "If-None-Match" not in requests[2].headers
+    assert requests[-1].headers["If-None-Match"] == etag
+
+
 def test_staging_write_failure_keeps_both_generations(populated_owl_cache, mock_owl_http, monkeypatch):
     cache, _, _ = populated_owl_cache
     before = {path: path.read_bytes() for path in populated_owl_cache}
