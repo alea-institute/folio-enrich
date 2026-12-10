@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
@@ -144,21 +145,139 @@ def test_identical_download_keeps_cache_and_backup(owl_cache_paths, mock_owl_htt
     assert "content is unchanged" in caplog.text
 
 
-def test_changed_download_rotates_cache(owl_cache_paths, mock_owl_http):
-    cache, previous, _ = owl_cache_paths
+@pytest.fixture
+def populated_owl_cache(owl_cache_paths):
+    cache, previous, metadata = owl_cache_paths
     cache.write_bytes(b"<owl>current</owl>")
     previous.write_bytes(b"<owl>previous</owl>")
+    metadata.write_text(json.dumps({
+        "etag": '"old-tag"',
+        "checked_at": "2000-01-01T00:00:00+00:00",
+        "owl_bytes": cache.stat().st_size,
+        "source_last_modified": "2026-11-29T00:00:00Z",
+    }))
+    return owl_cache_paths
+
+
+def test_staging_write_failure_keeps_both_generations(populated_owl_cache, mock_owl_http, monkeypatch):
+    cache, _, _ = populated_owl_cache
+    before = {path: path.read_bytes() for path in populated_owl_cache}
+    requests = mock_owl_http(httpx.Response(200), httpx.Response(200, content=b"<owl>new</owl>"))
+    open_path = Path.open
+
+    def open_with_failed_write(path, mode="r", *args, **kwargs):
+        stream = open_path(path, mode, *args, **kwargs)
+        if path.parent == cache.parent and mode in {"wb", "xb"}:
+            write = stream.write
+
+            def write_part_then_fail(data):
+                write(data[:4])
+                raise OSError("injected staging write failure")
+
+            monkeypatch.setattr(stream, "write", write_part_then_fail)
+        return stream
+
+    monkeypatch.setattr(Path, "open", open_with_failed_write)
+    with pytest.raises(OSError, match="injected staging write failure"):
+        owl_cache.ensure_owl_fresh()
+
+    assert set(cache.parent.iterdir()) == set(before)
+    assert {path: path.read_bytes() for path in before} == before
+    assert [request.method for request in requests] == ["HEAD", "GET"]
+
+
+def test_invalid_staged_xml_keeps_both_generations(populated_owl_cache, mock_owl_http, monkeypatch):
+    cache, _, _ = populated_owl_cache
+    before = {path: path.read_bytes() for path in populated_owl_cache}
+    requests = mock_owl_http(httpx.Response(200), httpx.Response(200, content=b"<owl>new</owl>"))
+    open_path = Path.open
+
+    def open_with_corrupted_write(path, mode="r", *args, **kwargs):
+        stream = open_path(path, mode, *args, **kwargs)
+        if path.parent == cache.parent and mode in {"wb", "xb"}:
+            write = stream.write
+            monkeypatch.setattr(stream, "write", lambda data: write(b"<owl>"))
+        return stream
+
+    monkeypatch.setattr(Path, "open", open_with_corrupted_write)
+    with pytest.raises(owl_cache.OWLDownloadError, match="failed XML validation"):
+        owl_cache.ensure_owl_fresh()
+
+    assert set(cache.parent.iterdir()) == set(before)
+    assert {path: path.read_bytes() for path in before} == before
+    assert [request.method for request in requests] == ["HEAD", "GET"]
+
+
+@pytest.mark.parametrize("destination_index", [0, 1], ids=["active", "previous"])
+def test_publish_failure_keeps_both_generations(
+    populated_owl_cache, mock_owl_http, monkeypatch, destination_index,
+):
+    cache, _, _ = populated_owl_cache
+    before = {path: path.read_bytes() for path in populated_owl_cache}
+    destination = populated_owl_cache[destination_index]
+    requests = mock_owl_http(httpx.Response(200), httpx.Response(200, content=b"<owl>new</owl>"))
+    rename_path = Path.rename
+    replace_path = Path.replace
+
+    def fail_on_destination(move):
+        def move_path(path, target):
+            if target == destination:
+                raise OSError("injected publish failure")
+            return move(path, target)
+        return move_path
+
+    monkeypatch.setattr(Path, "rename", fail_on_destination(rename_path))
+    monkeypatch.setattr(Path, "replace", fail_on_destination(replace_path))
+    with pytest.raises(OSError, match="injected publish failure"):
+        owl_cache.ensure_owl_fresh()
+
+    assert set(cache.parent.iterdir()) == set(before)
+    assert {path: path.read_bytes() for path in before} == before
+    assert [request.method for request in requests] == ["HEAD", "GET"]
+
+
+def test_changed_download_rotates_cache(populated_owl_cache, mock_owl_http, monkeypatch):
+    cache, previous, metadata = populated_owl_cache
+    before = {path: path.read_bytes() for path in populated_owl_cache}
+    old_meta = json.loads(before[metadata])
     content = b"<owl>new</owl>"
     etag = '"new-tag"'
-    mock_owl_http(
+    requests = mock_owl_http(
         httpx.Response(200, headers={"ETag": etag}),
         httpx.Response(200, content=content),
         httpx.Response(404),
     )
+    replace_path = Path.replace
+    staged_paths = []
 
-    changed = owl_cache.ensure_owl_fresh()
+    def check_active_publication(path, target):
+        if target == cache:
+            assert path.parent == cache.parent
+            assert path not in before
+            assert path.read_bytes() == content
+            assert {item: item.read_bytes() for item in before} == before
+            staged_paths.append(path)
+        return replace_path(path, target)
 
+    with monkeypatch.context() as publish:
+        publish.setattr(Path, "replace", check_active_publication)
+        assert owl_cache.ensure_owl_fresh() is True
+
+    assert len(staged_paths) == 1
+    assert set(cache.parent.iterdir()) == set(before)
     assert cache.read_bytes() == content
-    assert previous.read_bytes() == b"<owl>current</owl>"
-    assert changed is True
-    assert owl_cache.get_owl_status()["etag"] == etag
+    assert previous.read_bytes() == before[cache]
+    updated_meta = json.loads(metadata.read_bytes())
+    assert updated_meta["etag"] == etag
+    assert updated_meta["checked_at"] > old_meta["checked_at"]
+    assert updated_meta["owl_bytes"] == len(content)
+    assert updated_meta["source_last_modified"] == old_meta["source_last_modified"]
+    assert [request.method for request in requests] == ["HEAD", "GET", "GET"]
+
+    owl_cache.rollback_owl()
+
+    assert set(cache.parent.iterdir()) == {cache, metadata}
+    assert cache.read_bytes() == before[cache]
+    rolled_back_meta = json.loads(metadata.read_bytes())
+    assert "etag" not in rolled_back_meta
+    assert rolled_back_meta["rolled_back_at"] >= updated_meta["checked_at"]
