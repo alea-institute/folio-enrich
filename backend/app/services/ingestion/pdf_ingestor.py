@@ -44,6 +44,7 @@ class PDFIngestor(IngestorBase):
         page_texts: list[str] = []
 
         for page_num, text in pages:
+            text = self._normalize_pdf_text(text)
             page_texts.append(text)
             for para in text.split("\n\n"):
                 para = para.strip()
@@ -56,14 +57,14 @@ class PDFIngestor(IngestorBase):
                         )
                     )
 
-        raw_text = "\n\n".join(page_texts)
-        return self._normalize_pdf_text(raw_text), elements
+        return "\n\n".join(page_texts), elements
 
     def _normalize_pdf_text(self, text: str) -> str:
         # Dehyphenation: rejoin words split across lines
         text = re.sub(r"(\w)-\n(\w)", r"\1\2", text)
         # Soft-wrap repair: join lines that don't end with sentence terminators
         text = re.sub(r"(?<![.!?:;\n])\n(?=[a-z])", " ", text)
-        # Remove common header/footer patterns (page numbers)
-        text = re.sub(r"\n\s*\d+\s*\n", "\n", text)
+        # A number can be the entire content of a page.
+        if not text.strip().isdecimal():
+            text = re.sub(r"\n\s*\d+\s*\n", "\n", text)
         return text

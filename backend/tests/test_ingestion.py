@@ -109,6 +109,41 @@ class TestPDFIngestor:
         text = ingestor.ingest(doc)
         assert "Hello World" in text
 
+    @pytest.mark.parametrize("number_text", ["42", "\n42\n"], ids=["bare", "padded"])
+    def test_ingest_with_elements_preserves_number_only_page(self, monkeypatch, number_text):
+        doc = DocumentInput(content=_MINI_PDF_B64, filename="test.pdf")
+        ingestor = PDFIngestor()
+        pages = [(1, "First"), (2, number_text), (3, "second")]
+        monkeypatch.setattr(ingestor, "_extract_pages_pypdf", lambda _: pages)
+
+        text, elements = ingestor.ingest_with_elements(doc)
+
+        assert text == f"First\n\n{number_text}\n\nsecond"
+        assert [(element.page, element.text) for element in elements] == [
+            (1, "First"),
+            (2, "42"),
+            (3, "second"),
+        ]
+
+    def test_ingest_with_elements_normalizes_text_around_empty_page(self, monkeypatch):
+        doc = DocumentInput(content=_MINI_PDF_B64, filename="test.pdf")
+        ingestor = PDFIngestor()
+        pages = [
+            (1, "A multi-\npage document.\n\nA second paragraph."),
+            (2, ""),
+            (3, "The final\npage."),
+        ]
+        monkeypatch.setattr(ingestor, "_extract_pages_pypdf", lambda _: pages)
+
+        text, elements = ingestor.ingest_with_elements(doc)
+
+        assert text == "A multipage document.\n\nA second paragraph.\n\n\n\nThe final page."
+        assert [(element.page, element.text) for element in elements] == [
+            (1, "A multipage document."),
+            (1, "A second paragraph."),
+            (3, "The final page."),
+        ]
+
 
 @pytest.mark.asyncio
 class TestExtractEndpoint:
