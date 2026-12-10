@@ -117,60 +117,32 @@ def chunk_text(
             )
         ]
 
-    sentences = split_sentences(text)
+    sentences = build_sentence_index(text)
     chunks: list[TextChunk] = []
-    current_sentences: list[str] = []
-    current_len = 0
-    chunk_start = 0
-    position = 0
+    first_sentence = 0
 
-    for sentence in sentences:
-        # Find where this sentence starts in the original text
-        sent_start = text.find(sentence, position)
-        if sent_start == -1:
-            sent_start = position
-        sent_end = sent_start + len(sentence)
+    for next_sentence, (_, chunk_end, _) in enumerate(sentences, start=1):
+        chunk_start = sentences[first_sentence][0]
+        if (
+            next_sentence < len(sentences)
+            and sentences[next_sentence][1] - chunk_start <= max_chars
+        ):
+            continue
 
-        if current_len + len(sentence) > max_chars and current_sentences:
-            chunk_text_str = " ".join(current_sentences)
-            chunk_end = chunk_start + len(chunk_text_str)
-            chunks.append(
-                TextChunk(
-                    text=chunk_text_str,
-                    start_offset=chunk_start,
-                    end_offset=chunk_end,
-                    chunk_index=len(chunks),
-                )
-            )
-            # Overlap: keep last sentences within overlap budget
-            overlap_sentences: list[str] = []
-            overlap_len = 0
-            for s in reversed(current_sentences):
-                if overlap_len + len(s) > overlap:
-                    break
-                overlap_sentences.insert(0, s)
-                overlap_len += len(s) + 1  # +1 for space
-
-            current_sentences = overlap_sentences
-            current_len = sum(len(s) for s in current_sentences) + max(
-                0, len(current_sentences) - 1
-            )
-            chunk_start = chunk_end - overlap_len if overlap_len > 0 else chunk_end
-
-        current_sentences.append(sentence)
-        current_len += len(sentence) + (1 if len(current_sentences) > 1 else 0)
-        position = sent_end
-
-    if current_sentences:
-        chunk_text_str = " ".join(current_sentences)
         chunks.append(
             TextChunk(
-                text=chunk_text_str,
+                text=text[chunk_start:chunk_end],
                 start_offset=chunk_start,
-                end_offset=chunk_start + len(chunk_text_str),
+                end_offset=chunk_end,
                 chunk_index=len(chunks),
             )
         )
+        # Keep the longest whole-sentence suffix that fits the overlap.
+        while (
+            first_sentence < next_sentence
+            and chunk_end - sentences[first_sentence][0] > overlap
+        ):
+            first_sentence += 1
 
     return chunks
 

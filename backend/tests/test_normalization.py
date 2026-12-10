@@ -1,3 +1,6 @@
+import pytest
+
+from app.config import settings
 from app.models.document import DocumentFormat
 from app.services.normalization.normalizer import (
     chunk_text,
@@ -84,6 +87,15 @@ class TestChunkText:
         for i, chunk in enumerate(chunks):
             assert chunk.chunk_index == i
 
+    def test_oversized_sentence_remains_intact(self):
+        text = "A single sentence can exceed the configured character limit."
+
+        chunks = chunk_text(text, max_chars=20, overlap=0)
+
+        (chunk,) = chunks
+        assert (chunk.start_offset, chunk.end_offset) == (0, len(text))
+        assert chunk.text == text
+
 
 class TestNormalizeAndChunk:
     def test_returns_canonical_text(self):
@@ -98,3 +110,25 @@ class TestNormalizeAndChunk:
         # All chunks should contain text
         for chunk in result.chunks:
             assert len(chunk.text) > 0
+
+    @pytest.mark.parametrize(
+        ("max_chars", "overlap", "expected_offsets"),
+        [
+            (37, 0, [(0, 35), (36, 70)]),
+            (37, 18, [(0, 35), (17, 54), (36, 70)]),
+            (34, 0, [(0, 15), (17, 35), (36, 70)]),
+        ],
+        ids=["no-overlap", "repeated-sentence-overlap", "paragraph-break-counts"],
+    )
+    def test_chunks_match_canonical_spans(self, monkeypatch, max_chars, overlap, expected_offsets):
+        monkeypatch.setattr(settings, "max_chunk_chars", max_chars)
+        monkeypatch.setattr(settings, "chunk_overlap_chars", overlap)
+        raw_text = "  First sentence.\n\nRepeated sentence.  Repeated sentence. Final sentence.  "
+
+        result = normalize_and_chunk(raw_text)
+
+        assert result.full_text == "First sentence.\n\nRepeated sentence. Repeated sentence. Final sentence."
+        offsets = [(chunk.start_offset, chunk.end_offset) for chunk in result.chunks]
+        assert offsets == expected_offsets
+        for chunk in result.chunks:
+            assert chunk.text == result.full_text[chunk.start_offset:chunk.end_offset]
