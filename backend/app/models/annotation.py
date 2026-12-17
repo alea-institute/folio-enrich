@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, model_serializer, model_validator
@@ -87,7 +88,17 @@ class ConceptMatch(BaseModel):
         return data
 
 
-class Annotation(BaseModel):
+ReviewerVerdict = Literal["unreviewed", "confirmed", "rejected", "swapped"]
+
+
+class ReviewableTag(BaseModel):
+    review_priority: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    reviewer_verdict: ReviewerVerdict = Field(
+        default="unreviewed", exclude_if=lambda value: value == "unreviewed"
+    )
+
+
+class Annotation(ReviewableTag):
     id: str = Field(default_factory=lambda: str(uuid4()))
     span: Span
     concepts: list[ConceptMatch] = Field(default_factory=list)
@@ -95,14 +106,9 @@ class Annotation(BaseModel):
     dismissed_at: str | None = None  # ISO timestamp when user dismissed
     lineage: list[StageEvent] = Field(default_factory=list)
     feedback: list[FeedbackItem] = Field(default_factory=list)
-    review_priority: int | None = None
-
-    @model_serializer(mode="wrap")
-    def _omit_review_defaults(self, handler):
-        data = handler(self)
-        if self.review_priority is None:
-            data.pop("review_priority", None)
-        return data
+    review_original_concepts: list[ConceptMatch] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class IndividualClassLink(BaseModel):
@@ -116,7 +122,7 @@ class IndividualClassLink(BaseModel):
     confidence: float = 0.0
 
 
-class Individual(BaseModel):
+class Individual(ReviewableTag):
     """An OWL Individual — a named instance of one or more OWL Classes."""
 
     id: str = Field(default_factory=lambda: str(uuid4()))
@@ -179,7 +185,7 @@ class SentencePOS(BaseModel):
     head_indices: list[int] = Field(default_factory=list)
 
 
-class PropertyAnnotation(BaseModel):
+class PropertyAnnotation(ReviewableTag):
     """An OWL ObjectProperty match — a verb/relation found in the text."""
 
     id: str = Field(default_factory=lambda: str(uuid4()))

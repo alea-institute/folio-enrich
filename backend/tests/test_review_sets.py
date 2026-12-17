@@ -48,6 +48,7 @@ async def test_review_set_list_promotion_and_restart(tmp_path, monkeypatch, clie
         response = await client.post(f"{JOB_URL}/annotations/force/promote", json={"concept_index": 1})
         assert response.status_code == 200
         assert response.json()["annotation"]["concepts"][0]["folio_label"] == "Civil Rights Claim"
+        assert response.json()["annotation"]["reviewer_verdict"] == "swapped"
         saved = (await client.get(JOB_URL)).json()
 
     async with _review_server(monkeypatch, JobStore(tmp_path)):
@@ -74,6 +75,7 @@ def test_demo_job_without_review_fields_keeps_legacy_shape():
     job = Job.model_validate(json.loads((FRONTEND / "demos" / "rich_motion.json").read_text())["cache"]["job"])
     annotation = job.model_dump()["result"]["annotations"][0]
     assert "review_priority" not in annotation
+    assert "reviewer_verdict" not in annotation
     assert "reason" not in annotation["concepts"][0]
     assert "sources" not in annotation["concepts"][0]
     assert "review_set" not in job.model_dump()

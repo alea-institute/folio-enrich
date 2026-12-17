@@ -13,7 +13,7 @@ SCRIPT = BACKEND / "tests/browser/review_set_ui.cjs"
 FRONTEND = BACKEND.parent / "frontend"
 
 
-@pytest.mark.parametrize("scenario", ["reviewSet", "legacyDemo"])
+@pytest.mark.parametrize("scenario", ["reviewSet", "legacyDemo", "keyboardReview"])
 def test_review_set_browser(scenario):
     node = shutil.which("node")
     if node is None:

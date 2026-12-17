@@ -18,7 +18,10 @@ async def seed_review_sets(store: JobStore) -> list[dict[str, str]]:
     for path in sorted(REVIEW_SETS_DIR.glob("*.json")):
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-            job = Job.model_validate(payload["cache"]["job"])
+            record = payload["cache"]["job"]
+            if not isinstance(record, dict) or not record.get("id"):
+                raise ValueError("Review set requires a job ID")
+            job = Job.model_validate(record)
             title = payload.get("title") or job.review_set or path.stem.replace("_", " ")
             if not isinstance(title, str) or not title.strip():
                 raise ValueError("Review set title must be nonempty text")

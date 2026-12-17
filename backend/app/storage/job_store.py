@@ -120,7 +120,7 @@ class JobStore:
             _write_job_atomically(path, job.model_dump_json(indent=2))
 
     async def save_if_absent(self, job: Job) -> bool:
-        """Publish a complete seed file only if its ID has never been saved."""
+        """Publish a complete seed file without replacing an existing job."""
         path = self._job_path(job.id)
         with _job_lock(path):
             if path.exists():

@@ -25,6 +25,7 @@ async function openFixture(browser) {
     if (url.pathname === '/review-sets') return json([{ job_id: job.id, title: job.review_set }]);
     if (url.pathname === origin) return json(job);
     if (url.pathname.startsWith(origin + '/annotations/')) {
+      assert.equal(route.request().method(), 'POST');
       const [, id, action] = url.pathname.slice(origin.length).split('/').filter(Boolean);
       const annotation = job.result.annotations.find(item => item.id === id);
       writes.push([id, action]);
@@ -87,6 +88,56 @@ async function legacyDemo(page) {
   await page.locator('#tooltip.visible').waitFor();
   assert.equal(await page.locator('#tooltip [data-review-tag]').count(), 0);
   assert.equal(new URL(page.url()).searchParams.get('demo'), 'rich_motion');
+  if (screenshot) await page.screenshot({ path: screenshot });
+}
+
+async function tabTo(page, selector, key = 'Tab') {
+  for (let step = 0; step < 180; step++) {
+    if (await page.locator(':focus').evaluateAll((elements, sel) => elements.some(el => el.matches(sel)), selector)) {
+      return;
+    }
+    await page.keyboard.press(key);
+  }
+  assert.fail('Keyboard could not reach ' + selector);
+}
+
+async function keyboardReview(page, writes) {
+  await page.goto(base + '/?job=' + fixture.cache.job.id);
+  const queue = page.getByRole('region', { name: 'Review queue' });
+  const selection = queue.locator('#reviewQueueSelection strong');
+  const progress = queue.getByRole('status');
+  const selected = label => selection.filter({ hasText: label }).waitFor();
+  const reviewed = count => progress.filter({ hasText: count + ' of 4 reviewed' }).waitFor();
+  const press = async (selector, direction) => {
+    await tabTo(page, selector, direction);
+    await page.keyboard.press('Enter');
+  };
+
+  await reviewed(0);
+  await selected('Excessive Force Claim');
+  await press('#reviewNext');
+  await selected('Documentary Evidence');
+  await press('#reviewPrevious', 'Shift+Tab');
+  await selected('Excessive Force Claim');
+
+  await press('#reviewQueueCurrent summary');
+  await queue.getByText('Captures the rights violation at a broader level.', { exact: true }).waitFor();
+  await press('#reviewQueueCurrent [data-review-index="1"]');
+  await reviewed(1);
+  await selected('Documentary Evidence');
+  assert.equal(await page.locator('#reviewQueueSelection').evaluate(el => el === document.activeElement), true);
+  await press('#reviewQueueCurrent [data-review-action="reject"]');
+  await reviewed(2);
+  await selected('Complaint');
+  await press('#reviewQueueCurrent [data-review-action="confirm"]');
+  await reviewed(3);
+  await selected('Witness');
+  await press('#reviewQueueCurrent [data-review-action="confirm"]');
+  await reviewed(4);
+  assert.deepEqual(writes, [['force', 'promote'], ['log', 'reject'], ['complaint', 'confirm'], ['witness', 'confirm']]);
+  await tabTo(page, '#reviewExportLink', 'Shift+Tab');
+  assert.equal(await queue.getByRole('link', { name: 'Export verdicts' }).getAttribute('href'), base + origin + '/review-export');
+  if (screenshot) await page.screenshot({ path: screenshot });
 }
 
 (async () => {
@@ -94,7 +145,7 @@ async function legacyDemo(page) {
   try { browser = await chromium.launch(); } catch (error) { console.error(error.message); process.exit(3); }
   try {
     const { page, errors, writes } = await openFixture(browser);
-    await ({ reviewSet, legacyDemo }[scenario])(page, writes);
+    await ({ reviewSet, legacyDemo, keyboardReview }[scenario])(page, writes);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
