@@ -24,6 +24,16 @@ REVIEW_SOURCE = {
     "placement_version": 2**53 - 1,
     "sha256": "a3" * 32,
 }
+EXTENDED_REVIEW_SOURCE = {
+    **REVIEW_SOURCE,
+    "harness_version": 3,
+    "harness_details": {
+        "alternates": [
+            {"from_url": "javascript:opaque()", "<marker>": "<b>opaque</b>", "weight": 0.5},
+            True, False, None, -(2**53 - 1), -0.0,
+        ],
+    },
+}
 LAYERS = [("annotations", "force"), ("properties", "claim-property"), ("individuals", "vale")]
 
 
@@ -42,21 +52,32 @@ def review_source_seed(tmp_path, monkeypatch, job_store):
     return seeds / SET.name, payload
 
 
-async def test_job_source_survives_review_note_and_post_job_writes(client, job_store, review_source_seed):
+@pytest.mark.parametrize("binding", [REVIEW_SOURCE, EXTENDED_REVIEW_SOURCE], ids=["legacy", "extended"])
+async def test_job_source_survives_review_note_and_post_job_writes(client, job_store, review_source_seed, binding):
     path, payload = review_source_seed
-    path.write_text(json.dumps(payload))
+    payload["cache"]["job"]["result"]["metadata"]["review_source"] = binding
+    path.write_text(json.dumps(payload), encoding="utf-8")
     assert await seed_review_sets(job_store)
 
     def assert_binding(actual):
-        assert actual == REVIEW_SOURCE
-        assert json.dumps(actual, sort_keys=True) == json.dumps(REVIEW_SOURCE, sort_keys=True)
-        assert json.dumps(actual) == json.dumps(REVIEW_SOURCE)  # Key order and scalar types also survive.
+        assert actual == binding
+        assert json.dumps(actual, sort_keys=True) == json.dumps(binding, sort_keys=True)
+        assert json.dumps(actual) == json.dumps(binding)  # Key order and scalar types also survive.
+
+    def stored_binding_bytes(raw):
+        marker = raw.split('"review_source": ', 1)[1]
+        _, end = json.JSONDecoder().raw_decode(marker)
+        return marker[:end].encode("utf-8")
+
+    job_path = job_store.base_dir / f"{JOB_ID}.json"
+    initial_bytes = stored_binding_bytes(job_path.read_text(encoding="utf-8"))
 
     async def read_job():
         job = (await client.get(JOB_URL)).json()
         assert_binding(job["result"]["metadata"]["review_source"])
-        on_disk = json.loads((job_store.base_dir / f"{JOB_ID}.json").read_text())
-        assert_binding(on_disk["result"]["metadata"]["review_source"])
+        on_disk = job_path.read_text(encoding="utf-8")
+        assert_binding(json.loads(on_disk)["result"]["metadata"]["review_source"])
+        assert stored_binding_bytes(on_disk) == initial_bytes
         assert_binding((await client.get(f"{JOB_URL}/review-export")).json()["job_content"])
         return job
 
@@ -107,8 +128,8 @@ async def test_empty_export_includes_job_content(client, job_store, review_sourc
 
 @pytest.mark.parametrize("binding,field", [
     (None, "review_source"), ([], "review_source"),
-    ({**REVIEW_SOURCE, "extra": True}, "review_source"),
-    ({key: value for key, value in REVIEW_SOURCE.items() if key != "sha256"}, "review_source"),
+    *[({key: value for key, value in EXTENDED_REVIEW_SOURCE.items() if key != required}, "review_source")
+      for required in REVIEW_SOURCE],
     ({**REVIEW_SOURCE, "sha256": "A" * 64}, "review_source.sha256"),
     ({**REVIEW_SOURCE, "sha256": "a" * 63}, "review_source.sha256"),
     *[({**REVIEW_SOURCE, "placement_version": value}, "review_source.placement_version")
@@ -128,6 +149,42 @@ async def test_malformed_job_source_is_skipped_with_reason(
     assert await seed_review_sets(job_store) == []
     assert await job_store.load(UUID(JOB_ID)) is None
     assert f"Could not load review set {path.name}: result.metadata.{field}:" in caplog.text
+
+
+def binding_at_size_limit():
+    binding = {**REVIEW_SOURCE, "extension": ""}
+    size = len(json.dumps(binding, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    pairs, remainder = divmod(8192 - size, 2)
+    return {**binding, "extension": "é" * pairs + "a" * remainder}
+
+
+@pytest.mark.parametrize("extension,reason", [
+    ({"extension": binding_at_size_limit()["extension"] + "a"}, "serialized size exceeds 8192 bytes"),
+    ({"extension": [{"nested": [[]]}]}, "nesting depth exceeds 4"),
+    ({"extension": [float("nan")]}, "expected a finite number"),
+    ({"extension": float("inf")}, "expected a finite number"),
+    ({"extension": 2**53}, "expected a JavaScript-safe integer"),
+    ({"extension": -(2.0**53)}, "expected a JavaScript-safe integer"),
+    ({"extension": {"\ud800": None}}, "expected strings encodable as UTF-8"),
+])
+async def test_job_source_limits_are_logged(extension, reason, job_store, review_source_seed, caplog):
+    path, payload = review_source_seed
+    payload["cache"]["job"]["result"]["metadata"]["review_source"] = {**REVIEW_SOURCE, **extension}
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert await seed_review_sets(job_store) == []
+    assert await job_store.load(UUID(JOB_ID)) is None
+    assert f"Could not load review set {path.name}: result.metadata.review_source: {reason}" in caplog.text
+
+
+async def test_job_source_accepts_8192_serialized_utf8_bytes(client, job_store, review_source_seed):
+    path, payload = review_source_seed
+    binding = binding_at_size_limit()
+    payload["cache"]["job"]["result"]["metadata"]["review_source"] = binding
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert await seed_review_sets(job_store)
+    exported = await client.get(f"{JOB_URL}/review-export")
+    assert exported.status_code == 200
+    assert exported.json()["job_content"] == binding
 
 
 @pytest.mark.parametrize("layer,tag_id,scenario", [
