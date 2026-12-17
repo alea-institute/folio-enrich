@@ -34,6 +34,7 @@ async function openFixture(browser) {
     const person = job.result.individuals[0];
     person.class_links[0].annotation_id = oddTagId;
     person.url = 'javascript:void(0)';
+    job.result.metadata ??= {};
     job.result.metadata.activity_log = [{ stage: inertMarkup, msg: inertMarkup }];
     const overlapping = structuredClone(force);
     overlapping.id = 'overlap';
