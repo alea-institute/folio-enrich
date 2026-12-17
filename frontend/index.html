@@ -8902,7 +8902,7 @@ function reviewClassClick(event, annotation, fromQueue = false) {
   saveClassReview(annotation, reviewAction, Number(reviewIndex), fromQueue);
 }
 
-function showReviewTagPopover(el, id = el.dataset.annId, scroll = true) {
+function showReviewTagPopover(el, id = el.dataset.annId, scroll = true, alternativesOpen = false) {
   const annotation = _annotationDataById[id];
   if (!annotation?.concepts.length) return;
   const concept = annotation.concepts[0];
@@ -8922,7 +8922,7 @@ function showReviewTagPopover(el, id = el.dataset.annId, scroll = true) {
     <div class="tooltip-label">${escapeHtml(reviewConceptLabel(concept))}</div>
     <div>${reviewVerdictLabels[annotation.reviewer_verdict || 'unreviewed']}</div>
     ${picker}
-    ${reviewTagActions(annotation)}`;
+    ${reviewTagActions(annotation, { alternativesOpen })}`;
   tooltip.querySelector('select')?.addEventListener('change', event => {
     showReviewTagPopover(el, event.target.value);
     tooltip.querySelector('select')?.focus();
@@ -9007,6 +9007,16 @@ async function saveClassReview(displayed, action, index, fromQueue = false) {
   }
 }
 
+function restoreReviewControlFocus(container, previous, fallback) {
+  const control = ['select', 'summary', '.tooltip-dismiss-icon'].find(selector => previous.matches(selector));
+  const action = previous.dataset.reviewAction;
+  const button = action && [...container.querySelectorAll('button[data-review-action]')].find(candidate =>
+    candidate.dataset.reviewAction === action && candidate.getAttribute('aria-label') === previous.getAttribute('aria-label')
+  );
+  (button || (control && container.querySelector(control)) || fallback)
+    ?.focus({ preventScroll: true });
+}
+
 function updateReviewedTag(job, annotation, { fromQueue, conflict = false }) {
   const id = annotation.id;
   accumulatedAnnotations = accumulatedAnnotations.map(item => item.id === id ? annotation : item);
@@ -9016,7 +9026,11 @@ function updateReviewedTag(job, annotation, { fromQueue, conflict = false }) {
   const tooltip = document.getElementById('tooltip');
   const reopen = conflict && tooltip.querySelector('[data-review-tag]')?.dataset.reviewTag === id
     && tooltip.classList.contains('visible');
-  const restoreFocus = tooltip.contains(document.activeElement);
+  const alternativesOpen = reopen && tooltip.querySelector('details')?.open;
+  const queue = document.getElementById('reviewQueueCurrent');
+  const focused = document.activeElement;
+  const popoverHadFocus = tooltip.contains(focused);
+  const queueHadFocus = queue.contains(focused);
   _hideTooltip();
   if (!conflict && reviewQueueTagId === id) {
     const tags = reviewQueueTags();
@@ -9027,16 +9041,26 @@ function updateReviewedTag(job, annotation, { fromQueue, conflict = false }) {
     if (pending) reviewQueueTagId = pending.id;
   }
   _rerenderAnnotatedTextNow();
-  renderReviewQueue(fromQueue);
+  renderReviewQueue(fromQueue && !conflict);
   renderConceptsList(accumulatedAnnotations, accumulatedIndividuals);
   const span = annotationSpanForId(id);
-  if (reopen && span) showReviewTagPopover(span, id, false);
+  if (reopen && span) showReviewTagPopover(span, id, false, alternativesOpen);
   else if (_currentDetailAnnId === id) {
     const iri = annotation.concepts[0]?.folio_iri;
     if (iri) loadConceptDetail(iri, id);
     else closeDetailPanel();
   }
-  if (restoreFocus) span?.focus({ preventScroll: true });
+  if (popoverHadFocus) {
+    if (reopen && span) {
+      const fallback = tooltip.querySelector('summary') || tooltip.querySelector('select')
+        || tooltip.querySelector('.tooltip-dismiss-icon');
+      restoreReviewControlFocus(tooltip, focused, fallback);
+    } else {
+      span?.focus({ preventScroll: true });
+    }
+  } else if (conflict && queueHadFocus) {
+    restoreReviewControlFocus(queue, focused, document.getElementById('reviewQueueSelection'));
+  }
 }
 
 function showTooltip(event, el) {
@@ -9803,6 +9827,7 @@ async function dismissAnnotation(annId) {
 
 async function restoreAnnotation(annId) {
   if (!annId || !currentJobId) return;
+  if (isReviewSet()) return saveClassReview(_annotationDataById[annId], 'restore');
 
   // Optimistic UI
   delete _dismissedCache[annId];
@@ -12497,6 +12522,15 @@ async function toggleDescendants() {
 // --- Insights panel ---
 
 let _insightsScope = 'job'; // 'job' or 'all'
+const insightsLineageClasses = new Map([
+  ['created', 'act-created'],
+  ['confirmed', 'act-confirmed'],
+  ['rejected', 'act-rejected'],
+  ['enriched', 'act-enriched'],
+  ['identified', 'act-identified'],
+  ['branch_assigned', 'act-branch_assigned'],
+  ['kept', 'act-kept'],
+]);
 
 async function loadInsights() {
   const panel = document.getElementById('insightsPanel');
@@ -12626,8 +12660,8 @@ function renderInsightsPanel(data) {
               };
               const lineageHtml = (fb.lineage && fb.lineage.length > 0)
                 ? `<div class="insights-lineage-detail">${fb.lineage.map(e => {
-                    const label = stageLabels[e.stage] || e.stage;
-                    const actionClass = 'act-' + (e.action || '').replace(/\s+/g, '_');
+                    const label = Object.hasOwn(stageLabels, e.stage) ? stageLabels[e.stage] : e.stage;
+                    const actionClass = insightsLineageClasses.get(e.action) || '';
                     const confHtml = (e.confidence != null)
                       ? `<span class="lineage-confidence">${(e.confidence * 100).toFixed(0)}%</span>`
                       : '';

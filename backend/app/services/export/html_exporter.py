@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import html
 import json
+from urllib.parse import urlsplit
 
 from app.models.annotation import UNION_CONCEPT_FIELDS
 from app.models.job import Job
 from app.services.export.base import ExporterBase
 from app.services.export.sanitize import strip_xml_illegal
+from app.services.web_formats import HEX_COLOR, http_url
 
 
 def _esc(value: str) -> str:
@@ -60,8 +62,6 @@ class HTMLExporter(ExporterBase):
                 f"{branch_part}"
                 f" - {concept.folio_definition or 'No definition'}"
             )
-            iri = _esc(concept.folio_iri or "#")
-            iri_link = f"{iri}/html" if iri != "#" else "#"
 
             # Confidence-based styling
             conf = concept.confidence
@@ -75,17 +75,30 @@ class HTMLExporter(ExporterBase):
                 border_color = "#D3D3D3"  # gray
 
             # Branch color for background tint
-            branch_color = concept.branch_color or "#2196F3"
+            branch_color = concept.branch_color or ""
+            if not HEX_COLOR.fullmatch(branch_color):
+                branch_color = "#2196F3"
+            if len(branch_color) == 4:
+                branch_color = "#" + "".join(digit * 2 for digit in branch_color[1:])
+            if len(branch_color) == 7:
+                branch_color += "18"
+            style = f"border-bottom-color: {border_color}; background-color: {branch_color};"
 
-            close_tag = "</a></span>"
+            close_tag = "</span>"
             open_tag = (
                 f'<span class="folio-annotation" '
-                f'style="border-bottom-color: {border_color}; background-color: {branch_color}18;" '
-                f'data-iri="{iri}" '
+                f'style="{_esc(style)}" '
+                f'data-iri="{_esc(concept.folio_iri or "#")}" '
                 f'data-branch="{_esc(branch_str)}" '
-                f'data-confidence="{concept.confidence:.2f}">'
-                f'<a href="{iri_link}" title="{tooltip}" class="folio-link">'
+                f'data-confidence="{_esc(format(conf, ".2f"))}"'
             )
+            if url := http_url(concept.folio_iri):
+                target = urlsplit(url)
+                href = _esc(target._replace(path=f"{target.path}/html").geturl())
+                open_tag += f'><a href="{href}" title="{tooltip}" class="folio-link">'
+                close_tag = "</a>" + close_tag
+            else:
+                open_tag += f' title="{tooltip}">'
 
             add_tag(ann.span.start, ann.span.end, open_tag, close_tag)
 
@@ -93,13 +106,13 @@ class HTMLExporter(ExporterBase):
         for ind in job.result.individuals:
             class_label = ind.class_links[0].folio_label if ind.class_links else ind.individual_type
             tooltip = _esc(f"{ind.name} ({class_label})")
-            conf = ind.confidence
             border_color = "#009688" if ind.individual_type == "legal_citation" else "#FF9800"
 
+            style = f"border-top: 2px solid {border_color}; background-color: {border_color}12;"
             close_tag = "</span>"
             open_tag = (
                 f'<span class="folio-individual" '
-                f'style="border-top: 2px solid {border_color}; background-color: {border_color}12;" '
+                f'style="{_esc(style)}" '
                 f'data-type="individual" '
                 f'data-individual-type="{_esc(ind.individual_type)}" '
                 f'title="{tooltip}">'

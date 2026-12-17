@@ -185,9 +185,19 @@ async def _load(store, job_id: UUID) -> Job:
 
 async def _commit(store, job: Job, state: PostJobState) -> None:
     """Save ``state`` as the next post-job revision (caller holds the lock)."""
-    state.revision = max(state.revision, effective_state(job).revision) + 1
-    job.post_job = state
-    await store.save(job)
+    def apply(current: Job) -> bool:
+        state.revision = max(state.revision, effective_state(current).revision) + 1
+        current.post_job = state
+        return True
+
+    if job.review_set:
+        # Preserve any verdict written while this request was preparing its update.
+        if await store.update(job.id, apply) is None:
+            raise PostJobError("Job not found", 404)
+        job.post_job = state
+    else:
+        apply(job)
+        await store.save(job)
 
 
 def schedule_push(store, job_id: UUID) -> None:
@@ -216,13 +226,16 @@ async def drain() -> None:
 
 
 async def read_state(store, job_id: UUID) -> Job:
-    """Load the job, turning an interrupted ``pending`` push into a failure."""
+    """Report interrupted pushes. Only ordinary jobs persist recovery on read."""
     async with _lock(job_id):
         job = await _load(store, job_id)
         if job.post_job is not None:
             state = job.post_job.model_copy(deep=True)
             if _heal_interrupted(state, job_id):
-                await _commit(store, job, state)
+                if job.review_set:
+                    job.post_job = state  # Show the retry action without saving this view.
+                else:
+                    await _commit(store, job, state)
         return job
 
 
@@ -436,7 +449,7 @@ async def recover_on_startup(store) -> dict[str, int]:
             resume = False
             async with _lock(job_id):
                 job = await store.load(job_id)
-                if job is None or job.post_job is None:
+                if job is None or job.post_job is None or job.review_set:
                     continue
                 state = job.post_job.model_copy(deep=True)
                 changed = False

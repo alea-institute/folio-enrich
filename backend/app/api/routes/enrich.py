@@ -313,7 +313,7 @@ class ReviewPrecondition(BaseModel):
     expected_primary: CandidateIdentity | None = None
 
 
-class PromoteRequest(ReviewPrecondition):
+class PromoteRequest(BaseModel):
     concept_index: int
 
 
@@ -356,6 +356,15 @@ def _check_review_precondition(ann: Annotation, expected: ReviewPrecondition | N
         raise HTTPException(status_code=409, detail="This tag changed. Review the current tag and try again.")
 
 
+async def _displayed_review_precondition(request: Request) -> ReviewPrecondition | None:
+    # Ordinary verdict routes retain their original body contract. Only review
+    # jobs interpret the extra fields as optimistic concurrency preconditions.
+    try:
+        return ReviewPrecondition.model_validate(await request.json())
+    except ValueError:
+        return None
+
+
 def _dismiss_annotation(ann: Annotation, now: str, *, bulk: bool = False) -> None:
     prev_state = ann.state
     ann.state = "rejected"
@@ -378,7 +387,7 @@ async def _apply_class_review(
     job_id: UUID,
     annotation_id: str,
     action: Literal["confirm", "reject", "promote", "restore"],
-    expected: ReviewPrecondition | None = None,
+    expected: ReviewPrecondition | None,
     *,
     index: int = 0,
 ) -> dict:
@@ -386,8 +395,7 @@ async def _apply_class_review(
 
     def mutate(job: Job) -> bool:
         ann = _annotation_or_404(job, annotation_id)
-        if action != "restore":
-            _check_review_precondition(ann, expected)
+        _check_review_precondition(ann, expected)
         if action == "promote":
             if not 0 <= index < len(ann.concepts):
                 raise HTTPException(status_code=400, detail="Invalid concept_index")
@@ -432,7 +440,10 @@ async def promote_concept(job_id: UUID, annotation_id: str, req: PromoteRequest,
     """Promote a backup concept to primary (index 0)."""
     job = await load_job_for_write(job_id, request)
     if job.review_set:
-        return await _apply_class_review(job_id, annotation_id, "promote", req, index=req.concept_index)
+        return await _apply_class_review(
+            job_id, annotation_id, "promote", await _displayed_review_precondition(request),
+            index=req.concept_index,
+        )
 
     ann = _annotation_or_404(job, annotation_id)
     index = req.concept_index
@@ -496,14 +507,16 @@ async def confirm_review_annotation(
 
 @router.post("/{job_id}/annotations/{annotation_id}/reject")
 async def reject_annotation(
-    job_id: UUID, annotation_id: str, request: Request, req: ReviewPrecondition | None = None,
+    job_id: UUID, annotation_id: str, request: Request,
 ) -> dict:
     """Dismiss an annotation as a false positive (set state to rejected)."""
     from app.api.routes.feedback import upsert_feedback_for_annotation
 
     job = await load_job_for_write(job_id, request)
     if job.review_set:
-        return await _apply_class_review(job_id, annotation_id, "reject", req)
+        return await _apply_class_review(
+            job_id, annotation_id, "reject", await _displayed_review_precondition(request),
+        )
 
     ann = _annotation_or_404(job, annotation_id)
     if ann.state == "rejected":
@@ -537,7 +550,9 @@ async def restore_annotation(job_id: UUID, annotation_id: str, request: Request)
 
     job = await load_job_for_write(job_id, request)
     if job.review_set:
-        return await _apply_class_review(job_id, annotation_id, "restore")
+        return await _apply_class_review(
+            job_id, annotation_id, "restore", await _displayed_review_precondition(request),
+        )
 
     ann = _annotation_or_404(job, annotation_id)
     if ann.state != "rejected":

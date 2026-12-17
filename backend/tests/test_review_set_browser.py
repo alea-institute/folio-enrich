@@ -14,7 +14,8 @@ FRONTEND = BACKEND.parent / "frontend"
 
 
 @pytest.mark.parametrize("scenario", [
-    "reviewSet", "legacyDemo", "keyboardReview", "importedStrings", "reviewConflict", "reviewAccess",
+    "reviewSet", "legacyDemo", "keyboardReview", "importedStrings", "reviewConflict",
+    "popoverConflict", "reviewAccess", "insightsLineage",
 ])
 def test_review_set_browser(scenario):
     node = shutil.which("node")

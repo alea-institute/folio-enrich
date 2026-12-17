@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock
 from uuid import UUID
+import pytest
 
 from app import main
 from app.api.routes import enrich
@@ -164,3 +165,168 @@ async def test_seed_records_legacy_source_without_losing_review_verdict(tmp_path
     migrated = await store.load(legacy.id)
     assert migrated.review_set_source == SET.name
     assert migrated.result.annotations[0].reviewer_verdict == "confirmed"
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("annotations.0.id", ""),
+    ("annotations.0.id", "."),
+    ("annotations.0.id", "section/force"),
+    ("annotations.0.id", "x" * 129),
+    ("properties.0.id", "force"),
+    ("individuals.0.id", "force"),
+    ("annotations.1.concepts.0.id", "force"),
+    ("annotations.0.concepts.0.confidence", "NaN"),
+    ("annotations.0.concepts.0.confidence", "Infinity"),
+    ("annotations.0.concepts.0.confidence", float("-inf")),
+    ("annotations.0.concepts.0.confidence", 1.01),
+    ("properties.0.confidence", -0.01),
+    ("individuals.0.class_links.0.confidence", "NaN"),
+    ("annotations.0.lineage.0.confidence", "Infinity"),
+    ("annotations.0.concepts.0.branch_color", '#123456" data-review-probe="'),
+    ("metadata.preliminary.0.color", "red"),
+])
+async def test_seed_skips_first_invalid_field_beside_valid_job(tmp_path, monkeypatch, caplog, field, value):
+    from app.services import review_sets
+
+    seeds = tmp_path / "seeds"
+    seeds.mkdir()
+    monkeypatch.setattr(review_sets, "REVIEW_SETS_DIR", seeds)
+    seed = json.loads(SET.read_text())
+    (seeds / SET.name).write_text(json.dumps(seed))
+    record = seed["cache"]["job"]
+    invalid_id = UUID(int=1)
+    record["id"] = str(invalid_id)
+    result = record["result"]
+    result["metadata"] = {"preliminary": [{}]}
+    result["annotations"][0]["lineage"] = [{"stage": "entity_ruler", "action": "created"}]
+    target = result
+    *parents, key = field.split(".")
+    for part in parents:
+        target = target[int(part) if part.isdigit() else part]
+    target[key] = value
+    (seeds / "invalid.json").write_text(json.dumps(seed))
+
+    store = JobStore(tmp_path / "jobs")
+    assert await review_sets.seed_review_sets(store) == [{"job_id": JOB_ID, "title": seed["title"]}]
+    assert await store.load(invalid_id) is None
+    assert await store.load(UUID(JOB_ID)) is not None
+    assert any("invalid.json" in msg and f"result.{field}" in msg for msg in caplog.messages)
+
+
+async def test_seed_normalizes_urls_and_lineage_beside_valid_job(tmp_path, monkeypatch):
+    from app.services import review_sets
+
+    seeds = tmp_path / "seeds"
+    seeds.mkdir()
+    monkeypatch.setattr(review_sets, "REVIEW_SETS_DIR", seeds)
+    seed = json.loads(SET.read_text())
+    (seeds / SET.name).write_text(json.dumps(seed))
+    record = seed["cache"]["job"]
+    imported_id = UUID(int=2)
+    record["id"] = str(imported_id)
+    record["input"]["source_uri"] = "urn:example:source"
+    result = record["result"]
+    result["metadata"] = {"proposition_source_uri": "file:///example"}
+    result["individuals"][0]["url"] = "javascript:void(0)"
+    ann = result["annotations"][0]
+    ann["id"] = "tag_A-1.2:3"
+    ann["concepts"][0].update(
+        branch_color="#aBc",
+        folio_iri="data:text/plain,probe",
+        peer_iri="https://example.test/peer",
+        folio_see_also=["//example.test/relative", "http://example.test/source"],
+    )
+    ann["lineage"] = [
+        {"stage": "resolution", "action": "enriched", "confidence": 1},
+        {"stage": "unrecognized", "action": 'review" data-review-probe="', "detail": "Keep this detail"},
+    ]
+    (seeds / "sanitized.json").write_text(json.dumps(seed))
+
+    store = JobStore(tmp_path / "jobs")
+    assert {entry["job_id"] for entry in await review_sets.seed_review_sets(store)} == {JOB_ID, str(imported_id)}
+    job = await store.load(imported_id)
+    assert job.input.source_uri is None
+    assert job.result.metadata["proposition_source_uri"] is None
+    assert job.result.individuals[0].url is None
+    tag = job.result.annotations[0]
+    concept = tag.concepts[0]
+    assert tag.id == "tag_A-1.2:3"
+    assert concept.branch_color == "#aBc"
+    assert concept.folio_iri is None
+    assert concept.peer_iri == "https://example.test/peer"
+    assert concept.folio_see_also == ["http://example.test/source"]
+    assert [(event.stage, event.action) for event in tag.lineage] == [("resolution", "enriched"), ("", "")]
+    assert tag.lineage[1].detail == "Keep this detail"
+
+
+async def test_seed_checks_serialized_job_before_publication(tmp_path, monkeypatch, caplog):
+    from app.services import review_sets
+
+    seeds = tmp_path / "seeds"
+    seeds.mkdir()
+    monkeypatch.setattr(review_sets, "REVIEW_SETS_DIR", seeds)
+    seed = json.loads(SET.read_text())
+    (seeds / SET.name).write_text(json.dumps(seed))
+    bad_id = UUID(int=3)
+    seed["cache"]["job"]["id"] = str(bad_id)
+    (seeds / "round-trip.json").write_text(json.dumps(seed))
+
+    dump = Job.model_dump_json
+
+    def broken_serializer(job, **kwargs):
+        serialized = dump(job, **kwargs)
+        if job.id == bad_id:
+            data = json.loads(serialized)
+            data["result"]["annotations"][0]["concepts"][0]["confidence"] = None
+            return json.dumps(data)
+        return serialized
+
+    monkeypatch.setattr(Job, "model_dump_json", broken_serializer)
+    store = JobStore(tmp_path / "jobs")
+    assert await review_sets.seed_review_sets(store) == [{"job_id": JOB_ID, "title": seed["title"]}]
+    assert not (store.base_dir / f"{bad_id}.json").exists()
+    assert any("round-trip.json" in msg and "result.annotations.0.concepts.0.confidence" in msg
+               for msg in caplog.messages)
+
+
+async def test_ordinary_html_export_escapes_attributes_and_limits_links_and_colors(tmp_path, monkeypatch, client):
+    from html.parser import HTMLParser
+
+    from app.api.routes import export
+
+    class Tags(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.tags = []
+
+        def handle_starttag(self, name, attrs):
+            self.tags.append((name, dict(attrs)))
+
+    store = JobStore(tmp_path)
+    monkeypatch.setattr(export, "_job_store", store)
+    job = Job.model_validate(json.loads(SET.read_text())["cache"]["job"])
+    first, second, third, fourth = [ann.concepts[0] for ann in job.result.annotations]
+    first.branch_color = '#123456" data-review-probe="'
+    first.folio_iri = "javascript:void(0)"
+    second.branch_color = "#aBc"
+    second.folio_iri = 'https://example.test/concept?q="x"&b=y'
+    second.branches = ['Branch "quoted" & <text>']
+    third.branch_color = "#11223344"
+    third.folio_iri = "//example.test/relative"
+    fourth.branch_color = "#123456"
+    fourth.folio_iri = "http://example.test/witness"
+    await store.save(job)
+
+    response = await client.get(f"/enrich/{job.id}/export?format=html")
+    assert response.status_code == 200
+    parser = Tags()
+    parser.feed(response.text)
+    assert not any("data-review-probe" in attrs for _, attrs in parser.tags)
+    links = [attrs["href"] for tag, attrs in parser.tags if tag == "a"]
+    assert links == ['https://example.test/concept/html?q="x"&b=y', "http://example.test/witness/html"]
+    spans = [attrs for _, attrs in parser.tags if attrs.get("class") == "folio-annotation"]
+    assert [attrs["style"].split("background-color: ")[1] for attrs in spans] == [
+        "#2196F318;", "#aaBBcc18;", "#11223344;", "#12345618;",
+    ]
+    assert spans[1]["data-branch"] == second.branches[0]
+    assert spans[1]["data-iri"] == second.folio_iri

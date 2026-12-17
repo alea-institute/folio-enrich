@@ -55,6 +55,7 @@ async def test_review_set_write_requires_scoped_access(action, seeded_reviews, c
     method = "PATCH" if action == "post-job" else "POST"
     if action == "restore":
         assert (await client.post(f"{JOB_URL}/annotations/force/reject", json=review_precondition(tag))).status_code == 200
+        payload = review_precondition(await get_tag(client))
     if action == "review/complete":
         assert (await client.patch(f"{JOB_URL}/post-job", json={"review_before_continuing": True})).status_code == 200
 
@@ -138,7 +139,7 @@ async def test_restore_review_set_does_not_confirm_a_dismissed_tag(verdict, seed
     force.reviewer_verdict = verdict
     await seeded_reviews.save(job)
 
-    restored = await client.post(f"{JOB_URL}/annotations/force/restore")
+    restored = await client.post(f"{JOB_URL}/annotations/force/restore", json=review_precondition(await get_tag(client)))
     assert restored.status_code == 200
     assert (await get_tag(client))["state"] == "confirmed"
     rows = (await client.get(f"{JOB_URL}/review-export")).json()["tags"]
@@ -162,3 +163,147 @@ async def test_multi_tag_review_writes_invalidate_displayed_revision(action, see
     assert (await get_tag(client))["review_revision"] == displayed.get("review_revision", 0) + 1
     stale = await client.post(f"{JOB_URL}/annotations/force/confirm", json=review_precondition(displayed))
     assert stale.status_code == 409
+
+
+async def test_restore_refuses_missing_and_stale_displayed_primary(seeded_reviews, client):
+    url = f"{JOB_URL}/annotations/force"
+    first = review_precondition(await get_tag(client))
+    assert (await client.post(f"{url}/reject", json=first)).status_code == 200
+    dismissed = review_precondition(await get_tag(client))
+    assert (await client.post(f"{url}/promote", json={**dismissed, "concept_index": 1})).status_code == 200
+    assert (await client.post(f"{url}/reject", json=review_precondition(await get_tag(client)))).status_code == 200
+    current = await get_tag(client)
+    expected = review_precondition(current)
+    wrong_primary = {**expected, "expected_primary": dismissed["expected_primary"]}
+    for payload in (None, dismissed, wrong_primary):
+        assert (await client.post(f"{url}/restore", json=payload)).status_code == 409
+    assert await get_tag(client) == current
+    assert (await client.post(f"{url}/restore", json=expected)).status_code == 200
+
+
+@pytest.mark.parametrize(("action", "kwargs", "status"), [
+    ("promote", {"json": {"concept_index": "1", "expected_primary": "ignored", "review_revision": []}}, 200),
+    ("promote", {"json": {"concept_index": 0, "other": True}}, 200),
+    ("promote", {"json": ["legacy array"]}, 422),
+    ("reject", {}, 200),
+    ("reject", {"json": ["legacy array"]}, 200),
+    ("reject", {"json": {"expected_primary": "ignored", "review_revision": []}}, 200),
+    ("reject", {"content": "not JSON", "headers": {"Content-Type": "application/json"}}, 200),
+])
+async def test_ordinary_verdict_body_matches_origin_main(action, kwargs, status, seeded_reviews, client):
+    # Route signatures and responses at origin/main (0b87d1a2).
+    ordinary = (await seeded_reviews.load(UUID(JOB_ID))).model_copy(update={"id": uuid4(), "review_set": None})
+    await seeded_reviews.save(ordinary)
+    response = await client.post(f"/enrich/{ordinary.id}/annotations/force/{action}", **kwargs)
+    assert response.status_code == status, response.text
+    if status == 200:
+        expected = "already_primary" if kwargs.get("json") == {"concept_index": 0, "other": True} else {
+            "promote": "promoted", "reject": "rejected",
+        }[action]
+        assert response.json()["status"] == expected
+
+
+async def test_review_post_job_read_and_startup_do_not_persist_interrupted_push(seeded_reviews, client, monkeypatch):
+    from app.models.job import PostJobState
+    from app.services.post_job import flow
+
+    job = await seeded_reviews.load(UUID(JOB_ID))
+    job.post_job = PostJobState(push="requested", push_status="pending")
+    await seeded_reviews.save(job)
+    path = seeded_reviews.base_dir / f"{JOB_ID}.json"
+    before = path.read_bytes()
+    monkeypatch.setattr(settings, "annotation_token", "synthetic-review-access")
+
+    await flow.recover_on_startup(seeded_reviews)
+    assert path.read_bytes() == before
+    url = f"{JOB_URL}/post-job"
+    for headers in ({}, {"X-Annotation-Token": "synthetic-review-access"}):
+        response = await client.get(url, headers=headers)
+        assert response.status_code == 200
+        assert response.json()["post_job"]["push_status"] == "failed"
+        assert path.read_bytes() == before
+    assert (await client.patch(url, json={})).status_code == 403
+    assert path.read_bytes() == before
+    response = await client.patch(url, json={}, headers={"X-Annotation-Token": "synthetic-review-access"})
+    assert response.status_code == 200
+    assert (await seeded_reviews.load(job.id)).post_job.push_status == "failed"
+
+
+def _concurrent_review_process(base_dir, action, payload, entering, read_started, release, responses):
+    """Serve a real verdict with an independent store and event loop."""
+    from httpx import ASGITransport, AsyncClient
+
+    from app.main import app
+    from app.storage.job_store import JobStore
+
+    for setting in ("annotation_token", "admin_token", "cf_access_team_domain"):
+        setattr(settings, setting, "")
+    store = JobStore(base_dir)
+    original_update = store.update
+    original_read = store._read_job
+    reads = 0
+
+    def read(path):
+        nonlocal reads
+        job = original_read(path)
+        reads += 1
+        if reads == 2:  # First read authorizes, the second is inside the transaction.
+            read_started.set()
+            if release is not None and not release.wait(30):
+                raise AssertionError("Timed out holding the transaction")
+        return job
+
+    async def update(*args):
+        if entering is not None:
+            entering.set()
+        return await original_update(*args)
+
+    store._read_job = read
+    store.update = update
+    enrich._job_store = store
+
+    async def submit():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            result = await client.post(f"{JOB_URL}/annotations/force/{action}", json=payload)
+            responses.put((action, result.status_code))
+
+    asyncio.run(submit())
+
+
+async def test_overlapping_verdict_writes_are_atomic_across_processes(seeded_reviews, client):
+    from multiprocessing import get_context
+
+    displayed = review_precondition(await get_tag(client))
+    context = get_context("spawn")
+    first_read = context.Event()
+    second_read = context.Event()
+    second_entering = context.Event()
+    release = context.Event()
+    results = context.Queue()
+    workers = [
+        context.Process(target=_concurrent_review_process, args=(
+            seeded_reviews.base_dir, action, displayed, entering, read, wait, results,
+        )) for action, entering, read, wait in (
+            ("confirm", None, first_read, release), ("reject", second_entering, second_read, None),
+        )
+    ]
+    workers[0].start()
+    try:
+        assert first_read.wait(10)
+        workers[1].start()
+        assert second_entering.wait(15)
+        blocked = not second_read.wait(0.5)
+    finally:
+        release.set()
+        for worker in workers:
+            if worker.pid is not None:
+                worker.join(15)
+                if worker.is_alive():
+                    worker.terminate()
+                    worker.join(5)
+    assert [worker.exitcode for worker in workers] == [0, 0]
+    assert blocked, "The second process read before the first process released its transaction"
+    assert dict(results.get(timeout=2) for _ in workers) == {"confirm": 200, "reject": 409}
+    saved = await get_tag(client)
+    assert saved["review_revision"] == displayed["review_revision"] + 1
+    assert saved["reviewer_verdict"] == "confirmed"

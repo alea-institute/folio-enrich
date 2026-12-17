@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import logging
+import os
 import re
 import tempfile
 from _thread import LockType
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
@@ -49,7 +52,7 @@ _UPDATED_RE = re.compile(r'"updated_at"\s*:\s*"([^"]*)"')
 _INPUT_RE = re.compile(r'"(input|result)"\s*:')
 
 
-def _job_lock(path: Path) -> LockType:
+def _thread_lock(path: Path) -> LockType:
     key = path.parent.resolve() / path.name
     with _JOB_LOCKS_GUARD:
         lock = _JOB_LOCKS.get(key)
@@ -57,6 +60,19 @@ def _job_lock(path: Path) -> LockType:
             lock = Lock()
             _JOB_LOCKS[key] = lock
         return lock
+
+
+@contextmanager
+def _job_lock(path: Path) -> Iterator[None]:
+    # Lock the stable store directory because atomic saves replace job inodes.
+    # This serializes file mutations across processes without leaving lock files.
+    with _thread_lock(path):
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
 
 
 def _write_job_atomically(path: Path, data: str, *, overwrite: bool = True) -> None:
@@ -134,6 +150,8 @@ class JobStore:
 
     @staticmethod
     def _merge_post_job(job: Job) -> None:
+        if job.review_set:
+            return  # Review-set post-job writes update the current file under the job lock.
         key = str(job.id)
         latest = _POST_JOB_LATEST.get(key)
         current = job.post_job

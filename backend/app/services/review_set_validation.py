@@ -1,0 +1,100 @@
+"""Validate seed data before the permissive, backwards-compatible Job models."""
+
+import math
+import re
+
+from app.services.web_formats import HEX_COLOR, http_url
+
+_TAG_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+_TAG_COLLECTIONS = {"annotations", "properties", "individuals"}
+_CONCEPT_COLLECTIONS = {"concepts", "review_original_concepts"}
+_ID_REFERENCES = {
+    "annotation_id", "entity_id", "concept_id", "property_id", "individual_id", "authority_individual_id",
+}
+_LINK_IRIS = {"folio_iri", "peer_iri", "inverse_of_iri", "peer_base_iri"}
+_URL_LISTS = {"folio_see_also", "domain_iris", "range_iris"}
+
+# From the pipeline's record_lineage, StageEvent and _lineage_event(s) producers
+# and the user actions in routes/enrich.py. StringMatchStage uses the empty
+# string when upstream lineage has no stage or action.
+_LINEAGE_VALUES = {
+    "stage": {
+        "", "entity_ruler", "semantic_ruler", "llm_concept", "reconciliation",
+        "resolution", "branch_judge", "contextual_rerank", "string_matching",
+        "property_extraction", "llm_property_linking", "individual_extraction", "user",
+    },
+    "action": {
+        "", "created", "identified", "confirmed", "kept", "rejected", "pos_adjusted",
+        "ner_boosted", "ner_penalized", "branch_assigned", "pos_affinity", "embedding_context",
+        "enriched", "coreference", "reranked", "nested_fragments_removed", "dedup_merged",
+        "merged", "linked", "user_promotion", "user_rejected", "user_restored",
+    },
+}
+
+
+def _check_id(value, field: str) -> None:
+    if not isinstance(value, str) or value in (".", "..") or not _TAG_ID.fullmatch(value):
+        raise ValueError(f"{field}: expected a nonempty, path-safe ID")
+
+
+def _check_score(value, field: str) -> None:
+    try:
+        score = float(value)
+    except (TypeError, ValueError, OverflowError):
+        score = math.nan
+    if isinstance(value, bool) or not 0 <= score <= 1:
+        raise ValueError(f"{field}: expected a finite score between 0 and 1")
+
+
+def validate_seed_fields(record: dict) -> None:
+    """Check explicit IDs and normalize external fields, including raw metadata."""
+    seen_ids: set[str] = set()
+
+    def visit(value, path: tuple, collection: str = "") -> None:
+        if isinstance(value, list):
+            for index, item in enumerate(value):
+                visit(item, (*path, index), collection)
+            return
+        field = ".".join(map(str, path))
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError(f"{field}: expected a finite number")
+        if not isinstance(value, dict):
+            return
+
+        tag = len(path) == 3 and path[0] == "result" and collection in _TAG_COLLECTIONS
+        candidate = len(path) == 5 and path[:2] == ("result", "annotations") and collection in _CONCEPT_COLLECTIONS
+        # ConceptMatch has no ID field, but external producers may supply one.
+        if tag or (candidate and "id" in value):
+            tag_id = value.get("id")
+            _check_id(tag_id, f"{field}.id")
+            if tag_id in seen_ids:
+                raise ValueError(f"{field}.id: duplicate ID")
+            seen_ids.add(tag_id)
+
+        for key, item in list(value.items()):
+            location = f"{field}.{key}" if field else key
+            if collection in {"lineage", "_lineage_events", "_lineage_event"} and key in _LINEAGE_VALUES:
+                if not isinstance(item, str) or item not in _LINEAGE_VALUES[key]:
+                    value[key] = ""
+            elif key in _LINK_IRIS or key in {"url", "uri"} or key.endswith(("_url", "_uri")):
+                value[key] = http_url(item)
+            elif key in _URL_LISTS and isinstance(item, list):
+                value[key] = [url for link in item if (url := http_url(link)) is not None]
+                if key == "folio_see_also" and not value[key]:
+                    value[key] = None
+            elif path == ("result",) and key == "base_iri":
+                if (url := http_url(item)) is None:
+                    del value[key]  # JobResult supplies a default for this required field.
+                else:
+                    value[key] = url
+            elif item is not None and (key == "color" or key.endswith("_color")):
+                if not isinstance(item, str) or not HEX_COLOR.fullmatch(item):
+                    raise ValueError(f"{location}: expected a hex color")
+            elif item is not None and (key in {"confidence", "score"} or key.endswith(("_confidence", "_score"))):
+                _check_score(item, location)
+            else:
+                if item is not None and key in _ID_REFERENCES:
+                    _check_id(item, location)
+                visit(item, (*path, key), key)
+
+    visit(record, ())

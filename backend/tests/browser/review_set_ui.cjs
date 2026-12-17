@@ -12,6 +12,17 @@ const origin = '/enrich/' + fixture.cache.job.id;
 
 const oddTagId = `force,"reviewer's tag"`;
 const inertMarkup = '<b data-import-probe>Imported text</b>';
+const lineageAction = 'review" data-lineage-probe="';
+const insights = {
+  total_feedback: 1, thumbs_up: 1, thumbs_down: 0,
+  recent_feedback: [{
+    rating: 'up', annotation_text: 'Excessive force',
+    lineage: [
+      { stage: 'reconciliation', action: 'confirmed' },
+      { stage: 'resolution', action: lineageAction },
+    ],
+  }],
+};
 
 function expectation(annotation) {
   const { folio_iri = null, folio_label = null, concept_text } = annotation.concepts[0];
@@ -27,7 +38,7 @@ async function openFixture(browser) {
   const writes = [];
   page.on('pageerror', error => errors.push(error.message));
   const job = structuredClone(fixture.cache.job);
-  job.review_set = fixture.title;
+  if (scenario !== 'insightsLineage') job.review_set = fixture.title;
   const force = job.result.annotations.find(tag => tag.id === 'force');
   if (scenario === 'importedStrings') {
     force.id = oddTagId;
@@ -41,7 +52,13 @@ async function openFixture(browser) {
     overlapping.concepts[0].folio_label = 'Overlapping tag';
     job.result.annotations.push(overlapping);
   }
-  if (scenario === 'reviewConflict') force.concepts[1].folio_iri = null;
+  if (['reviewConflict', 'popoverConflict'].includes(scenario)) force.concepts[1].folio_iri = null;
+  if (scenario === 'popoverConflict') {
+    const overlapping = structuredClone(force);
+    overlapping.id = 'overlap';
+    overlapping.concepts[0].folio_label = 'Overlapping tag';
+    job.result.annotations.push(overlapping);
+  }
   let writeRefused = false;
   let madeStale = false;
   await page.route('**/*', route => {
@@ -51,6 +68,7 @@ async function openFixture(browser) {
     if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: read('index.html') });
     if (url.pathname === '/review-sets') return json([{ job_id: job.id, title: job.review_set }]);
     if (url.pathname === origin) return json(job);
+    if (url.pathname === '/feedback/insights/' + job.id) return json(insights);
     if (url.pathname.startsWith(origin + '/annotations/')) {
       const [, encodedId, action] = url.pathname.slice(origin.length).split('/').filter(Boolean);
       const id = decodeURIComponent(encodedId);
@@ -72,7 +90,8 @@ async function openFixture(browser) {
         writeRefused = true;
         return route.fulfill({ status: 403, json: { detail: 'Valid X-Annotation-Token required' } });
       }
-      if (scenario === 'reviewConflict' && !madeStale) {
+      if (['reviewConflict', 'popoverConflict'].includes(scenario) && !madeStale) {
+        assert.equal(id, scenario === 'popoverConflict' ? 'overlap' : 'force');
         assert.equal(action, 'promote');
         assert.equal(index, 1);
         assert.deepEqual(precondition, expectation(annotation));
@@ -273,13 +292,53 @@ async function reviewConflict(page, writes) {
   await page.goto(base + '/?job=' + fixture.cache.job.id);
   const queue = page.getByRole('region', { name: 'Review queue' });
   const swap = queue.getByRole('button', { name: 'Swap to Civil Rights Claim' });
-  await swap.click();
+  await swap.focus();
+  await page.keyboard.press('Enter');
   await queue.getByRole('alert').getByText(/This tag changed/).waitFor();
   await queue.locator('strong').filter({ hasText: 'Police Misconduct' }).waitFor();
+  assert.equal(await queue.locator('details').evaluate(details => details.open), true);
+  assert.equal(await swap.evaluate(button => document.activeElement === button), true);
   assert.deepEqual(writes, []);
-  await swap.click();
+  await page.keyboard.press('Enter');
   await queue.getByRole('status').filter({ hasText: '1 of 4 reviewed' }).waitFor();
   assert.deepEqual(writes, [['force', 'promote']]);
+}
+
+async function popoverConflict(page, writes) {
+  await page.goto(base + '/?job=' + fixture.cache.job.id);
+  const sharedSpan = page.locator('[data-ann-id="force"][data-multi-count="2"]').first();
+  const tooltip = page.locator('#tooltip.visible');
+  const picker = tooltip.getByRole('combobox', { name: 'Class tag' });
+  const queue = page.getByRole('region', { name: 'Review queue' });
+  await sharedSpan.focus();
+  await page.keyboard.press('Enter');
+  await picker.selectOption('overlap');
+  await queue.locator('details').evaluate(details => { details.open = false; });
+  await tooltip.locator('summary').focus();
+  await page.keyboard.press('Enter');
+  const swap = tooltip.getByRole('button', { name: 'Swap to Civil Rights Claim' });
+  await swap.focus();
+  await page.keyboard.press('Enter');
+  await queue.getByRole('alert').getByText(/This tag changed/).waitFor();
+  assert.equal(await picker.inputValue(), 'overlap');
+  assert.equal(await tooltip.locator('details').evaluate(details => details.open), true);
+  assert.equal(await queue.locator('details').evaluate(details => details.open), false);
+  assert.equal(await swap.evaluate(button => document.activeElement === button), true);
+  await queue.locator('#reviewQueueSelection strong').filter({ hasText: 'Police Misconduct' }).waitFor();
+  assert.deepEqual(writes, []);
+  await page.keyboard.press('Enter');
+  await queue.getByRole('status').filter({ hasText: '1 of 5 reviewed' }).waitFor();
+  assert.deepEqual(writes, [['overlap', 'promote']]);
+}
+
+async function insightsLineage(page) {
+  await page.goto(base + '/?job=' + fixture.cache.job.id);
+  await page.getByRole('tab', { name: 'Insights' }).click();
+  const actions = page.locator('#insightsPanel .lineage-action');
+  await actions.nth(1).waitFor();
+  assert.equal(await actions.first().getAttribute('class'), 'lineage-action act-confirmed');
+  assert.equal(await actions.nth(1).textContent(), 'Review" Data-Lineage-Probe="');
+  assert.equal(await page.locator('#insightsPanel [data-lineage-probe]').count(), 0);
 }
 
 async function reviewAccess(page, writes) {
@@ -297,7 +356,7 @@ async function reviewAccess(page, writes) {
   try { browser = await chromium.launch(); } catch (error) { console.error(error.message); process.exit(3); }
   try {
     const { page, errors, writes } = await openFixture(browser);
-    await ({ reviewSet, legacyDemo, keyboardReview, importedStrings, reviewConflict, reviewAccess }[scenario])(page, writes);
+    await ({ reviewSet, legacyDemo, keyboardReview, importedStrings, reviewConflict, popoverConflict, reviewAccess, insightsLineage }[scenario])(page, writes);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
