@@ -4726,9 +4726,9 @@ function setCurrentJobId(jobId) {
   if (currentJobId !== jobId) {
     dismissOrdinaryJobControls();
     if (isReviewSet()) {
-      abortReviewExports();
       reviewNoteDraft = null;
       setReviewQueueNotice();
+      abortReviewExports();
       displayedReviewUrl = null;
     }
   }
@@ -9119,6 +9119,7 @@ for (const type of ['click', 'change', 'input', 'keydown', 'submit']) {
   document.addEventListener(type, event => {
     if (reviewBusy() && (isReviewSet() || reviewSaveDialog.open || reviewSnapshotRecovery)
         && event.target.id !== 'reviewRefresh'
+        && !(reviewExports && event.target.id === 'reviewExportCancel')
         && !reviewSaveDialog.contains(event.target) && !reviewNoteDialog.contains(event.target)) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -15611,8 +15612,8 @@ async function downloadExport(path, filename, verdict = false) {
   const stillDisplayed = () => !job || (currentJobId === jobId && isReviewSet()
     && !signal.aborted && !reviewSaveDialog.open);
   const discardedMessage = 'Export discarded. The review changed.';
-  const discarded = () => {
-    if (!signal.aborted) setReviewQueueNotice(discardedMessage);
+  const discarded = (message = discardedMessage) => {
+    if (!signal.aborted) setReviewQueueNotice(message);
   };
   let deadline;
   const release = () => {
@@ -15651,28 +15652,39 @@ async function downloadExport(path, filename, verdict = false) {
     const blob = await r.blob();
     if (job) {
       let revision = r.headers.get('X-Review-Export-Revision');
+      let matchesJob = true;
       if (verdict) {
         try {
-          const exported = JSON.parse(await blob.text()).exported_revision;
-          revision = Number.isSafeInteger(exported) ? String(exported) : null;
+          const payload = JSON.parse(await blob.text());
+          revision = Number.isSafeInteger(payload.exported_revision) ? String(payload.exported_revision) : null;
+          matchesJob = payload.job_id === jobId;
         } catch {
           revision = null;
         }
       }
       // There are no awaits between the last snapshot check and creating the file.
-      if (!stillDisplayed() || revision !== String(currentJob.review_export_revision ?? 0)) return discarded();
+      if (!stillDisplayed()) return discarded();
+      if (revision === null || !matchesJob) return discarded('Export discarded. The response could not be verified.');
+      if (revision !== String(currentJob.review_export_revision ?? 0)) return discarded();
     }
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    try {
+      document.body.appendChild(a);
+      // The document capture listener blocks clicks while a review export is active.
+      release();
+      a.click();
+    } finally {
+      a.remove();
+      if (job) setTimeout(() => URL.revokeObjectURL(url), 0);
+      else URL.revokeObjectURL(url);
+    }
   } catch (e) {
-    if (stillDisplayed()) alert(`Export failed: ${e.message}`);
-    else discarded();
+    if (!stillDisplayed()) discarded();
+    else if (job) setReviewQueueNotice(e.message ? `Export failed: ${e.message}` : 'Export failed. Try again.');
+    else alert(`Export failed: ${e.message}`);
   } finally {
     release();
   }

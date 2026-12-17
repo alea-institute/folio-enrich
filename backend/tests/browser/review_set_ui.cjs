@@ -255,11 +255,15 @@ async function openFixture(browser, scenario) {
       } });
     }
     if (url.pathname === origin + '/review-export') {
+      const identity = { job_id: job.id, document_id: job.id };
       const tags = ['annotations', 'properties', 'individuals'].flatMap(layer =>
-        job.result[layer].map(tag => ({ tag_id: tag.id, reviewer_verdict: tag.reviewer_verdict ?? 'unreviewed' })));
+        job.result[layer].map(tag => ({ ...identity, tag_id: tag.id, span: tag.span,
+          layer: { annotations: 'class', properties: 'property', individuals: 'individual' }[layer],
+          reviewer_verdict: tag.reviewer_verdict ?? 'unreviewed' })));
       return respond({
-        json: { exported_revision: job.review_export_revision, tags },
-        headers: { 'Content-Disposition': 'attachment; filename="verdicts.json"' },
+        json: { ...identity, tags, job_content: job.result.metadata?.review_source ?? null,
+          exported_revision: job.review_export_revision, original_unrecoverable_count: 0 },
+        headers: { 'Content-Disposition': `attachment; filename="review-${job.id}.json"` },
       });
     }
     if (url.pathname === origin + '/export') {
@@ -620,15 +624,78 @@ async function reviewWriteResponse(page, id, action, activate) {
   return response;
 }
 
-async function assertVerdictDownload(page, button, revision, activate = () => button.evaluate(el => { el.click(); })) {
-  const url = base + origin + '/review-export?revision=' + revision;
+const verdictFilename = `review-${fixture.cache.job.id}.json`;
+const regularFilename = `folio-enrich-${fixture.cache.job.id.slice(0, 8)}.json`;
+
+async function assertJsonDownload(page, query, filename, activate) {
+  const url = base + origin + query;
   const [response, file] = await Promise.all([
-    page.waitForResponse(reply => reply.url() === url),
+    page.waitForResponse(reply => reply.url() === url && reply.request().method() === 'GET'),
     page.waitForEvent('download'),
     activate(),
   ]);
   assert.equal(response.status(), 200);
-  assert.equal(JSON.parse(fs.readFileSync(await file.path(), 'utf8')).exported_revision, revision);
+  assert.equal(await file.failure(), null);
+  assert.equal(file.suggestedFilename(), filename);
+  const bytes = fs.readFileSync(await file.path());
+  assert.deepEqual(bytes, await response.body());
+  return { response, payload: JSON.parse(bytes.toString('utf8')) };
+}
+
+async function assertVerdictDownload(page, button, revision, expected, activate = () => button.evaluate(el => { el.click(); })) {
+  const { payload } = await assertJsonDownload(page, '/review-export?revision=' + revision, verdictFilename, activate);
+  assert.equal(payload.job_id, fixture.cache.job.id);
+  assert.equal(payload.exported_revision, revision);
+  for (const [id, verdict] of Object.entries(expected)) {
+    assert.equal(payload.tags.find(tag => tag.tag_id === id)?.reviewer_verdict, verdict, id);
+  }
+  return payload;
+}
+
+async function assertRegularDownload(page, button, revision) {
+  const { response, payload } = await assertJsonDownload(page, '/export?format=json&revision=' + revision,
+    regularFilename, () => button.click());
+  // Regular JSON carries the revision in the response header. The bytes above
+  // are checked against that response and callers check which tags survived.
+  assert.equal(await response.headerValue('X-Review-Export-Revision'), String(revision));
+  return payload;
+}
+
+async function verdictDownloadCleanup(page) {
+  await page.goto(base + '/?job=' + fixture.cache.job.id);
+  const button = page.getByRole('button', { name: 'Export verdicts', exact: true });
+  await button.waitFor();
+  assert.equal(await button.count(), 1);
+  const downloadLinks = page.locator('a[download], [href*="/review-export"]');
+  assert.equal(await downloadLinks.count(), 0);
+  await page.evaluate(() => {
+    window.downloadAnchors = [];
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        for (const [action, nodes] of [['added', record.addedNodes], ['removed', record.removedNodes]]) {
+          for (const node of nodes) {
+            if (node instanceof HTMLAnchorElement && node.hasAttribute('download')) {
+              window.downloadAnchors.push({ action, name: node.download, href: node.href });
+            }
+          }
+        }
+      }
+    });
+    observer.observe(document.body, { childList: true });
+  });
+  const expected = {
+    complaint: 'unreviewed', force: 'unreviewed', 'claim-property': 'unreviewed',
+    vale: 'unreviewed', log: 'unreviewed', witness: 'unreviewed',
+  };
+  const payload = await assertVerdictDownload(page, button, 0, expected, () => button.click());
+  assert.equal(payload.tags.length, Object.keys(expected).length);
+  const [added, removed, ...remaining] = await page.evaluate(() => window.downloadAnchors);
+  assert.equal(added.action, 'added');
+  assert.equal(added.name, verdictFilename);
+  assert.match(added.href, /^blob:/);
+  assert.deepEqual(removed, { ...added, action: 'removed' });
+  assert.deepEqual(remaining, []);
+  assert.equal(await downloadLinks.count(), 0);
 }
 
 async function keyboardReview(page, writes, _scenario, _catalog, _hold, { requests }) {
@@ -644,13 +711,15 @@ async function keyboardReview(page, writes, _scenario, _catalog, _hold, { reques
     await page.keyboard.press('Enter');
   };
   let revision = 0;
+  const verdicts = {};
   const save = async (selector, id, action, count) => {
     const response = await reviewWriteResponse(page, id, action, () => press(selector));
     assert.equal(response.status(), 200);
     const { review_export_revision: nextRevision } = await response.json();
     assert.equal(nextRevision, revision + 1);
     await reviewed(count);
-    await assertVerdictDownload(page, exportButton, nextRevision);
+    verdicts[id] = { swap: 'swapped', reject: 'rejected', confirm: 'confirmed' }[action];
+    await assertVerdictDownload(page, exportButton, nextRevision, verdicts);
     revision = nextRevision;
   };
 
@@ -664,7 +733,7 @@ async function keyboardReview(page, writes, _scenario, _catalog, _hold, { reques
   await tabTo(page, '#reviewLayerFilter');
   await page.keyboard.press('ArrowDown');
   await reviewed(0);
-  await assertVerdictDownload(page, exportButton, revision);
+  await assertVerdictDownload(page, exportButton, revision, { force: 'unreviewed' });
   assert.equal(await queue.locator('progress').getAttribute('value'), '0');
   await selected('Excessive Force Claim');
   await press('#reviewNext');
@@ -699,7 +768,7 @@ async function keyboardReview(page, writes, _scenario, _catalog, _hold, { reques
   assert.equal(await queue.locator('progress').getAttribute('value'), '4');
   assert.deepEqual(writes, [['force', 'swap'], ['log', 'reject'], ['complaint', 'confirm'], ['witness', 'confirm']]);
   await tabTo(page, '#reviewExportButton', 'Shift+Tab');
-  await assertVerdictDownload(page, exportButton, revision, () => page.keyboard.press('Enter'));
+  await assertVerdictDownload(page, exportButton, revision, verdicts, () => page.keyboard.press('Enter'));
   if (screenshot) await page.screenshot({ path: screenshot });
 }
 
@@ -812,7 +881,8 @@ async function reviewConflict(page, writes) {
   await queue.getByRole('status').filter({ hasText: '1 of 6 reviewed' }).waitFor();
   const exportButton = queue.getByRole('button', { name: 'Export verdicts', exact: true });
   await exportButton.waitFor();
-  await assertVerdictDownload(page, exportButton, revision);
+  assert.equal(revision, 2);
+  await assertVerdictDownload(page, exportButton, revision, { force: 'swapped' });
   assert.equal(await notice.textContent(), '');
   assert.equal(await notice.isVisible(), false);
   assert.deepEqual(writes, [['force', 'swap']]);
@@ -897,7 +967,7 @@ async function sameLabelConflict(page, writes, scenario) {
     assert.equal(await details.evaluate(el => el.open), !wasOpen);
     assert.deepEqual(writes, []);
     const button = queue.getByRole('button', { name: 'Export verdicts', exact: true });
-    await assertVerdictDownload(page, button, 1);
+    await assertVerdictDownload(page, button, 1, { force: 'confirmed' });
     await page.locator('#reviewQueueMessage').filter({ hasText: /Review it again/ }).waitFor();
     assert.deepEqual(writes, []);
   } else {
@@ -1302,16 +1372,12 @@ async function exportTiming(page, writes, scenario, _releaseCatalog, _holdNextWr
   await selection.getByText('Rejected', { exact: true }).waitFor();
   await selectedLabel.waitFor();
   assert.deepEqual(writes, [[id, 'confirm'], [id, 'reject']]);
-  const download = async locator => {
-    const [file] = await Promise.all([page.waitForEvent('download'), locator.click()]);
-    return JSON.parse(fs.readFileSync(await file.path(), 'utf8'));
-  };
-  const verdicts = await download(verdictButton);
-  assert.equal(verdicts.tags.find(tag => tag.tag_id === id).reviewer_verdict, 'rejected');
+  await assertVerdictDownload(page, verdictButton, 2, { [id]: 'rejected', 'other-force': 'confirmed' },
+    () => verdictButton.click());
   await page.getByRole('tab', { name: 'Export', exact: true }).click();
   assert.equal(await page.locator('#exportButtons [href], #exportButtons a').count(), 0);
   assert.equal(await page.locator('#exportButtons .export-btn:not(button[type="button"])').count(), 0);
-  const exported = await download(regular);
+  const exported = await assertRegularDownload(page, regular, 2);
   assert.ok(exported[layer].length > 0);
   assert.equal(exported[layer].some(tag => tag.id === id), false);
 
@@ -1420,9 +1486,7 @@ async function cancelWinsAcrossPages(page, writes, _scenario, _catalog, _hold, {
     for (const view of [page, peer]) {
       const verdictButton = view.locator('#reviewExportButton');
       await view.locator('#reviewQueueSelection').getByText('Unreviewed', { exact: true }).waitFor();
-      const [file] = await Promise.all([view.waitForEvent('download'), verdictButton.click()]);
-      const { tags } = JSON.parse(fs.readFileSync(await file.path(), 'utf8'));
-      assert.equal(tags.find(tag => tag.tag_id === 'force').reviewer_verdict, 'unreviewed');
+      await assertVerdictDownload(view, verdictButton, 0, { force: 'unreviewed' }, () => verdictButton.click());
     }
   } finally {
     cancel.release();
@@ -1446,10 +1510,7 @@ async function staleExportAcrossPages(page, writes, _scenario, _catalog, _hold, 
     await stale;
     await peer.locator('#reviewQueueMessage').filter({ hasText: exportNotice }).waitFor();
     assert.equal(downloads, 0);
-    const [file] = await Promise.all([
-      peer.waitForEvent('download'), peer.locator('#exportButtons button.export-btn').first().click(),
-    ]);
-    const payload = JSON.parse(fs.readFileSync(await file.path(), 'utf8'));
+    const payload = await assertRegularDownload(peer, peer.locator('#exportButtons button.export-btn').first(), 1);
     assert.equal(payload.annotations.some(tag => tag.id === 'force'), false);
     assert.deepEqual(writes, [['force', 'reject']]);
   } finally {
@@ -1500,12 +1561,10 @@ async function heldExportAcrossRefresh(page, writes, scenario, _catalog, _hold, 
     assert.equal(await verdictButton.isEnabled(), true);
     assert.equal(await page.evaluate(() => currentJob.review_export_revision), 1);
     if (!verdict) await page.getByRole('tab', { name: 'Export', exact: true }).click();
-    const [file] = await Promise.all([page.waitForEvent('download'), control.click()]);
-    const payload = JSON.parse(fs.readFileSync(await file.path(), 'utf8'));
     if (verdict) {
-      assert.equal(payload.exported_revision, 1);
-      assert.equal(payload.tags.find(tag => tag.tag_id === 'force').reviewer_verdict, 'rejected');
+      await assertVerdictDownload(page, control, 1, { force: 'rejected' }, () => control.click());
     } else {
+      const payload = await assertRegularDownload(page, control, 1);
       assert.equal(payload.annotations.some(tag => tag.id === 'force'), false);
     }
     assert.equal(downloads, 1);
@@ -1563,6 +1622,14 @@ async function stoppedExport(page, writes, scenario, _catalog, _hold, { holdRequ
     assert.equal((await held.finished).json !== undefined, true);
     assert.equal(downloads, 0);
     assert.deepEqual(writes, [['force', 'reject']]);
+    if (timedOut) {
+      await page.getByRole('tab', { name: 'Export', exact: true }).click();
+      const payload = await assertRegularDownload(page, control, 1);
+      assert.equal(payload.annotations.some(tag => tag.id === 'force'), false);
+    } else {
+      await assertVerdictDownload(page, control, 1, { force: 'rejected' }, () => control.click());
+    }
+    assert.equal(downloads, 1);
   } finally {
     held.release();
   }
@@ -1772,7 +1839,7 @@ const scenarios = {
   detailNavigation, propertyCardPicker, reviewReimport, unratedNoteDraft,
   classExportTiming: exportTiming, propertyExportTiming: exportTiming, individualExportTiming: exportTiming,
   staleOrdinaryControls, rapidDoubleClick, reloadDuringWrite, cancelWinsAcrossPages, staleExportAcrossPages, transitionAndToggleGate,
-  heldVerdictAcrossRefresh: heldExportAcrossRefresh, heldRegularAcrossRefresh: heldExportAcrossRefresh,
+  verdictDownloadCleanup, heldVerdictAcrossRefresh: heldExportAcrossRefresh, heldRegularAcrossRefresh: heldExportAcrossRefresh,
   cancelledVerdictExport: stoppedExport, timedOutRegularExport: stoppedExport,
   settlementRefreshRetry, reloadSettlementRefreshRetry: settlementRefreshRetry,
   networkFailure: writeRecovery, timeoutSaved: writeRecovery, timeoutUnsaved: writeRecovery, recoveryFailure: writeRecovery,
@@ -1787,6 +1854,7 @@ const section = (html, start, end) => {
 
 function queueSetup(html, job, extensions = {}) {
   const nodes = new Map();
+  let captureClick;
   const rendered = vm.createContext({
     currentJob: job,
     currentJobId: job.id,
@@ -1817,10 +1885,13 @@ function queueSetup(html, job, extensions = {}) {
     API: base,
     document: {
       body: {},
-      addEventListener() {},
+      addEventListener(type, listener, capture) {
+        if (type === 'click' && capture) captureClick = listener;
+      },
       querySelectorAll: () => [],
       getElementById(id) {
         if (!nodes.has(id)) nodes.set(id, {
+          id,
           dataset: {},
           addEventListener(event, handler) { this[event] = handler; },
           showModal() { this.open = true; },
@@ -1850,7 +1921,15 @@ function queueSetup(html, job, extensions = {}) {
   vm.runInContext(`const propositionSaveQueues = new Map(), propositionDraft = null;
     const activePropositionCardIsDirty = () => false;`
     + section(html, "window.addEventListener('beforeunload'", "document.addEventListener('keydown', event => {"), rendered);
-  return { nodes, rendered, unloadBlocked() {
+  return { nodes, rendered, clickUnblocked(target) {
+    const event = {
+      target, defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopImmediatePropagation() {},
+    };
+    captureClick(event);
+    return !event.defaultPrevented;
+  }, unloadBlocked() {
     let prevented = false;
     beforeUnload({ preventDefault() { prevented = true; } });
     return prevented;
@@ -2280,6 +2359,85 @@ async function checkStaleExportSetup(html, job, request) {
   assert.equal(rendered.currentJob.review_export_revision, 1);
 }
 
+async function checkVerdictDownloadSetup(html, job, request) {
+  const reply = await request(origin + '/review-export?revision=0');
+  assert.equal(reply.headers['Content-Disposition'], `attachment; filename="${verdictFilename}"`);
+  const body = JSON.stringify(reply.json);
+  const headers = { 'Content-Type': 'application/json', ...reply.headers };
+  assert.equal(new Headers(headers).get('X-Review-Export-Revision'), null);
+  let responseBody = body;
+  let transportError;
+  let attached;
+  let clicked;
+  let blob;
+  let revoke;
+  const objectUrl = 'blob:fixture';
+  const { rendered, nodes, clickUnblocked } = queueWriteSetup(html, job, async (url, options) => {
+    assert.equal(url, base + origin + '/review-export?revision=0');
+    assert.equal(options.cache, 'no-store');
+    if (transportError) throw transportError;
+    return new Response(responseBody, { status: reply.status ?? 200, headers });
+  }, {
+    setTimeout(callback, ms) {
+      if (ms === 0) revoke = callback;
+      else assert.equal(ms, 30000);
+      return ms;
+    },
+    clearTimeout(ms) { assert.equal(ms, 30000); },
+    URL: class extends URL {
+      static createObjectURL(value) { blob = value; return objectUrl; }
+      static revokeObjectURL(url) {
+        assert.equal(url, objectUrl);
+        assert.equal(attached, undefined);
+        blob = undefined;
+      }
+    },
+    alert(message) { assert.fail(message); },
+  });
+  rendered.document.body.appendChild = anchor => { attached = anchor; };
+  rendered.document.createElement = name => {
+    assert.equal(name, 'a');
+    return {
+      click() {
+        assert.equal(attached, this);
+        assert.equal(this.href, objectUrl);
+        if (clickUnblocked(this)) clicked = this.download;
+      },
+      remove() { attached = undefined; },
+    };
+  };
+  const run = code => vm.runInContext(code, rendered);
+  run(section(html, 'function renderExportButtons(', '// Synthetic Document Generator'));
+  const button = nodes.get('reviewExportButton');
+  assert.equal(clickUnblocked(button), true);
+  await button.click();
+  assert.equal(clicked, verdictFilename, 'the capture listener must allow the verified anchor click');
+  assert.equal(attached, undefined);
+  assert.equal(await blob.text(), body);
+  assert.equal(run('reviewBusy()'), false);
+  revoke();
+  assert.equal(blob, undefined);
+
+  for (const [unverified, message] of [
+    ['{malformed', 'Export discarded. The response could not be verified.'],
+    [JSON.stringify({ ...reply.json, job_id: 'different-job' }), 'Export discarded. The response could not be verified.'],
+    [JSON.stringify({ ...reply.json, exported_revision: 1 }), discardedExportNotice],
+  ]) {
+    clicked = undefined;
+    responseBody = unverified;
+    await button.click();
+    assert.equal(clicked, undefined);
+    assert.equal(blob, undefined);
+    assert.equal(nodes.get('reviewQueueNotice').hidden, false);
+    assert.equal(nodes.get('reviewQueueMessage').textContent, message);
+  }
+  transportError = new TypeError('Failed to fetch');
+  await button.click();
+  assert.equal(nodes.get('reviewQueueMessage').textContent, 'Export failed: Failed to fetch');
+  assert.equal(blob, undefined);
+  assert.equal(run('reviewBusy()'), false);
+}
+
 async function checkHeldExportSetup(html, job, request, scenario, { holdRequest, requests }) {
   const verdict = heldExportScenarios[scenario];
   const path = origin + (verdict ? '/review-export' : '/export');
@@ -2336,7 +2494,7 @@ async function checkHeldExportSetup(html, job, request, scenario, { holdRequest,
   const lateBody = download();
   await bodyEntered;
   run('currentJob.review_export_revision = 2');
-  finishBody(new Blob(['{"exported_revision":1}']));
+  finishBody(new Blob([JSON.stringify({ job_id: job.id, exported_revision: 1 })]));
   await lateBody;
   assert.equal(savedFiles.length, 0);
   assert.equal(nodes.get('reviewQueueMessage').textContent, discardedExportNotice);
@@ -2362,7 +2520,7 @@ async function checkStoppedExportSetup(html, job, request, scenario) {
   let bodyStarted, finishBody, deadline, exportSignal;
   const bodyEntered = new Promise(resolve => { bodyStarted = resolve; });
   const savedFiles = [];
-  const { rendered, nodes } = queueWriteSetup(html, job, async (url, options) => {
+  const { rendered, nodes, clickUnblocked } = queueWriteSetup(html, job, async (url, options) => {
     const response = await fetch(url, options);
     if (new URL(url).pathname + new URL(url).search === path) {
       exportSignal = options.signal;
@@ -2398,7 +2556,11 @@ async function checkStoppedExportSetup(html, job, request, scenario) {
   assert.equal(run('reviewBusy()'), true);
   assert.equal(typeof deadline, 'function');
   if (timedOut) deadline();
-  else cancel.click();
+  else {
+    assert.equal(clickUnblocked(nodes.get('reviewExportButton')), false);
+    assert.equal(clickUnblocked(cancel), true);
+    cancel.click();
+  }
   assert.equal(exportSignal.aborted, true);
   assert.equal(run('reviewBusy()'), false);
   assert.equal(cancel.hidden, true);
@@ -2898,6 +3060,7 @@ async function checkSetups() {
     if (rapidLayers[scenario] || scenario === 'rapidDoubleClick') await checkRapidSetup(html, job, request, writes, scenario);
     if (recoveryScenarios[scenario] || ['reloadDuringWrite', 'cancelWinsAcrossPages'].includes(scenario)) await checkRecoverySetup(html, job, request, scenario, setup);
     if (scenario === 'staleExportAcrossPages') await checkStaleExportSetup(html, job, request);
+    if (scenario === 'verdictDownloadCleanup') await checkVerdictDownloadSetup(html, job, request);
     if (scenario in heldExportScenarios) await checkHeldExportSetup(html, job, request, scenario, setup);
     if (scenario in stoppedExportScenarios) await checkStoppedExportSetup(html, job, request, scenario);
     if (['settlementRefreshRetry', 'reloadSettlementRefreshRetry'].includes(scenario)) {
