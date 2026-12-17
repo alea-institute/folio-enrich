@@ -11,7 +11,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from app.api.auth import require_admin_fail_closed, require_annotation_request
+from app.api.auth import require_admin_fail_closed
+from app.api.review_access import require_review_job_write, require_review_sets_on
 from app.config import settings
 from app.models.annotation import FeedbackItem
 from app.models.feedback import FeedbackEntry, InsightsSummary
@@ -114,9 +115,7 @@ async def submit_feedback(req: FeedbackRequest, request: Request) -> dict:
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    review_set = settings.review_sets_enabled and bool(job.review_set)
-    if review_set:
-        require_annotation_request(request)
+    require_review_job_write(job, request)
 
     annotation = None
     for ann in job.result.annotations:
@@ -133,7 +132,7 @@ async def submit_feedback(req: FeedbackRequest, request: Request) -> dict:
         stage=req.stage,
         comment=req.comment,
     )
-    if review_set:
+    if job.review_set:
         def update_feedback(current: Job) -> bool:
             for tag in current.result.annotations:
                 if tag.id == req.annotation_id:
@@ -195,9 +194,22 @@ async def export_feedback(format: str = Query("json", pattern="^(json|csv)$")) -
     )
 
 
+async def _protect_imported_feedback(job_ids: set[str]) -> None:
+    for job_id in job_ids:
+        try:
+            job_uuid = UUID(job_id)
+        except ValueError:
+            continue
+        job = await _job_store.load(job_uuid)
+        if job and job.review_set:
+            require_review_sets_on()
+
+
 @router.delete("", status_code=200, dependencies=[Depends(require_admin_fail_closed)])
 async def clear_all_feedback() -> dict:
     """Clear all persisted feedback."""
+    if not settings.review_sets_enabled:
+        await _protect_imported_feedback({entry.job_id for entry in await _feedback_store.list_all()})
     count = await _feedback_store.delete_all()
     return {"deleted": count}
 
@@ -207,6 +219,13 @@ async def clear_all_feedback() -> dict:
 )
 async def delete_feedback(feedback_id: str) -> dict:
     """Delete a single feedback entry."""
+    if not settings.review_sets_enabled:
+        try:
+            entry = await _feedback_store.load(feedback_id)
+        except ValueError:
+            entry = None  # Still allow admins to remove an unreadable feedback record.
+        if entry:
+            await _protect_imported_feedback({entry.job_id})
     deleted = await _feedback_store.delete(feedback_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Feedback entry not found")

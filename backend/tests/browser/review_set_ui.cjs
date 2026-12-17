@@ -3,17 +3,17 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
-const [modulePath, frontend, scenario, screenshot] = process.argv.slice(2);
-const { chromium } = require(modulePath);
+const [modulePath, frontend, selectedScenario, screenshot] = process.argv.slice(2);
 const read = file => fs.readFileSync(path.join(frontend, file), 'utf8');
-const fixture = JSON.parse(read('review_sets/synthetic_force_claim.json'));
+const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, '../fixtures/review_sets/synthetic_force_claim.json'), 'utf8'));
 const base = 'http://folio-enrich.test';
 const origin = '/enrich/' + fixture.cache.job.id;
 
 const oddTagId = `force,"reviewer's tag"`;
 const inertMarkup = '<b data-import-probe>Imported text</b>';
 const lineageAction = 'review" data-lineage-probe="';
-const sameLabelScenarios = ['sameLabelConflict', 'missingSwapConflict', 'ambiguousSwapConflict'];
+const sameLabelScenarios = ['sameLabelConflict', 'missingSwapConflict', 'ambiguousSwapConflict', 'iriLessSwapConflict'];
+const swapIri = 'https://example.org/review/police-misconduct';
 const insights = {
   total_feedback: 1, thumbs_up: 1, thumbs_down: 0,
   recent_feedback: [{
@@ -33,13 +33,20 @@ function expectation(annotation) {
   };
 }
 
-async function openFixture(browser) {
+async function openFixture(browser, scenario) {
   const page = await browser.newPage();
   const errors = [];
   const writes = [];
   page.on('pageerror', error => errors.push(error.message));
   const job = structuredClone(fixture.cache.job);
-  if (scenario !== 'insightsLineage') job.review_set = fixture.title;
+  if (!['insightsLineage', 'ordinaryJob', 'legacyDemo'].includes(scenario)) {
+    job.review_set = fixture.title;
+    job.review_capability = {
+      is_review_set: true,
+      enabled: scenario !== 'reviewDisabled',
+      can_write: !['reviewDisabled', 'reviewReadOnly'].includes(scenario),
+    };
+  }
   const force = job.result.annotations.find(tag => tag.id === 'force');
   if (scenario === 'importedStrings') {
     force.id = oddTagId;
@@ -53,7 +60,6 @@ async function openFixture(browser) {
     overlapping.concepts[0].folio_label = 'Overlapping tag';
     job.result.annotations.push(overlapping);
   }
-  if (['reviewConflict', 'popoverConflict'].includes(scenario)) force.concepts[1].folio_iri = null;
   if (scenario === 'popoverConflict') {
     const overlapping = structuredClone(force);
     overlapping.id = 'overlap';
@@ -65,19 +71,21 @@ async function openFixture(browser) {
   if (sameLabelScenarios.includes(scenario)) {
     force.concepts[1].folio_label = force.concepts[2].folio_label = 'Holding';
   }
+  if (scenario === 'iriLessSwapConflict') force.concepts[2].folio_iri = null;
+  let releaseCatalog;
+  const catalogGate = new Promise(resolve => { releaseCatalog = resolve; });
   let writeRefused = false;
   let madeStale = false;
-  await page.route('**/*', route => {
+  await page.route('**/*', async route => {
     const url = new URL(route.request().url());
     const json = body => route.fulfill({ json: body });
     if (url.origin !== base) return route.fulfill({ status: 404, body: '' });
     if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: read('index.html') });
     if (url.pathname === '/review-sets') {
-      const enabled = scenario !== 'reviewDisabled';
-      return route.fulfill({
-        json: enabled ? [{ job_id: job.id, title: job.review_set }] : [],
-        headers: { 'X-Review-Sets-Enabled': String(enabled) },
-      });
+      if (scenario === 'catalogFailed') return route.abort('failed');
+      if (scenario === 'catalogPending') await catalogGate;
+      if (!job.review_set || !job.review_capability.enabled) return route.fulfill({ status: 404, json: { detail: 'Not Found' } });
+      return json([{ job_id: job.id, title: job.review_set }]);
     }
     if (url.pathname === origin) return json(job);
     if (url.pathname === '/feedback/insights/' + job.id) return json(insights);
@@ -96,6 +104,12 @@ async function openFixture(browser) {
       }
       assert.equal(route.request().method(), 'POST');
       assert.ok(['confirm', 'reject', 'promote'].includes(action), 'Unexpected annotation action: ' + action);
+      if (!job.review_set) {
+        assert.equal(action, 'reject');
+        assert.equal(route.request().postData(), null);
+        writes.push([id, action]);
+        return json({ status: 'rejected', annotation_id: id, same_concept_count: 0 });
+      }
       const payload = route.request().postDataJSON();
       const { concept_index: index, ...precondition } = payload ?? {};
       if (scenario === 'reviewAccess' && !writeRefused) {
@@ -121,14 +135,22 @@ async function openFixture(browser) {
         madeStale = true;
         annotation.review_revision = 1;
         annotation.reviewer_verdict = 'confirmed';
+        if (scenario === 'sameLabelConflict') {
+          [annotation.concepts[1], annotation.concepts[2]] = [annotation.concepts[2], annotation.concepts[1]];
+        }
         if (scenario === 'missingSwapConflict') annotation.concepts.splice(1);
         if (scenario === 'ambiguousSwapConflict') annotation.concepts[1].folio_iri = annotation.concepts[2].folio_iri;
+        if (scenario === 'iriLessSwapConflict') annotation.concepts[2].concept_text = 'Different holding';
         return route.fulfill({ status: 409, json: { detail: 'This tag changed. Review the current tag and try again.' } });
       }
       assert.deepEqual(precondition, expectation(annotation));
       writes.push([id, action]);
       if (action === 'promote') {
         assert.ok(index > 0 && index < annotation.concepts.length);
+        if (scenario === 'sameLabelConflict') {
+          assert.equal(index, 1);
+          assert.equal(annotation.concepts[index].folio_iri, swapIri);
+        }
         [annotation.concepts[0], annotation.concepts[index]] = [annotation.concepts[index], annotation.concepts[0]];
         annotation.concepts[0].state = 'confirmed';
         annotation.concepts[index].state = 'backup';
@@ -145,7 +167,7 @@ async function openFixture(browser) {
     if (url.pathname === '/concepts/batch') return json({});
     return route.fulfill({ status: 404, json: {} });
   });
-  return { page, errors, writes, job };
+  return { page, errors, writes, job, releaseCatalog };
 }
 
 async function reviewSet(page, writes) {
@@ -226,16 +248,56 @@ async function legacyDemo(page) {
 async function reviewDisabled(page) {
   const catalog = page.waitForResponse(response => new URL(response.url()).pathname === '/review-sets');
   await page.goto(base + '/?job=' + fixture.cache.job.id);
-  assert.deepEqual(await (await catalog).json(), []);
+  const response = await catalog;
+  assert.equal(response.status(), 404);
+  assert.deepEqual(await response.json(), { detail: 'Not Found' });
   const tag = page.locator('[data-ann-id="complaint"]').first();
   await tag.waitFor();
   assert.equal(await page.getByRole('heading', { name: 'Review sets' }).count(), 0);
   assert.equal(await page.getByRole('region', { name: 'Review queue' }).count(), 0);
   await tag.click();
-  await page.locator('#tooltip.visible').waitFor();
-  assert.equal(await page.locator('#tooltip [data-review-tag]').count(), 0);
+  const tooltip = page.locator('#tooltip.visible');
+  await tooltip.getByText('Review sets are turned off').waitFor();
+  assert.equal(await tooltip.locator('[data-review-action], [data-remove-tag], .tooltip-feedback-btn').count(), 0);
+  assert.equal(await page.locator('#postJobReviewToggle').isDisabled(), true);
   await legacyDemo(page);
   assert.equal(await page.getByRole('region', { name: 'Review queue' }).count(), 0);
+}
+
+async function ordinaryJob(page, writes) {
+  await page.goto(base + '/?job=' + fixture.cache.job.id);
+  await page.locator('[data-ann-id="complaint"]').first().click();
+  await page.locator('#tooltip').getByRole('button', { name: 'Remove tag', exact: true }).click();
+  const sent = page.waitForRequest(request => new URL(request.url()).pathname === origin + '/annotations/complaint/reject');
+  const saved = page.waitForResponse(response => new URL(response.url()).pathname === origin + '/annotations/complaint/reject');
+  await page.locator('#tooltip .tag-remove-confirm').getByRole('button', { name: 'Remove', exact: true }).click();
+  const request = await sent;
+  assert.equal(request.method(), 'POST');
+  assert.equal(request.postData(), null);
+  assert.equal((await saved).status(), 200);
+  assert.deepEqual(writes, [['complaint', 'reject']]);
+}
+
+async function directJobWithoutCatalog(page, writes, _scenario, releaseCatalog) {
+  try {
+    await page.goto(base + '/?job=' + fixture.cache.job.id, { waitUntil: 'domcontentloaded' });
+    const queue = page.getByRole('region', { name: 'Review queue' });
+    await queue.getByRole('button', { name: 'Confirm', exact: true }).click();
+    await queue.getByRole('status').filter({ hasText: '1 of 4 reviewed' }).waitFor();
+    assert.deepEqual(writes, [['force', 'confirm']]);
+  } finally {
+    releaseCatalog();
+  }
+}
+
+async function reviewReadOnly(page, writes) {
+  await page.goto(base + '/?job=' + fixture.cache.job.id);
+  const queue = page.getByRole('region', { name: 'Review queue' });
+  await queue.getByRole('alert').getByText(/Annotation access is required/).waitFor();
+  assert.equal(await queue.locator('[data-review-action]').count(), 0);
+  await queue.getByText('Alternatives', { exact: true }).waitFor();
+  assert.equal(await page.locator('#postJobReviewToggle').isDisabled(), true);
+  assert.deepEqual(writes, []);
 }
 
 async function tabTo(page, selector, key = 'Tab') {
@@ -371,7 +433,7 @@ async function popoverConflict(page, writes) {
   assert.deepEqual(writes, [['overlap', 'promote']]);
 }
 
-async function sameLabelConflict(page, writes) {
+async function sameLabelConflict(page, writes, scenario) {
   await page.goto(base + '/?job=' + fixture.cache.job.id);
   const queue = page.getByRole('region', { name: 'Review queue' });
   const swaps = queue.getByRole('button', { name: 'Swap to Holding', exact: true });
@@ -381,7 +443,7 @@ async function sameLabelConflict(page, writes) {
   await queue.getByRole('alert').getByText(/This tag changed/).waitFor();
   assert.deepEqual(writes, []);
   if (scenario === 'sameLabelConflict') {
-    assert.equal(await swaps.nth(1).evaluate(button => document.activeElement === button), true);
+    assert.equal(await swaps.nth(0).evaluate(button => document.activeElement === button), true);
     await page.keyboard.press('Enter');
     await page.locator('[data-ann-id="force"][data-iri="https://example.org/review/police-misconduct"]').first().waitFor();
     assert.deepEqual(writes, [['force', 'promote']]);
@@ -416,16 +478,98 @@ async function reviewAccess(page, writes) {
   await page.locator('#propositionAnnotationTokenInput:focus').waitFor();
 }
 
+const scenarios = {
+  reviewSet, legacyDemo, reviewDisabled, ordinaryJob, keyboardReview, importedStrings, reviewConflict,
+  popoverConflict, sameLabelConflict, missingSwapConflict: sameLabelConflict,
+  ambiguousSwapConflict: sameLabelConflict, iriLessSwapConflict: sameLabelConflict,
+  reviewAccess, reviewReadOnly, insightsLineage,
+  catalogFailed: directJobWithoutCatalog, catalogPending: directJobWithoutCatalog,
+};
+
+async function checkSetups() {
+  for (const scenario of Object.keys(scenarios)) {
+    let handler;
+    const page = {
+      on: (event, listener) => {
+        assert.equal(event, 'pageerror');
+        assert.equal(typeof listener, 'function');
+      },
+      route: (pattern, intercept) => {
+        assert.equal(pattern, '**/*');
+        handler = intercept;
+      },
+    };
+    const { job, writes, releaseCatalog } = await openFixture({ newPage: async () => page }, scenario);
+    const request = (pathname, method = 'GET', body = null) => handler({
+      request: () => ({
+        url: () => base + pathname,
+        method: () => method,
+        postData: () => body === null ? null : JSON.stringify(body),
+        postDataJSON: () => body,
+      }),
+      fulfill: response => structuredClone(response),
+      abort: error => ({ error }),
+    });
+
+    assert.match((await request('/')).body, /function tryLoadJob\(/);
+    const catalog = request('/review-sets');
+    assert.deepEqual((await request(origin)).json, job);
+    releaseCatalog();
+    const discovery = await catalog;
+    if (scenario === 'catalogFailed') assert.equal(discovery.error, 'failed');
+    else if (!job.review_capability?.enabled) assert.equal(discovery.status, 404);
+    else assert.equal(discovery.json[0].job_id, job.id);
+
+    if (['legacyDemo', 'reviewDisabled'].includes(scenario)) {
+      assert.ok((await request('/static/demos/rich_motion.json')).json.cache.job);
+    }
+    if (scenario === 'ordinaryJob') {
+      await request(origin + '/annotations/complaint/reject', 'POST');
+      assert.deepEqual(writes, [['complaint', 'reject']]);
+    }
+    if (scenario === 'importedStrings') {
+      assert.equal(job.result.metadata.activity_log[0].msg, inertMarkup);
+      assert.equal(job.result.individuals[0].class_links[0].annotation_id, oddTagId);
+    }
+    if (scenario === 'insightsLineage') {
+      assert.equal((await request('/feedback/insights/' + job.id)).json.recent_feedback[0].lineage[1].action, lineageAction);
+    }
+    if (job.review_capability?.can_write) {
+      const id = scenario === 'importedStrings' ? oddTagId : scenario === 'popoverConflict' ? 'overlap' : 'force';
+      const route = origin + '/annotations/' + encodeURIComponent(id) + '/';
+      const tag = job.result.annotations.find(annotation => annotation.id === id);
+      assert.equal((await request(route + 'lineage')).json.annotation_id, id);
+      const displayed = expectation(tag);
+      if (['reviewConflict', 'popoverConflict', ...sameLabelScenarios].includes(scenario)) {
+        const index = sameLabelScenarios.includes(scenario) ? 2 : 1;
+        const stale = await request(route + 'promote', 'POST', { ...displayed, concept_index: index });
+        assert.equal(stale.status, 409);
+        assert.equal(tag.review_revision, 1);
+        if (scenario === 'sameLabelConflict') {
+          const retry = await request(route + 'promote', 'POST', { ...expectation(tag), concept_index: 1 });
+          assert.equal(retry.json.annotation.concepts[0].folio_iri, swapIri);
+        }
+      } else {
+        const saved = await request(route + 'confirm', 'POST', displayed);
+        if (scenario === 'reviewAccess') assert.equal(saved.status, 403);
+        else assert.equal(saved.json.annotation.reviewer_verdict, 'confirmed');
+      }
+    }
+    process.stdout.write(`PASS ${scenario} setup\n`);
+  }
+}
+
 (async () => {
+  if (modulePath === '--setup-only') {
+    await checkSetups();
+    return;
+  }
+  const { chromium } = require(modulePath);
   let browser;
   try { browser = await chromium.launch(); } catch (error) { console.error(error.message); process.exit(3); }
   try {
-    const { page, errors, writes } = await openFixture(browser);
-    await ({
-      reviewSet, legacyDemo, reviewDisabled, keyboardReview, importedStrings, reviewConflict,
-      popoverConflict, sameLabelConflict, missingSwapConflict: sameLabelConflict,
-      ambiguousSwapConflict: sameLabelConflict, reviewAccess, insightsLineage,
-    }[scenario])(page, writes);
+    const { page, errors, writes, releaseCatalog } = await openFixture(browser, selectedScenario);
+    await scenarios[selectedScenario](page, writes, selectedScenario, releaseCatalog);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

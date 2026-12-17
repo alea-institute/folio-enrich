@@ -4,7 +4,7 @@ from app.services.review_sets import seed_review_sets
 from tests.test_review_sets import JOB_ID, JOB_URL, review_precondition
 
 
-async def test_review_export_keeps_verdicts_and_original_candidates(client, job_store, monkeypatch):
+async def test_review_export_keeps_verdicts_and_original_candidates(client, job_store, monkeypatch, review_seed_dir):
     monkeypatch.setattr(settings, "review_sets_enabled", True)
     monkeypatch.setattr(enrich, "_job_store", job_store)
     monkeypatch.setattr(export, "_job_store", job_store)

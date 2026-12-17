@@ -92,6 +92,28 @@ async def test_validation_recreates_missing_job_and_reuses_existing_job(tmp_path
     assert (await store.job_store.load(job.id)).result.metadata == {"preserve": True}
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_validation_route_reuses_concurrently_imported_job(enabled, validation_route_store, client, monkeypatch):
+    from app.config import settings
+    from app.models.job import Job, JobStatus
+
+    store = validation_route_store.job_store
+    job_id = UUID(next(row["job_id"] for row in validation_route_store.records() if row["slug"] == SLUG))
+    imported = Job(id=job_id, status=JobStatus.COMPLETED, review_set="Synthetic review set")
+    publish = store.save_if_absent
+
+    async def import_before_reconstruction(job):
+        assert await publish(imported)
+        return await publish(job)
+
+    monkeypatch.setattr(settings, "review_sets_enabled", enabled)
+    monkeypatch.setattr(store, "save_if_absent", import_before_reconstruction)
+    response = await client.post("/gold/validation-sessions", json={"slug": SLUG})
+    assert response.status_code == 201, response.text
+    assert response.json()["job_id"] == str(job_id)
+    assert await store.load(job_id) == imported
+
+
 @pytest.mark.asyncio
 async def test_validation_edits_discards_and_hand_added_counts(tmp_path):
     store = make_store(tmp_path)

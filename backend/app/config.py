@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     port: int = 8000
     cors_origins: list[str] = ["*"]
     review_sets_enabled: bool = False
+    review_sets_dir: Path = Path(__file__).resolve().parents[2] / "frontend" / "review_sets"
 
     # Chunking
     max_chunk_chars: int = 3000

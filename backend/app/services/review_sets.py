@@ -4,16 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
-from pathlib import Path
 
 from pydantic import ValidationError
 
+from app.config import settings
 from app.models.job import Job, JobStatus
 from app.services.review_set_validation import validate_seed_fields
 from app.storage.job_store import JobStore
 
 logger = logging.getLogger(__name__)
-REVIEW_SETS_DIR = Path(__file__).resolve().parents[3] / "frontend" / "review_sets"
 
 
 def _same_document(existing: Job, seed: Job) -> bool:
@@ -30,7 +29,7 @@ def _claim_legacy_source(existing: Job, seed: Job) -> bool:
 
 async def seed_review_sets(store: JobStore) -> list[dict[str, str]]:
     catalog = {}
-    for path in sorted(REVIEW_SETS_DIR.glob("*.json")):
+    for path in sorted(settings.review_sets_dir.glob("*.json")):
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
             record = payload["cache"]["job"]

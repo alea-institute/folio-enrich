@@ -13,9 +13,10 @@ from app.models.job import Job
 from app.storage.job_store import JobStore
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
-SET = FRONTEND / "review_sets" / "synthetic_force_claim.json"
+SET = Path(__file__).resolve().parent / "fixtures" / "review_sets" / "synthetic_force_claim.json"
 JOB_ID = "14af55f4-cb11-4e64-9565-f0c9e6ba23fa"
 JOB_URL = f"/enrich/{JOB_ID}"
+pytestmark = pytest.mark.usefixtures("review_seed_dir")
 
 
 def review_precondition(annotation):
@@ -50,9 +51,9 @@ async def test_review_sets_default_off_skips_seeding_and_leaves_demo_startup(tmp
     store = JobStore(tmp_path)
     async with _review_server(monkeypatch, store, enabled=False) as seed_demos:
         catalog = await client.get("/review-sets")
-        assert catalog.status_code == 200
-        assert catalog.json() == []
-        assert catalog.headers["X-Review-Sets-Enabled"] == "false"
+        assert catalog.status_code == 404
+        assert catalog.json() == {"detail": "Not Found"}
+        assert "X-Review-Sets-Enabled" not in catalog.headers
         assert await store.load(UUID(JOB_ID)) is None
         assert (await client.get(JOB_URL)).status_code == 404
         seed_demos.assert_awaited_once()
@@ -60,8 +61,9 @@ async def test_review_sets_default_off_skips_seeding_and_leaves_demo_startup(tmp
 
 async def test_review_set_list_promotion_and_restart(tmp_path, monkeypatch, client):
     async with _review_server(monkeypatch, JobStore(tmp_path)):
-        assert (await client.get("/review-sets")).headers["X-Review-Sets-Enabled"] == "true"
-        assert (await client.get("/review-sets")).json() == [
+        catalog = await client.get("/review-sets")
+        assert "X-Review-Sets-Enabled" not in catalog.headers
+        assert catalog.json() == [
             {"job_id": JOB_ID, "title": "Excessive force excerpt (synthetic)"}
         ]
         job = (await client.get(JOB_URL)).json()
@@ -101,7 +103,7 @@ async def test_seeded_review_set_survives_cleanup(tmp_path):
     assert await store.load(UUID(JOB_ID)) is not None
 
 
-def test_demo_job_without_review_fields_keeps_legacy_shape():
+async def test_demo_job_without_review_fields_keeps_legacy_shape(monkeypatch, job_store, client):
     job = Job.model_validate(json.loads((FRONTEND / "demos" / "rich_motion.json").read_text())["cache"]["job"])
     annotation = job.model_dump()["result"]["annotations"][0]
     assert "review_priority" not in annotation
@@ -109,18 +111,31 @@ def test_demo_job_without_review_fields_keeps_legacy_shape():
     assert "reason" not in annotation["concepts"][0]
     assert "sources" not in annotation["concepts"][0]
     assert "review_set" not in job.model_dump()
+    assert "review_capability" not in job.model_dump()
+    monkeypatch.setattr(enrich, "_job_store", job_store)
+    monkeypatch.setattr(main.app_settings, "review_sets_enabled", False)
+    await job_store.save(job)
+    headers = {"Origin": "https://example.test"}
+    ordinary = await client.get(f"/enrich/{job.id}", headers=headers)
+    assert ordinary.json() == json.loads(job.model_dump_json())
+    demo = await client.get("/static/demos/rich_motion.json", headers=headers)
+    unavailable = await client.get(f"/static/review_sets/{SET.name}", headers=headers)
+    assert ordinary.status_code == demo.status_code == 200
+    assert unavailable.status_code == 404
+    assert {path.name for path in (FRONTEND / "review_sets").iterdir()} == {"README.md"}
+    for response in (ordinary, demo):
+        assert "X-Review-Sets-Enabled" not in response.headers
+        assert "X-Review-Sets-Enabled" not in response.headers.get("Access-Control-Expose-Headers", "")
 
 
 async def test_startup_skips_invalid_and_excessively_nested_review_sets(tmp_path, monkeypatch, client, caplog):
-    from app.services import review_sets
-
     seeds = tmp_path / "seeds"
     seeds.mkdir()
     (seeds / "a-malformed.json").write_text("{")
     depth = 100_000
     (seeds / "b-nested.json").write_text("[" * depth + "0" + "]" * depth)
     (seeds / SET.name).write_text(SET.read_text())
-    monkeypatch.setattr(review_sets, "REVIEW_SETS_DIR", seeds)
+    monkeypatch.setattr(main.app_settings, "review_sets_dir", seeds)
     monkeypatch.setattr(main.app_settings, "annotation_token", "synthetic-review-access")
 
     async with _review_server(monkeypatch, JobStore(tmp_path / "jobs")):
@@ -145,7 +160,7 @@ async def test_seed_uuid_collision_logs_source_without_overwriting(tmp_path, mon
 
     seeds = tmp_path / "seeds"
     seeds.mkdir()
-    monkeypatch.setattr(review_sets, "REVIEW_SETS_DIR", seeds)
+    monkeypatch.setattr(main.app_settings, "review_sets_dir", seeds)
     payload = json.loads(SET.read_text())
     (seeds / "a-first.json").write_text(json.dumps(payload))
     ordinary = Job.model_validate(payload["cache"]["job"])
@@ -209,7 +224,7 @@ async def test_seed_skips_first_invalid_field_beside_valid_job(tmp_path, monkeyp
 
     seeds = tmp_path / "seeds"
     seeds.mkdir()
-    monkeypatch.setattr(review_sets, "REVIEW_SETS_DIR", seeds)
+    monkeypatch.setattr(main.app_settings, "review_sets_dir", seeds)
     seed = json.loads(SET.read_text())
     (seeds / SET.name).write_text(json.dumps(seed))
     record = seed["cache"]["job"]
@@ -237,7 +252,7 @@ async def test_seed_normalizes_urls_and_lineage_beside_valid_job(tmp_path, monke
 
     seeds = tmp_path / "seeds"
     seeds.mkdir()
-    monkeypatch.setattr(review_sets, "REVIEW_SETS_DIR", seeds)
+    monkeypatch.setattr(main.app_settings, "review_sets_dir", seeds)
     seed = json.loads(SET.read_text())
     (seeds / SET.name).write_text(json.dumps(seed))
     record = seed["cache"]["job"]
@@ -283,7 +298,7 @@ async def test_seed_checks_serialized_job_before_publication(tmp_path, monkeypat
 
     seeds = tmp_path / "seeds"
     seeds.mkdir()
-    monkeypatch.setattr(review_sets, "REVIEW_SETS_DIR", seeds)
+    monkeypatch.setattr(main.app_settings, "review_sets_dir", seeds)
     seed = json.loads(SET.read_text())
     (seeds / SET.name).write_text(json.dumps(seed))
     bad_id = UUID(int=3)

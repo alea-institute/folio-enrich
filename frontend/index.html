@@ -4747,6 +4747,7 @@ async function savePropositionAnnotationToken() {
     input.focus();
     return;
   }
+  void refreshReviewCapability();
   setPropositionAccessState(token ? 'Annotation access is ready in this browser.' : PROPOSITION_ACCESS_DEFAULT_HINT);
   _showInfoToast(token ? 'Annotation access is ready in this browser.' : 'Annotation access cleared.');
 }
@@ -5562,14 +5563,10 @@ async function tryLoadDemo() {
   return true;
 }
 
-let reviewSetsEnabled = false;
-
 async function loadReviewSets() {
   try {
     const resp = await fetch(`${API}/review-sets`, { cache: 'no-store' });
     if (!resp.ok) return;
-    reviewSetsEnabled = resp.headers.get('X-Review-Sets-Enabled') === 'true';
-    if (!reviewSetsEnabled) return;
     const sets = await resp.json();
     if (!sets.length) return;
     const links = document.getElementById('reviewSetLinks');
@@ -5587,10 +5584,35 @@ async function loadReviewSets() {
 }
 
 function isReviewSet() {
-  return reviewSetsEnabled && !!currentJob?.review_set && currentJob.id === currentJobId;
+  return currentJob?.review_capability?.is_review_set === true && currentJob.id === currentJobId;
 }
 
-async function tryLoadJob(reviewSetsReady) {
+function canWriteCurrentJob() {
+  return !isReviewSet() || currentJob.review_capability.can_write === true;
+}
+
+async function refreshReviewCapability() {
+  if (!isReviewSet()) return;
+  const job = currentJob;
+  try {
+    const resp = await fetch(`${API}/enrich/${encodeURIComponent(job.id)}`, { cache: 'no-store' });
+    if (!resp.ok) return;
+    const latest = await resp.json();
+    if (currentJob !== job || !latest.review_capability) return;
+    job.review_capability = latest.review_capability;
+    _hideTooltip();
+    setReviewQueueNotice();
+    renderReviewQueue();
+    renderPostJob();
+    const detail = _conceptDetailCache[_currentDetailIriHash];
+    if (detail) renderAncestryTree(detail);
+    if (_currentDetailIriHash) renderDetailNotes(_currentDetailIriHash, _currentDetailAnnId);
+  } catch (error) {
+    console.warn('Failed to refresh annotation access for this job:', error);
+  }
+}
+
+async function tryLoadJob() {
   const params = new URLSearchParams(window.location.search);
   const jobId = params.get('job');
   if (!jobId) return false;
@@ -5608,7 +5630,6 @@ async function tryLoadJob(reviewSetsReady) {
       showDemoToast('Job is not complete — opening the enrichment workspace instead.');
       return false;
     }
-    if (job.review_set) await reviewSetsReady;
 
     const result = job.result;
     const jobOntology = result.ontology_id || job.input?.ontology;
@@ -5827,6 +5848,7 @@ async function init() {
     else setPropositionAccessState('Annotation access was rejected. Request a fresh scoped link.', true);
     refreshPropositionAccessStatus();
     loadPostJobPushAccess();
+    if (event.detail?.ok) void refreshReviewCapability();
   });
 
   // Restore detail panel visibility from localStorage
@@ -5848,8 +5870,8 @@ async function init() {
     });
   });
 
-  const reviewSetsReady = loadReviewSets();
-  const jobLoaded = await tryLoadJob(reviewSetsReady);
+  void loadReviewSets();
+  const jobLoaded = await tryLoadJob();
   const demoLoaded = !jobLoaded && await tryLoadDemo();
   if (!jobLoaded && !demoLoaded && !restoreState()) {
     renderProgressStages('pending');
@@ -5876,7 +5898,7 @@ async function init() {
     applyOntology(params.get('ontology') || 'folio', { push: false, persist: false });
     if (params.has('job')) {
       if (isDemoMode) exitDemoMode({ clearResults: true });
-      void tryLoadJob(reviewSetsReady);
+      void tryLoadJob();
       return;
     }
     const slug = params.get('demo');
@@ -8765,23 +8787,24 @@ function reviewConceptLabel(concept) {
 }
 
 function reviewTagActions(annotation, { inQueue = false, alternativesOpen = false } = {}) {
+  const writable = canWriteCurrentJob();
   const alternatives = annotation.concepts.slice(1).map((concept, index) => {
     const label = reviewConceptLabel(concept);
     return `<div class="tooltip-alt-card">
       <div class="tooltip-alt-card-header">
         <span class="tooltip-alt-card-label">${escapeHtml(label)}</span>
-        <button type="button" class="${inQueue ? 'secondary small' : 'tooltip-alt-promote-btn'}" data-review-action="promote"
-          data-review-index="${index + 1}" aria-label="Swap to ${escapeAttr(label)}">Swap</button>
+        ${writable ? `<button type="button" class="${inQueue ? 'secondary small' : 'tooltip-alt-promote-btn'}" data-review-action="promote"
+          data-review-index="${index + 1}" aria-label="Swap to ${escapeAttr(label)}">Swap</button>` : ''}
       </div>
       ${concept.reason ? `<div>${escapeHtml(concept.reason)}</div>` : ''}
       ${concept.sources?.length ? `<div>Sources · ${escapeHtml(concept.sources.join(', '))}</div>` : ''}
     </div>`;
   }).join('');
   return `<div data-review-tag="${escapeAttr(annotation.id)}">
-    <div class="tooltip-remove-row${inQueue ? ' review-queue-actions' : ''}">
+    ${writable ? `<div class="tooltip-remove-row${inQueue ? ' review-queue-actions' : ''}">
       <button type="button" class="${inQueue ? 'primary small' : 'tooltip-dismiss-btn'}" data-review-action="confirm">Confirm</button>
       <button type="button" class="${inQueue ? 'secondary small' : 'tooltip-dismiss-btn'}" data-review-action="reject">Reject</button>
-    </div>
+    </div>` : ''}
     ${alternatives ? `<details${alternativesOpen ? ' open' : ''}><summary>Alternatives</summary>
       <div class="tooltip-alternatives-list">${alternatives}</div></details>` : ''}
   </div>`;
@@ -8817,7 +8840,7 @@ function markReviewQueueSelection() {
 }
 
 function selectReviewQueueTag(trigger, tag, layer, scroll = true) {
-  if (!isReviewSet()) return true;
+  if (!isReviewSet() || !currentJob.review_capability.enabled) return true;
   // Property and individual tags can be inspected here. Queue steps and
   // verdict writes still use the class annotation order and endpoints.
   reviewQueueInspectedTag = layer === 'Class' ? null : { tag, layer };
@@ -8839,7 +8862,7 @@ function selectReviewQueueTag(trigger, tag, layer, scroll = true) {
 
 function renderReviewQueue(focus = false) {
   const queue = document.getElementById('reviewQueue');
-  queue.hidden = !isReviewSet();
+  queue.hidden = !isReviewSet() || !currentJob.review_capability.enabled;
   if (queue.hidden) {
     reviewQueueJobId = null;
     reviewQueueTagId = null;
@@ -8852,8 +8875,9 @@ function renderReviewQueue(focus = false) {
   const jobChanged = reviewQueueJobId !== currentJobId;
   if (jobChanged) {
     reviewQueueInspectedTag = null;
-    setReviewQueueNotice();
   }
+  if (!canWriteCurrentJob()) setReviewQueueNotice(REVIEW_ACCESS_REQUIRED, true);
+  else if (jobChanged) setReviewQueueNotice();
   if (jobChanged || !tags.some(tag => tag.id === reviewQueueTagId)) {
     reviewQueueJobId = currentJobId;
     reviewQueueTagId = (pending[0] || tags[0])?.id;
@@ -8895,7 +8919,7 @@ function stepReviewQueue(direction) {
   const tags = reviewQueueTags();
   const next = tags[tags.findIndex(tag => tag.id === reviewQueueTagId) + direction];
   if (!next) return;
-  setReviewQueueNotice();
+  if (canWriteCurrentJob()) setReviewQueueNotice();
   reviewQueueTagId = next.id;
   reviewQueueInspectedTag = null;
   _hideTooltip();
@@ -8928,6 +8952,7 @@ function showReviewTagPopover(el, id = el.dataset.annId, scroll = true, alternat
     <button type="button" class="tooltip-dismiss-icon" onclick="closeTagPopover()" aria-label="Close">&times;</button>
     <div class="tooltip-label">${escapeHtml(reviewConceptLabel(concept))}</div>
     <div>${reviewVerdictLabels[annotation.reviewer_verdict || 'unreviewed']}</div>
+    ${currentJob.review_capability.enabled ? '' : `<div>${REVIEW_SETS_OFF}</div>`}
     ${picker}
     ${reviewTagActions(annotation, { alternativesOpen })}`;
   tooltip.querySelector('select')?.addEventListener('change', event => {
@@ -8950,6 +8975,7 @@ function setReviewQueueNotice(message = '', needsAccess = false) {
 }
 
 const REVIEW_ACCESS_REQUIRED = 'Annotation access is required to save review changes.';
+const REVIEW_SETS_OFF = 'Review sets are turned off';
 
 document.getElementById('reviewQueueAccess').addEventListener('click', () => {
   switchTab(document.querySelector('.tab[data-tab="propositions"]'), 'propositions');
@@ -8960,7 +8986,7 @@ document.getElementById('reviewQueueAccess').addEventListener('click', () => {
 });
 
 async function saveClassReview(displayed, action, index, fromQueue = false) {
-  if (!isReviewSet() || reviewSaveInFlight || !displayed?.concepts.length) return;
+  if (!isReviewSet() || !canWriteCurrentJob() || reviewSaveInFlight || !displayed?.concepts.length) return;
   const job = currentJob;
   const id = displayed.id;
   const primary = displayed.concepts[0];
@@ -8997,8 +9023,14 @@ async function saveClassReview(displayed, action, index, fromQueue = false) {
         const annotation = latest.result?.annotations.find(tag => tag.id === id);
         if (!annotation?.concepts.length) throw new Error();
         if (currentJob !== job) return;
+        if (latest.review_capability) job.review_capability = latest.review_capability;
         updateReviewedTag(job, annotation, { fromQueue, conflict: true });
-        setReviewQueueNotice('This tag changed. Review the current tag and try again.');
+        if (job.review_capability.enabled) {
+          if (canWriteCurrentJob()) setReviewQueueNotice('This tag changed. Review the current tag and try again.');
+        } else {
+          renderPostJob();
+          _showInfoToast(REVIEW_SETS_OFF);
+        }
       } catch {
         if (currentJob === job) setReviewQueueNotice('This tag changed. Reload the page to see the current tag.');
       }
@@ -9015,15 +9047,11 @@ async function saveClassReview(displayed, action, index, fromQueue = false) {
 }
 
 function refreshedSwapIndex(previousConcepts, freshConcepts, index) {
-  const selected = previousConcepts[index];
-  if (!selected) return -1;
-  const matches = selected.folio_iri
-    ? candidate => candidate.folio_iri === selected.folio_iri
-    : candidate => !candidate.folio_iri && reviewConceptLabel(candidate) === reviewConceptLabel(selected);
+  const iri = previousConcepts[index]?.folio_iri;
+  if (!iri) return -1;
+  const matches = candidate => candidate.folio_iri === iri;
   if (previousConcepts.filter(matches).length !== 1 || freshConcepts.filter(matches).length !== 1) return -1;
-  const freshIndex = freshConcepts.findIndex(matches);
-  if (!selected.folio_iri && freshIndex !== index) return -1;
-  return freshIndex;
+  return freshConcepts.findIndex(matches);
 }
 
 function restoreReviewControlFocus(container, previous, fallback, before, after) {
@@ -9662,7 +9690,7 @@ let _alternativesExpanded = localStorage.getItem('alternativesExpanded') === 'tr
 async function submitFeedback(btn, rating) {
   const feedbackDiv = btn.closest('.tooltip-feedback');
   const annId = feedbackDiv.dataset.annId;
-  if (!annId || !currentJobId) return;
+  if (!annId || !currentJobId || !canWriteCurrentJob()) return;
 
   // Read any existing note from the tooltip slide field
   const tooltipNote = document.getElementById('tooltipNoteInput');
@@ -9719,6 +9747,7 @@ function autoGrowTooltipNote() {
 
 // Sync tooltip note → _noteCache → detail panel → backend
 async function syncTooltipNote(inputEl) {
+  if (!canWriteCurrentJob()) return;
   const annId = inputEl.dataset.annId;
   if (!annId) return;
   const comment = inputEl.value.trim();
@@ -9764,7 +9793,7 @@ function _seedFeedbackCaches(annotations) {
 }
 
 async function submitNote(annId) {
-  if (!annId || !currentJobId) return;
+  if (!annId || !currentJobId || !canWriteCurrentJob()) return;
   // Read from the detail panel feedback note textarea
   const noteEl = document.getElementById('detailFeedbackNote');
   if (!noteEl) return;
@@ -9824,7 +9853,7 @@ function _seedDismissedCache(annotations) {
 }
 
 async function dismissAnnotation(annId) {
-  if (!annId || !currentJobId) return;
+  if (!annId || !currentJobId || isReviewSet()) return;
 
   // Optimistic UI: mark as rejected immediately
   _dismissedCache[annId] = true;
@@ -9885,7 +9914,7 @@ async function restoreAnnotation(annId) {
 }
 
 async function bulkDismiss(folioIri) {
-  if (!folioIri || !currentJobId) return;
+  if (!folioIri || !currentJobId || !canWriteCurrentJob()) return;
   _hideTooltip();
   _dismissUndoToast();
 
@@ -10288,7 +10317,7 @@ async function promoteConcept(annId, conceptIndex) {
 }
 
 async function cascadePromote(oldIri, newIri, annotationIds) {
-  if (!currentJobId) return;
+  if (!currentJobId || !canWriteCurrentJob()) return;
   try {
     const body = { old_iri: oldIri, new_iri: newIri };
     if (annotationIds) body.annotation_ids = annotationIds;
@@ -11107,11 +11136,13 @@ function renderConceptLeaf(node, concept) {
     }
   } else {
     // Alternative: hollow bullet, muted, outline badge, hover-reveal promote icon
-    html += `<div class="ancestry-node alt-node" data-hierarchy-promote="${concept.conceptIndex}" title="Click to promote to primary">`;
+    const writable = canWriteCurrentJob();
+    const promote = writable ? ` data-hierarchy-promote="${concept.conceptIndex}" title="Click to promote to primary"` : '';
+    html += `<div class="ancestry-node alt-node"${promote}>`;
     html += `<span class="ancestry-toggle-spacer"></span>`;
     html += `<span class="ancestry-bullet-char" style="color:${concept.branchColor}">\u25CB</span>`;
     html += `<span>${escapeHtml(node.label)}</span>`;
-    html += `<span class="alt-promote-icon">\u21C5</span>`;
+    if (writable) html += `<span class="alt-promote-icon">\u21C5</span>`;
     if (confPct != null) {
       html += `<span class="ancestry-conf-badge" style="color:${confFg}">${confPct.toFixed(0)}</span>`;
     }
@@ -11973,7 +12004,7 @@ function renderDetailNotes(iriHash, annId) {
   if (annId) {
     html += '<div class="detail-notes-label" style="margin-top:8px">Annotation feedback note</div>';
     html += `<textarea class="detail-notes-textarea" id="detailFeedbackNote" placeholder="Annotation feedback note..."
-      style="min-height:40px">${escapeHtml(feedbackNote)}</textarea>`;
+      style="min-height:40px"${canWriteCurrentJob() ? '' : ' readonly'}>${escapeHtml(feedbackNote)}</textarea>`;
   }
 
   container.innerHTML = html;
@@ -13962,6 +13993,7 @@ function renderPostJob() {
   const panel = document.getElementById('postJobPanel');
   if (!panel) return;
   const mode = postJobMode();
+  const writable = canWriteCurrentJob();
   const reviewEl = document.getElementById('postJobReviewToggle');
   const pushEl = document.getElementById('postJobPushToggle');
   const heading = document.getElementById('postJobHeading');
@@ -13991,9 +14023,9 @@ function renderPostJob() {
     state = postJobState?.job_id === currentJobId ? postJobState.post_job : null;
     reviewEl.checked = postJobOptimistic?.review ?? (state ? state.review === 'required' : false);
     pushEl.checked = postJobOptimistic?.push ?? (state ? state.push === 'requested' : false);
-    reviewEl.disabled = postJobBusy || !state;
+    reviewEl.disabled = !writable || postJobBusy || !state;
     // Without push access the toggle can only turn a requested push off.
-    pushEl.disabled = postJobBusy || !state || (postJobServer.pushAllowed === false && !pushEl.checked);
+    pushEl.disabled = !writable || postJobBusy || !state || (postJobServer.pushAllowed === false && !pushEl.checked);
     heading.textContent = 'This job';
     if (!state) noteText = 'Loading review and push status…';
     else if (postJobServer.pushAllowed === false && !pushEl.checked) noteText = POST_JOB_ACCESS_NOTE;
@@ -14003,6 +14035,9 @@ function renderPostJob() {
   }
   const configured = postJobState?.insights_configured ?? postJobServer.insightsConfigured;
   if (configured === false && pushEl.checked) noteText += ' folio-insights is not configured on this server.';
+  if (mode === 'job' && !writable) {
+    noteText = currentJob.review_capability.enabled ? REVIEW_ACCESS_REQUIRED : REVIEW_SETS_OFF;
+  }
   if (postJobError) noteText = postJobError;
   note.textContent = noteText;
   note.classList.toggle('error', Boolean(postJobError));
@@ -14010,9 +14045,9 @@ function renderPostJob() {
   if (chips.innerHTML !== chipHtml) chips.innerHTML = chipHtml;
   const awaiting = mode === 'job' && state?.review_status === 'awaiting_review';
   completeBtn.hidden = !awaiting;
-  completeBtn.disabled = postJobBusy;
+  completeBtn.disabled = !writable || postJobBusy;
   retryBtn.hidden = !(mode === 'job' && state?.push_status === 'failed');
-  retryBtn.disabled = postJobBusy;
+  retryBtn.disabled = !writable || postJobBusy;
 
   const bar = document.getElementById('propositionPostJobBar');
   if (bar) {
@@ -14021,7 +14056,7 @@ function renderPostJob() {
     if (barChips.innerHTML !== chipHtml) barChips.innerHTML = chipHtml;
     const barBtn = document.getElementById('propositionCompleteReviewBtn');
     barBtn.hidden = !awaiting;
-    barBtn.disabled = postJobBusy;
+    barBtn.disabled = !writable || postJobBusy;
   }
 }
 
@@ -14050,7 +14085,8 @@ function onPostJobFailed() {
 }
 
 function onPostJobJobRendered(job) {
-  if (isDemoMode || !job || job.status !== 'completed' || !currentJobId) { renderPostJob(); return; }
+  renderPostJob();
+  if (isDemoMode || !job || job.status !== 'completed' || !currentJobId) return;
   postJobPollCount = 0;
   refreshPostJob();
 }
@@ -14092,6 +14128,7 @@ async function refreshPostJob() {
 }
 
 async function postJobRequest(path, options) {
+  if (!canWriteCurrentJob()) return;
   const jobId = currentJobId;
   const seq = ++postJobSeq;
   postJobBusy = true;

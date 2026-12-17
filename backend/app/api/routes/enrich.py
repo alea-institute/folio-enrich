@@ -6,11 +6,12 @@ from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, field_validator
+from fastapi import APIRouter, HTTPException, Request, Response
+from pydantic import BaseModel, Field, field_validator
 from sse_starlette.sse import EventSourceResponse
 
 from app.api.auth import require_annotation_request
+from app.api.review_access import ReviewCapability, require_review_job_write, review_capability
 from app.models.annotation import Annotation, StageEvent
 from app.models.document import DocumentInput
 from app.models.job import Job, JobStatus
@@ -255,20 +256,24 @@ async def load_job_or_404(job_id: UUID) -> Job:
 
 async def load_job_for_write(job_id: UUID, request: Request) -> Job:
     job = await load_job_or_404(job_id)
-    if _uses_review_set_writes(job):
-        require_annotation_request(request)
+    require_review_job_write(job, request)
     return job
 
 
-def _uses_review_set_writes(job: Job) -> bool:
-    from app.config import settings
-
-    return settings.review_sets_enabled and bool(job.review_set)
+class JobResponse(Job):
+    review_capability: ReviewCapability | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 @router.get("/{job_id}")
-async def get_enrichment(job_id: UUID) -> Job:
-    return await load_job_or_404(job_id)
+async def get_enrichment(job_id: UUID, request: Request, response: Response) -> JobResponse:
+    job = await load_job_or_404(job_id)
+    payload = JobResponse.model_validate(job, from_attributes=True)
+    payload.review_capability = review_capability(job, request)
+    if payload.review_capability is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+    return payload
 
 
 @router.get("/{job_id}/propositions/{proposition_ref:path}")
@@ -362,7 +367,7 @@ def _check_review_precondition(ann: Annotation, expected: ReviewPrecondition | N
         raise HTTPException(status_code=409, detail="This tag changed. Review the current tag and try again.")
 
 
-async def _displayed_review_precondition(request: Request) -> ReviewPrecondition | None:
+async def displayed_review_precondition(request: Request) -> ReviewPrecondition | None:
     # Ordinary verdict routes retain their original body contract. Only review
     # jobs interpret the extra fields as optimistic concurrency preconditions.
     try:
@@ -389,7 +394,7 @@ def _restore_annotation(ann: Annotation) -> None:
     ann.lineage.append(StageEvent(stage="user", action="user_restored", detail="Restored from dismissed state"))
 
 
-async def _apply_class_review(
+async def apply_class_review(
     job_id: UUID,
     annotation_id: str,
     action: Literal["confirm", "reject", "promote", "restore"],
@@ -445,9 +450,9 @@ async def _apply_class_review(
 async def promote_concept(job_id: UUID, annotation_id: str, req: PromoteRequest, request: Request) -> dict:
     """Promote a backup concept to primary (index 0)."""
     job = await load_job_for_write(job_id, request)
-    if _uses_review_set_writes(job):
-        return await _apply_class_review(
-            job_id, annotation_id, "promote", await _displayed_review_precondition(request),
+    if job.review_set:
+        return await apply_class_review(
+            job_id, annotation_id, "promote", await displayed_review_precondition(request),
             index=req.concept_index,
         )
 
@@ -476,7 +481,7 @@ async def cascade_promote(job_id: UUID, req: CascadePromoteRequest, request: Req
 
     def mutate(job: Job) -> bool:
         nonlocal updated
-        review_set = _uses_review_set_writes(job)
+        review_set = bool(job.review_set)
         for ann in job.result.annotations:
             if not ann.concepts or ann.concepts[0].folio_iri != req.old_iri:
                 continue
@@ -501,17 +506,6 @@ class BulkRejectRequest(BaseModel):
     comment: str = ""
 
 
-@router.post("/{job_id}/annotations/{annotation_id}/confirm")
-async def confirm_review_annotation(
-    job_id: UUID, annotation_id: str, request: Request, req: ReviewPrecondition | None = None,
-) -> dict:
-    """Confirm the displayed concept of an imported review tag."""
-    job = await load_job_for_write(job_id, request)
-    if not _uses_review_set_writes(job):
-        raise HTTPException(status_code=404, detail="Review set not found")
-    return await _apply_class_review(job_id, annotation_id, "confirm", req)
-
-
 @router.post("/{job_id}/annotations/{annotation_id}/reject")
 async def reject_annotation(
     job_id: UUID, annotation_id: str, request: Request,
@@ -520,9 +514,9 @@ async def reject_annotation(
     from app.api.routes.feedback import upsert_feedback_for_annotation
 
     job = await load_job_for_write(job_id, request)
-    if _uses_review_set_writes(job):
-        return await _apply_class_review(
-            job_id, annotation_id, "reject", await _displayed_review_precondition(request),
+    if job.review_set:
+        return await apply_class_review(
+            job_id, annotation_id, "reject", await displayed_review_precondition(request),
         )
 
     ann = _annotation_or_404(job, annotation_id)
@@ -556,9 +550,9 @@ async def restore_annotation(job_id: UUID, annotation_id: str, request: Request)
     from app.api.routes.feedback import remove_feedback_for_annotation
 
     job = await load_job_for_write(job_id, request)
-    if _uses_review_set_writes(job):
-        return await _apply_class_review(
-            job_id, annotation_id, "restore", await _displayed_review_precondition(request),
+    if job.review_set:
+        return await apply_class_review(
+            job_id, annotation_id, "restore", await displayed_review_precondition(request),
         )
 
     ann = _annotation_or_404(job, annotation_id)
@@ -576,7 +570,7 @@ async def bulk_reject_annotations(job_id: UUID, req: BulkRejectRequest, request:
     from app.api.routes.feedback import upsert_feedback_for_annotation
 
     job = await load_job_for_write(job_id, request)
-    review_set = _uses_review_set_writes(job)
+    review_set = bool(job.review_set)
     now = datetime.now(timezone.utc).isoformat()
     rejected_ids = []
 
@@ -687,7 +681,7 @@ async def retry_job_push(job_id: UUID, request: Request) -> dict:
 
     To request a push for the first time, PATCH post-job with push_to_insights.
     """
-    await load_job_or_404(job_id)
+    await load_job_for_write(job_id, request)
     _require_push_access(request)
     try:
         job = await post_job_flow.retry_push(get_job_store(), job_id)
