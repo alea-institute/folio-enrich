@@ -605,22 +605,44 @@ async function tabTo(page, selector, key = 'Tab') {
   assert.fail('Keyboard could not reach ' + selector);
 }
 
+async function reviewWriteResponse(page, id, action, activate) {
+  const url = base + origin + '/annotations/' + encodeURIComponent(id) + '/' + action;
+  const [response] = await Promise.all([
+    page.waitForResponse(reply => reply.url() === url && reply.request().method() === 'POST'),
+    activate(),
+  ]);
+  return response;
+}
+
 async function keyboardReview(page, writes) {
   await page.goto(base + '/?job=' + fixture.cache.job.id);
   const queue = page.getByRole('region', { name: 'Review queue' });
   const selection = queue.locator('#reviewQueueSelection strong');
   const progress = queue.getByRole('status');
+  const exportLink = queue.getByRole('link', { name: 'Export verdicts', exact: true });
+  const exportHref = revision => base + origin + '/review-export?revision=' + revision;
   const selected = label => selection.filter({ hasText: label }).waitFor();
   const reviewed = count => progress.filter({ hasText: count + ' of 4 reviewed' }).waitFor();
   const press = async (selector, direction) => {
     await tabTo(page, selector, direction);
     await page.keyboard.press('Enter');
   };
+  let revision = 0;
+  const save = async (selector, id, action, count) => {
+    const response = await reviewWriteResponse(page, id, action, () => press(selector));
+    assert.equal(response.status(), 200);
+    const { review_export_revision: nextRevision } = await response.json();
+    assert.equal(nextRevision, revision + 1);
+    await reviewed(count);
+    assert.equal(await exportLink.getAttribute('href'), exportHref(nextRevision));
+    revision = nextRevision;
+  };
 
   await progress.filter({ hasText: '0 of 6 reviewed' }).waitFor();
   await tabTo(page, '#reviewLayerFilter');
   await page.keyboard.press('ArrowDown');
   await reviewed(0);
+  assert.equal(await exportLink.getAttribute('href'), exportHref(revision));
   assert.equal(await queue.locator('progress').getAttribute('value'), '0');
   await selected('Excessive Force Claim');
   await press('#reviewNext');
@@ -637,29 +659,25 @@ async function keyboardReview(page, writes) {
   await firstReason.waitFor({ state: 'hidden' });
   await press('#reviewQueueCurrent summary');
   await firstReason.waitFor();
-  await press('#reviewQueueCurrent [data-review-candidate-id="annotations-force-1"]');
-  await reviewed(1);
+  await save('#reviewQueueCurrent [data-review-candidate-id="annotations-force-1"]', 'force', 'swap', 1);
   await selected('Civil Rights Claim');
   assert.equal(await page.locator('#reviewQueueSelection').evaluate(el => el === document.activeElement), true);
   await press('#reviewNext');
   await selected('Documentary Evidence');
   assert.equal(await queue.locator('details').count(), 0);
-  await press('#reviewQueueCurrent [data-review-action="reject"]');
-  await reviewed(2);
+  await save('#reviewQueueCurrent [data-review-action="reject"]', 'log', 'reject', 2);
   await selected('Documentary Evidence');
   await press('#reviewNext');
   await selected('Complaint');
-  await press('#reviewQueueCurrent [data-review-action="confirm"]');
-  await reviewed(3);
+  await save('#reviewQueueCurrent [data-review-action="confirm"]', 'complaint', 'confirm', 3);
   await selected('Complaint');
   await press('#reviewNext');
   await selected('Witness');
-  await press('#reviewQueueCurrent [data-review-action="confirm"]');
-  await reviewed(4);
+  await save('#reviewQueueCurrent [data-review-action="confirm"]', 'witness', 'confirm', 4);
   assert.equal(await queue.locator('progress').getAttribute('value'), '4');
   assert.deepEqual(writes, [['force', 'swap'], ['log', 'reject'], ['complaint', 'confirm'], ['witness', 'confirm']]);
   await tabTo(page, '#reviewExportLink', 'Shift+Tab');
-  assert.equal(await queue.getByRole('link', { name: 'Export verdicts' }).getAttribute('href'), base + origin + '/review-export?revision=0');
+  assert.equal(await exportLink.getAttribute('href'), exportHref(revision));
   if (screenshot) await page.screenshot({ path: screenshot });
 }
 
@@ -753,18 +771,28 @@ async function importedStrings(page, writes) {
 async function reviewConflict(page, writes) {
   await page.goto(base + '/?job=' + fixture.cache.job.id);
   const queue = page.getByRole('region', { name: 'Review queue' });
-  const swap = queue.getByRole('button', { name: 'Swap to Civil Rights Claim' });
+  const swap = queue.getByRole('button', { name: 'Swap to Civil Rights Claim', exact: true });
+  const selection = queue.locator('#reviewQueueSelection strong');
+  const notice = page.locator('#reviewQueueMessage');
   await swap.focus();
-  await page.keyboard.press('Enter');
-  await page.locator('#reviewQueueMessage').filter({ hasText: /This tag changed/ }).waitFor();
-  await queue.locator('strong').filter({ hasText: 'Police Misconduct' }).waitFor();
+  const conflict = await reviewWriteResponse(page, 'force', 'swap', () => page.keyboard.press('Enter'));
+  assert.equal(conflict.status(), 409);
+  await notice.filter({ hasText: /This tag changed:.*\(force\).*Review it again.*Current concept: Police Misconduct/ }).waitFor();
+  await selection.filter({ hasText: /^Police Misconduct$/ }).waitFor();
   assert.equal(await queue.locator('details').evaluate(details => details.open), true);
   assert.equal(await swap.evaluate(button => document.activeElement === button), true);
   assert.deepEqual(writes, []);
-  await page.keyboard.press('Enter');
+  const saved = await reviewWriteResponse(page, 'force', 'swap', () => page.keyboard.press('Enter'));
+  assert.equal(saved.status(), 200);
+  const { review_export_revision: revision } = await saved.json();
+  // The conflict snapshot already counted this tag as reviewed.
+  await selection.filter({ hasText: /^Civil Rights Claim$/ }).waitFor();
   await queue.getByRole('status').filter({ hasText: '1 of 6 reviewed' }).waitFor();
-  await queue.getByRole('link', { name: 'Export verdicts', exact: true }).waitFor();
-  assert.equal(await page.locator('#reviewQueueMessage').isVisible(), false);
+  const exportLink = queue.getByRole('link', { name: 'Export verdicts', exact: true });
+  await exportLink.waitFor();
+  assert.equal(await exportLink.getAttribute('href'), base + origin + '/review-export?revision=' + revision);
+  assert.equal(await notice.textContent(), '');
+  assert.equal(await notice.isVisible(), false);
   assert.deepEqual(writes, [['force', 'swap']]);
 }
 
@@ -870,11 +898,22 @@ async function insightsLineage(page) {
 async function reviewAccess(page, writes) {
   await page.goto(base + '/?job=' + fixture.cache.job.id);
   const queue = page.getByRole('region', { name: 'Review queue' });
-  await queue.getByRole('button', { name: 'Confirm', exact: true }).click();
-  await page.locator('#reviewQueueMessage').filter({ hasText: /Annotation access is required/ }).waitFor();
+  const confirm = queue.getByRole('button', { name: 'Confirm', exact: true });
+  const refused = await reviewWriteResponse(page, 'force', 'confirm', () => confirm.click());
+  assert.equal(refused.status(), 403);
+  const notice = page.locator('#reviewQueueNotice');
+  const refusal = 'Annotation access is required to save review changes.';
+  await notice.getByRole('alert').filter({ hasText: refusal }).waitFor();
+  await page.locator('#reviewSaveDialog').waitFor({ state: 'hidden' });
   assert.deepEqual(writes, []);
-  await queue.getByRole('button', { name: 'Annotation access', exact: true }).click();
+  const access = notice.getByRole('button', { name: 'Annotation access', exact: true });
+  await access.waitFor();
+  assert.equal(await access.isEnabled(), true);
+  await tabTo(page, '#reviewQueueAccess', 'Shift+Tab');
+  await page.keyboard.press('Enter');
   await page.locator('#propositionAnnotationTokenInput:focus').waitFor();
+  assert.equal(await page.locator('#propositionAnnotationTokenHint').textContent(), refusal);
+  assert.deepEqual(writes, []);
 }
 
 async function layerIdentityAndRendering(page, writes) {
