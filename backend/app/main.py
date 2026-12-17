@@ -274,6 +274,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(review_sets.ReviewSetAvailabilityMiddleware)
 
 # Error handlers
 register_error_handlers(app)
@@ -292,6 +293,19 @@ app.include_router(ollama.router)
 app.include_router(folio_update.router)
 app.include_router(ontologies.router)
 app.include_router(insights.router)
+
+_full_openapi = app.openapi
+_review_paths = {route.path for route in review_sets.router.routes}
+
+
+def _openapi():
+    schema = _full_openapi()
+    if app_settings.review_sets_enabled:
+        return schema
+    return {**schema, "paths": {path: spec for path, spec in schema["paths"].items() if path not in _review_paths}}
+
+
+app.openapi = _openapi
 
 # Serve frontend
 _frontend_dir = Path(__file__).resolve().parent.parent.parent / "frontend"

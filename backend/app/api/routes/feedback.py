@@ -12,9 +12,15 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from app.api.auth import require_admin_fail_closed
-from app.api.review_access import require_review_job_write, require_review_sets_on
+from app.api.review_access import (
+    ReviewPrecondition,
+    check_review_precondition,
+    displayed_review_precondition,
+    require_review_job_write,
+    require_review_sets_on,
+)
 from app.config import settings
-from app.models.annotation import FeedbackItem
+from app.models.annotation import Annotation, FeedbackItem
 from app.models.feedback import FeedbackEntry, InsightsSummary
 from app.models.job import Job
 from app.storage.feedback_store import FeedbackStore
@@ -28,12 +34,15 @@ _feedback_store = FeedbackStore()
 _job_store = JobStore()
 
 
-class FeedbackRequest(BaseModel):
-    job_id: str
+class JobFeedbackRequest(BaseModel):
     annotation_id: str
     rating: str  # "up" or "down"
     stage: str | None = None
     comment: str = ""
+
+
+class FeedbackRequest(JobFeedbackRequest):
+    job_id: str
 
 
 VALID_RATINGS = ("up", "down", "dismissed")
@@ -41,7 +50,7 @@ VALID_RATINGS = ("up", "down", "dismissed")
 
 async def upsert_feedback_for_annotation(
     job_id: str,
-    annotation,
+    annotation: Annotation,
     rating: str,
     stage: str | None = None,
     comment: str = "",
@@ -51,21 +60,29 @@ async def upsert_feedback_for_annotation(
     Shared by the feedback API and the reject/restore endpoints so that
     every user action lands in the feedback/insights system.
     """
+    return _upsert_feedback(job_id, annotation, rating, stage, comment)
+
+
+def _upsert_feedback(
+    job_id: str, annotation: Annotation, rating: str, stage: str | None, comment: str,
+    *, review_set: bool = False,
+) -> str:
     now = datetime.now(timezone.utc).isoformat()
     concept = annotation.concepts[0] if annotation.concepts else None
 
-    existing = await _feedback_store.find_by_annotation(job_id, annotation.id)
+    existing = _feedback_store.find_entry(job_id, annotation.id)
     if existing:
         existing.rating = rating
         if stage:
             existing.stage = stage
-        if comment:
+        if comment or review_set:
             existing.comment = comment
         existing.created_at = now
-        await _feedback_store.save(existing)
-        return existing.id
+        if not review_set:
+            _feedback_store.save_entry(existing)
+            return existing.id
 
-    entry = FeedbackEntry(
+    entry = existing or FeedbackEntry(
         id=str(uuid4()),
         job_id=job_id,
         annotation_id=annotation.id,
@@ -79,14 +96,18 @@ async def upsert_feedback_for_annotation(
         lineage=[e.model_dump() for e in annotation.lineage],
         created_at=now,
     )
-    await _feedback_store.save(entry)
+    if review_set:
+        entry.folio_iri = concept.folio_iri if concept else None
+        entry.folio_label = concept.folio_label if concept else None
+        entry.lineage = [event.model_dump() for event in annotation.lineage]
+    _feedback_store.save_entry(entry)
 
     # Also update inline feedback on the annotation
     annotation.feedback = [FeedbackItem(
         id=entry.id,
-        rating=rating,
-        stage=stage,
-        comment=comment,
+        rating=entry.rating,
+        stage=entry.stage,
+        comment=entry.comment,
         created_at=now,
     )]
 
@@ -102,51 +123,60 @@ async def remove_feedback_for_annotation(job_id: str, annotation_id: str) -> Non
 
 @router.post("", status_code=201)
 async def submit_feedback(req: FeedbackRequest, request: Request) -> dict:
+    return await save_job_feedback(req.job_id, req, request, _job_store)
+
+
+async def save_job_feedback(
+    job_id: UUID | str, req: JobFeedbackRequest, request: Request, store: JobStore,
+    *, expected: ReviewPrecondition | None = None,
+) -> dict:
     if req.rating not in VALID_RATINGS:
         raise HTTPException(status_code=422, detail=f"rating must be one of {VALID_RATINGS}")
 
-    # Load job and find annotation
-    try:
-        job_uuid = UUID(req.job_id)
-    except ValueError:
-        raise HTTPException(status_code=422, detail="Invalid job_id format")
-
-    job = await _job_store.load(job_uuid)
+    legacy_job_id = job_id if isinstance(job_id, str) else None
+    if legacy_job_id is not None:
+        try:
+            job_id = UUID(legacy_job_id)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Invalid job_id format") from None
+    job = await store.load(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
 
     require_review_job_write(job, request)
-
-    annotation = None
-    for ann in job.result.annotations:
-        if ann.id == req.annotation_id:
-            annotation = ann
-            break
-    if annotation is None:
-        raise HTTPException(status_code=404, detail="Annotation not found")
-
-    entry_id = await upsert_feedback_for_annotation(
-        job_id=req.job_id,
-        annotation=annotation,
-        rating=req.rating,
-        stage=req.stage,
-        comment=req.comment,
-    )
     if job.review_set:
+        if expected is None:
+            expected = await displayed_review_precondition(request)
+        response = {}
+
         def update_feedback(current: Job) -> bool:
-            for tag in current.result.annotations:
-                if tag.id == req.annotation_id:
-                    tag.feedback = annotation.feedback
-                    tag.review_revision += 1
-                    return True
-            raise HTTPException(status_code=404, detail="Annotation not found")
+            require_review_job_write(current, request)
+            tag = _feedback_annotation(current, req.annotation_id)
+            check_review_precondition(tag, expected)
+            entry_id = _upsert_feedback(str(job_id), tag, req.rating, req.stage, req.comment, review_set=True)
+            tag.review_revision += 1
+            response.update(id=entry_id, status="saved", annotation=tag)
+            return True
 
-        if await _job_store.update(job_uuid, update_feedback) is None:
+        if await store.update(job_id, update_feedback) is None:
             raise HTTPException(status_code=404, detail="Job not found")
-    else:
-        await _job_store.save(job)
+        return response
 
+    if legacy_job_id is None:
+        raise HTTPException(status_code=404, detail="Review set not found")
+    annotation = _feedback_annotation(job, req.annotation_id)
+    entry_id = await upsert_feedback_for_annotation(
+        job_id=legacy_job_id, annotation=annotation, rating=req.rating, stage=req.stage, comment=req.comment,
+    )
+    await store.save(job)
     return {"id": entry_id, "status": "saved"}
+
+
+def _feedback_annotation(job: Job, annotation_id: str) -> Annotation:
+    for annotation in job.result.annotations:
+        if annotation.id == annotation_id:
+            return annotation
+    raise HTTPException(status_code=404, detail="Annotation not found")
 
 
 @router.get("/insights", response_model=InsightsSummary)

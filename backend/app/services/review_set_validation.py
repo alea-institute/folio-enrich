@@ -7,7 +7,7 @@ from app.services.web_formats import HEX_COLOR, http_url
 
 _TAG_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _TAG_COLLECTIONS = {"annotations", "properties", "individuals"}
-_CONCEPT_COLLECTIONS = {"concepts", "review_original_concepts"}
+_CONCEPT_COLLECTIONS = {"concepts", "review_original_concepts", "alternates", "review_original_candidates"}
 _ID_REFERENCES = {
     "annotation_id", "entity_id", "concept_id", "property_id", "individual_id", "authority_individual_id",
 }
@@ -62,8 +62,9 @@ def validate_seed_fields(record: dict) -> None:
             return
 
         tag = len(path) == 3 and path[0] == "result" and collection in _TAG_COLLECTIONS
-        candidate = len(path) == 5 and path[:2] == ("result", "annotations") and collection in _CONCEPT_COLLECTIONS
-        # ConceptMatch has no ID field, but external producers may supply one.
+        candidate = (len(path) == 5 and path[0] == "result" and path[1] in _TAG_COLLECTIONS
+                     and collection in _CONCEPT_COLLECTIONS)
+        # Candidates have no ID field, but external producers may supply one.
         if tag or (candidate and "id" in value):
             tag_id = value.get("id")
             _check_id(tag_id, f"{field}.id")

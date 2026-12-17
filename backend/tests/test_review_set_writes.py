@@ -4,7 +4,9 @@ from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 
+from app.main import app
 from app.api.routes import enrich, export, feedback
 from app.config import settings
 from app.storage.feedback_store import FeedbackStore
@@ -31,6 +33,110 @@ async def get_tag(client, tag_id="force"):
     return next(tag for tag in job["result"]["annotations"] if tag["id"] == tag_id)
 
 
+LAYER_TAGS = {"properties": "claim-property", "individuals": "vale"}
+
+
+async def get_layer_tag(client, layer):
+    result = (await client.get(JOB_URL)).json()["result"]
+    return next(tag for tag in result[layer] if tag["id"] == LAYER_TAGS[layer])
+
+
+def layer_precondition(tag, layer):
+    primary = tag if layer == "properties" else tag["class_links"][0]
+    surface_field = "property_text" if layer == "properties" else "mention_text"
+    return {
+        "review_revision": tag.get("review_revision", 0),
+        "expected_primary": {
+            "folio_iri": primary["folio_iri"],
+            "folio_label": primary["folio_label"],
+            "concept_text": tag[surface_field],
+        },
+    }
+
+
+async def test_nested_property_swap_preserves_class_and_exports_original_candidates(seeded_reviews, client):
+    class_url = f"{JOB_URL}/annotations/force"
+    assert (await client.post(f"{class_url}/confirm", json=review_precondition(await get_tag(client)))).status_code == 200
+    original_class = await get_tag(client)
+    original = await get_layer_tag(client, "properties")
+    assert original_class["span"]["start"] < original["span"]["start"]
+    assert original_class["span"]["end"] == original["span"]["end"]
+    response = await client.post(
+        f"{JOB_URL}/properties/claim-property/swap",
+        json={**layer_precondition(original, "properties"), "concept_index": 1},
+    )
+    assert response.status_code == 200, response.text
+    swapped = await get_layer_tag(client, "properties")
+    assert swapped == response.json()["annotation"]
+    assert swapped["folio_label"] == "Asserted"
+    assert swapped["folio_definition"] == "Expressed as a claim."
+    assert swapped["reason"] == "Captures the asserting relation."
+    assert swapped["sources"] == ["Model B"]
+    assert swapped["alternates"] == [{key: original[key] for key in ("folio_iri", "folio_label", "reason", "sources")}]
+    assert await get_tag(client) == original_class
+
+    exported = (await client.get(f"{JOB_URL}/review-export")).json()
+    row = next(row for row in exported["tags"] if row["tag_id"] == original["id"])
+    assert row["reviewer_verdict"] == "swapped"
+    assert row["final_concept_label"] == "Asserted"
+    assert row["final_concept_iri"] == original["alternates"][0]["folio_iri"]
+    assert row["original_record"] == {"primary": swapped["alternates"][0], "backups": original["alternates"]}
+
+
+async def test_individual_reject_restore_and_swap_export(seeded_reviews, client):
+    layer = "individuals"
+    original = await get_layer_tag(client, layer)
+    route = f"{JOB_URL}/{layer}/vale"
+    rejected = await client.post(f"{route}/reject", json=layer_precondition(original, layer))
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["annotation"]["reviewer_verdict"] == "rejected"
+    dismissed = await get_layer_tag(client, layer)
+    assert dismissed["state"] == "rejected"
+    rejected_row = next(row for row in (await client.get(f"{JOB_URL}/review-export")).json()["tags"] if row["tag_id"] == "vale")
+    assert rejected_row["reviewer_verdict"] == "rejected"
+    assert rejected_row["final_concept_label"] == "Police Officer"
+    restored = await client.post(f"{route}/restore", json=layer_precondition(dismissed, layer))
+    assert restored.status_code == 200, restored.text
+    restored_tag = restored.json()["annotation"]
+    assert restored_tag.pop("review_revision") == 2
+    assert restored_tag.get("reviewer_verdict", "unreviewed") == "unreviewed"
+    assert restored_tag == original
+    displayed = await get_layer_tag(client, layer)
+    swapped = await client.post(f"{route}/swap", json={**layer_precondition(displayed, layer), "concept_index": 1})
+    assert swapped.status_code == 200, swapped.text
+    updated = await get_layer_tag(client, layer)
+    assert updated["class_links"][0]["folio_label"] == "Public Official"
+    assert updated["alternates"][0]["folio_iri"] == original["class_links"][0]["folio_iri"]
+    row = next(row for row in (await client.get(f"{JOB_URL}/review-export")).json()["tags"] if row["tag_id"] == "vale")
+    assert row["reviewer_verdict"] == "swapped"
+    assert row["final_concept_iri"] == original["alternates"][0]["folio_iri"]
+    assert row["original_record"] == {"primary": updated["alternates"][0], "backups": original["alternates"]}
+
+
+@pytest.mark.parametrize("layer", LAYER_TAGS)
+@pytest.mark.parametrize("action", ["confirm", "reject", "swap", "restore"])
+async def test_layer_verdict_requires_access_and_current_primary_and_revision(
+    layer, action, seeded_reviews, client, monkeypatch,
+):
+    route = f"{JOB_URL}/{layer}/{LAYER_TAGS[layer]}"
+    original = await get_layer_tag(client, layer)
+    stale = {**layer_precondition(original, layer), "concept_index": 1}
+    monkeypatch.setattr(settings, "annotation_token", "synthetic-review-access")
+    assert (await client.post(f"{route}/{action}", json=stale)).status_code == 403
+    headers = {"X-Annotation-Token": "synthetic-review-access"}
+    first = "reject" if action == "restore" else "confirm"
+    assert (await client.post(f"{route}/{first}", json=stale, headers=headers)).status_code == 200
+    current = await get_layer_tag(client, layer)
+    valid = {**layer_precondition(current, layer), "concept_index": 1}
+    invalid_primary = {**valid, "expected_primary": {**valid["expected_primary"], "folio_label": "Other"}}
+    before = (seeded_reviews.base_dir / f"{JOB_ID}.json").read_bytes()
+    for payload in (None, stale, invalid_primary):
+        response = await client.post(f"{route}/{action}", json=payload, headers=headers)
+        assert response.status_code == 409, response.text
+    assert (seeded_reviews.base_dir / f"{JOB_ID}.json").read_bytes() == before
+    assert (await client.post(f"{route}/{action}", json=valid, headers=headers)).status_code == 200
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 @pytest.mark.parametrize("action", [
     "confirm", "reject", "restore", "promote", "cascade-promote", "bulk-reject", "feedback",
@@ -44,9 +150,9 @@ async def test_review_set_write_requires_scoped_access(action, enabled, seeded_r
         "confirm": review_precondition(tag),
         "reject": review_precondition(tag),
         "promote": {**review_precondition(tag), "concept_index": 1},
-        "cascade-promote": {"old_iri": iri, "new_iri": next_iri},
-        "bulk-reject": {"folio_iri": iri},
-        "feedback": {"job_id": JOB_ID, "annotation_id": "force", "rating": "up"},
+        "cascade-promote": {"old_iri": iri, "new_iri": next_iri, "expected_tags": {"force": review_precondition(tag)}},
+        "bulk-reject": {"folio_iri": iri, "expected_tags": {"force": review_precondition(tag)}},
+        "feedback": {"job_id": JOB_ID, "annotation_id": "force", "rating": "up", **review_precondition(tag)},
         "post-job": {"review_before_continuing": True},
     }.get(action)
     if action == "feedback":
@@ -83,8 +189,8 @@ async def test_review_set_write_requires_scoped_access(action, enabled, seeded_r
     if not enabled:
         for headers in ({}, {"X-Annotation-Token": "wrong"}, {"X-Annotation-Token": "synthetic-review-access"}):
             refused = await client.request(method, route, json=payload, headers=headers)
-            assert refused.status_code == 409, refused.text
-            assert refused.json() == {"detail": "Review sets are turned off"}
+            assert refused.status_code == (404 if action == "confirm" else 409), refused.text
+            assert refused.json() == {"detail": "Not Found" if action == "confirm" else "Review sets are turned off"}
             assert (await client.get(JOB_URL, headers=headers)).json() == before
         assert (await client.get(JOB_URL)).json() == before
         assert path.read_bytes() == stored
@@ -249,12 +355,46 @@ async def test_multi_tag_review_writes_invalidate_displayed_revision(action, see
     else:
         route = f"{JOB_URL}/cascade-promote"
         payload = {"old_iri": iri, "new_iri": displayed["concepts"][1]["folio_iri"]}
+    payload["expected_tags"] = {"force": review_precondition(displayed)}
     response = await client.post(route, json=payload)
     assert response.status_code == 200
     assert response.json()["updated_count"] == 1
     assert (await get_tag(client))["review_revision"] == displayed.get("review_revision", 0) + 1
     stale = await client.post(f"{JOB_URL}/annotations/force/confirm", json=review_precondition(displayed))
     assert stale.status_code == 409
+
+
+@pytest.mark.parametrize("action", ["bulk-reject", "cascade-promote"])
+async def test_stale_batch_writes_change_no_tags(action, seeded_reviews, client):
+    def add_peer(job):
+        force = next(tag for tag in job.result.annotations if tag.id == "force")
+        job.result.annotations.insert(0, force.model_copy(deep=True, update={"id": "peer"}))
+        return True
+
+    await seeded_reviews.update(UUID(JOB_ID), add_peer)
+    force, peer = await get_tag(client), await get_tag(client, "peer")
+    stale = {"peer": review_precondition(peer), "force": review_precondition(force)}
+    iri = force["concepts"][0]["folio_iri"]
+    if action == "bulk-reject":
+        route, payload = f"{JOB_URL}/annotations/bulk-reject", {"folio_iri": iri}
+    else:
+        route, payload = f"{JOB_URL}/cascade-promote", {
+            "old_iri": iri, "new_iri": force["concepts"][1]["folio_iri"],
+        }
+    assert (await client.post(f"{JOB_URL}/annotations/force/confirm", json=stale["force"])).status_code == 200
+    path = seeded_reviews.base_dir / f"{JOB_ID}.json"
+    before = path.read_bytes()
+    current_force = review_precondition(await get_tag(client))
+    for expected in (None, stale, {"peer": stale["peer"]}, {**stale, "force": {
+        **current_force, "expected_primary": {**current_force["expected_primary"], "concept_text": "Other"},
+    }}):
+        response = await client.post(route, json={**payload, "expected_tags": expected})
+        assert response.status_code == 409, response.text
+        assert path.read_bytes() == before
+        assert await feedback._feedback_store.list_all() == []
+    fresh = await client.post(route, json={**payload, "expected_tags": {**stale, "force": current_force}})
+    assert fresh.status_code == 200, fresh.text
+    assert fresh.json()["updated_count"] == 2
 
 
 async def test_restore_refuses_missing_and_stale_displayed_primary(seeded_reviews, client):
@@ -329,10 +469,97 @@ async def test_review_only_routes_unavailable_when_disabled(marked, seeded_revie
         assert response.json() == {"detail": "Not Found"}
 
 
+async def test_disabled_review_routes_match_unknown_routes_for_schema_and_methods(seeded_reviews, client, monkeypatch):
+    enabled = (await client.get("/openapi.json")).json()["paths"]
+    review_paths = {
+        "/review-sets": "/review-sets",
+        "/enrich/{job_id}/review-export": f"{JOB_URL}/review-export",
+        "/enrich/{job_id}/feedback": f"{JOB_URL}/feedback",
+        "/enrich/{job_id}/annotations/{annotation_id}/confirm": f"{JOB_URL}/annotations/force/confirm",
+    }
+    for layer, tag_id in LAYER_TAGS.items():
+        for action in ("confirm", "reject", "restore", "swap"):
+            review_paths[f"/enrich/{{job_id}}/{layer}/{{tag_id}}/{action}"] = f"{JOB_URL}/{layer}/{tag_id}/{action}"
+    assert review_paths.keys() <= enabled.keys()
+
+    monkeypatch.setattr(settings, "review_sets_enabled", False)
+    disabled = (await client.get("/openapi.json")).json()["paths"]
+    assert set(enabled) - set(disabled) == review_paths.keys()
+    assert (await client.get(JOB_URL)).json()["review_capability"]["can_write"] is False
+    path = seeded_reviews.base_dir / f"{JOB_ID}.json"
+    before = path.read_bytes()
+    for route in review_paths.values():
+        for suffix in ("", "/"):
+            for method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"):
+                response = await client.request(method, route + suffix)
+                assert response.status_code == 404, (method, route, response.text)
+                assert "Allow" not in response.headers and "Location" not in response.headers
+                if method != "HEAD":
+                    assert response.json() == {"detail": "Not Found"}
+    assert path.read_bytes() == before
+    assert await feedback._feedback_store.list_all() == []
+    monkeypatch.setattr(settings, "review_sets_enabled", True)
+    assert (await client.get("/openapi.json")).json()["paths"] == enabled
+
+
+async def test_review_feedback_accepts_real_scoped_cookie_and_rejects_stale_side_effects(
+    seeded_reviews, monkeypatch,
+):
+    monkeypatch.setattr(settings, "annotation_token", "synthetic-review-access")
+    path = seeded_reviews.base_dir / f"{JOB_ID}.json"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        assert not (await client.get(JOB_URL)).json()["review_capability"]["can_write"]
+        auth = await client.post("/gold/access", json={"token": "synthetic-review-access"})
+        assert auth.status_code == 200
+        assert {cookie.path for cookie in client.cookies.jar} == {"/gold", "/enrich"}
+        assert all(cookie.secure for cookie in client.cookies.jar)
+        assert (await client.get(JOB_URL)).json()["review_capability"]["can_write"]
+
+        tag = await get_tag(client)
+        payload = {"annotation_id": "force", "rating": "up", "comment": "Current", **review_precondition(tag)}
+        route = f"{JOB_URL}/feedback"
+        assert (await client.post("/feedback", json={**payload, "job_id": JOB_ID})).status_code == 403
+        saved = await client.post(route, json=payload, headers={"Origin": "https://test"})
+        assert saved.status_code == 201, saved.text
+        current = await get_tag(client)
+        assert saved.json()["annotation"] == current
+        assert current["review_revision"] == 1
+        assert current["feedback"][0]["comment"] == "Current"
+        stored = path.read_bytes()
+        entries = await feedback._feedback_store.list_all()
+        assert len(entries) == 1
+        assert entries[0].id == saved.json()["id"]
+        wrong_primary = {**review_precondition(current), "expected_primary": {
+            **payload["expected_primary"], "folio_iri": "https://example.org/other",
+        }}
+        for expected in ({}, review_precondition(tag), wrong_primary):
+            stale = await client.post(route, json={
+                "annotation_id": "force", "rating": "down", "comment": "Stale", **expected,
+            }, headers={"Origin": "https://test"})
+            assert stale.status_code == 409, stale.text
+            assert path.read_bytes() == stored
+            assert await feedback._feedback_store.list_all() == entries
+
+        edited = await client.post(route, json={
+            "annotation_id": "force", "rating": "down", "comment": "", **review_precondition(current),
+        }, headers={"Origin": "https://test"})
+        assert edited.status_code == 201, edited.text
+        assert edited.json()["id"] == saved.json()["id"]
+        current = await get_tag(client)
+        assert current["review_revision"] == 2
+        assert current["feedback"][0]["rating"] == "down"
+        assert current["feedback"][0]["comment"] == ""
+
+        assert (await client.delete("/gold/access")).status_code == 204
+        assert (await client.post(route, json=payload)).status_code == 403
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 @pytest.mark.parametrize("bulk", [True, False])
 async def test_review_feedback_deletion_respects_switch(enabled, bulk, seeded_reviews, client, monkeypatch):
-    saved = await client.post("/feedback", json={"job_id": JOB_ID, "annotation_id": "force", "rating": "up"})
+    saved = await client.post("/feedback", json={
+        "job_id": JOB_ID, "annotation_id": "force", "rating": "up", **review_precondition(await get_tag(client)),
+    })
     assert saved.status_code == 201
     entry_id = saved.json()["id"]
     before = await feedback._feedback_store.list_all()

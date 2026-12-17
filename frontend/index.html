@@ -1830,7 +1830,8 @@
   }
   [data-review-tag] details { margin-top: 6px; }
   [data-review-tag] summary { cursor: pointer; }
-  [data-review-tag] :focus-visible, #reviewSets :focus-visible, #reviewQueue :focus-visible {
+  [data-review-tag] :focus-visible, #reviewSets :focus-visible, #reviewQueue :focus-visible,
+  #detailNotes [data-feedback-rating]:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
@@ -1862,6 +1863,17 @@
   }
   .review-queue-header { justify-content: space-between; column-gap: 12px; }
   .review-queue-nav { margin: 10px 0; }
+  #reviewLayerFilter {
+    background: var(--surface);
+    border: 1px solid var(--text-dim);
+    border-radius: 4px;
+    color: var(--text);
+    font: inherit;
+    padding: 4px 6px;
+  }
+  #reviewQueue .tooltip-alt-card-label { color: var(--text); }
+  #detailNotes [data-feedback-rating] { border-color: var(--text-dim); }
+  #detailNotes [data-feedback-rating][aria-pressed="true"] { font-weight: 700; text-decoration: underline; }
   .review-queue-progress {
     display: grid;
     gap: 4px;
@@ -4194,6 +4206,7 @@
             <a id="reviewExportLink" class="button secondary small">Export verdicts</a>
           </div>
           <div class="review-queue-nav">
+            <select id="reviewLayerFilter" aria-label="Tag layer"></select>
             <button type="button" id="reviewPrevious" class="secondary small" onclick="stepReviewQueue(-1)">Previous tag</button>
             <button type="button" id="reviewNext" class="secondary small" onclick="stepReviewQueue(1)">Next tag</button>
           </div>
@@ -8602,7 +8615,7 @@ function showIndividualTooltip(event, el) {
   const tooltip = document.getElementById('tooltip');
   const indId = el.dataset.indId;
   const ind = _individualDataById[indId];
-  if (!ind || !selectReviewQueueTag(el, ind, 'Individual')) return;
+  if (!ind || !selectReviewQueueTag(el, ind, 'individuals')) return;
 
   // Multi-individual overlay: when multiple individuals overlap at this span
   const multiIndCount = parseInt(el.dataset.multiIndCount || '1', 10);
@@ -8701,7 +8714,7 @@ function showPropertyTooltip(event, el) {
   const tooltip = document.getElementById('tooltip');
   const propId = el.dataset.propId;
   const prop = _propertyDataById[propId];
-  if (!prop || !selectReviewQueueTag(el, prop, 'Property')) return;
+  if (!prop || !selectReviewQueueTag(el, prop, 'properties')) return;
 
   const label = prop.folio_label || prop.property_text || '';
   const iri = prop.folio_iri || '';
@@ -8786,9 +8799,36 @@ function reviewConceptLabel(concept) {
   return concept.folio_label || concept.concept_text;
 }
 
-function reviewTagActions(annotation, { inQueue = false, alternativesOpen = false } = {}) {
+function reviewCandidates(tag, layer) {
+  if (layer === 'annotations') return tag.concepts;
+  const primary = layer === 'properties'
+    ? { ...tag, concept_text: tag.property_text }
+    : { ...tag.class_links[0], concept_text: tag.mention_text, reason: tag.reason, sources: tag.sources };
+  return [primary, ...(tag.alternates || [])];
+}
+
+function reviewPrecondition(tag, layer = 'annotations') {
+  const primary = reviewCandidates(tag, layer)[0];
+  if (!primary) return null;
+  return {
+    review_revision: tag.review_revision ?? 0,
+    expected_primary: {
+      folio_iri: primary.folio_iri ?? null,
+      folio_label: primary.folio_label ?? null,
+      concept_text: primary.concept_text,
+    },
+  };
+}
+
+function reviewEvidence(candidate) {
+  return `${candidate.reason ? `<div>${escapeHtml(candidate.reason)}</div>` : ''}
+    ${candidate.sources?.length ? `<div>Sources · ${escapeHtml(candidate.sources.join(', '))}</div>` : ''}`;
+}
+
+function reviewTagActions(annotation, { layer = 'annotations', inQueue = false, alternativesOpen = false } = {}) {
   const writable = canWriteCurrentJob();
-  const alternatives = annotation.concepts.slice(1).map((concept, index) => {
+  const dismissed = annotation.state === 'rejected' && annotation.reviewer_verdict === 'rejected';
+  const alternatives = reviewCandidates(annotation, layer).slice(1).map((concept, index) => {
     const label = reviewConceptLabel(concept);
     return `<div class="tooltip-alt-card">
       <div class="tooltip-alt-card-header">
@@ -8796,14 +8836,15 @@ function reviewTagActions(annotation, { inQueue = false, alternativesOpen = fals
         ${writable ? `<button type="button" class="${inQueue ? 'secondary small' : 'tooltip-alt-promote-btn'}" data-review-action="promote"
           data-review-index="${index + 1}" aria-label="Swap to ${escapeAttr(label)}">Swap</button>` : ''}
       </div>
-      ${concept.reason ? `<div>${escapeHtml(concept.reason)}</div>` : ''}
-      ${concept.sources?.length ? `<div>Sources · ${escapeHtml(concept.sources.join(', '))}</div>` : ''}
+      ${concept.folio_definition ? `<div>${escapeHtml(concept.folio_definition)}</div>` : ''}
+      ${reviewEvidence(concept)}
     </div>`;
   }).join('');
   return `<div data-review-tag="${escapeAttr(annotation.id)}">
     ${writable ? `<div class="tooltip-remove-row${inQueue ? ' review-queue-actions' : ''}">
       <button type="button" class="${inQueue ? 'primary small' : 'tooltip-dismiss-btn'}" data-review-action="confirm">Confirm</button>
-      <button type="button" class="${inQueue ? 'secondary small' : 'tooltip-dismiss-btn'}" data-review-action="reject">Reject</button>
+      <button type="button" class="${inQueue ? 'secondary small' : 'tooltip-dismiss-btn'}"
+        data-review-action="${dismissed ? 'restore' : 'reject'}">${dismissed ? 'Restore' : 'Reject'}</button>
     </div>` : ''}
     ${alternatives ? `<details${alternativesOpen ? ' open' : ''}><summary>Alternatives</summary>
       <div class="tooltip-alternatives-list">${alternatives}</div></details>` : ''}
@@ -8818,33 +8859,36 @@ const reviewVerdictLabels = {
 };
 let reviewQueueJobId = null;
 let reviewQueueTagId = null;
-let reviewQueueInspectedTag = null;
+let reviewLayerFilter = 'all';
+const reviewLayerLabels = { all: 'All', annotations: 'Class', properties: 'Property', individuals: 'Individual' };
 
-function reviewQueueTags() {
-  return accumulatedAnnotations.filter(tag => tag.concepts?.length).sort((a, b) =>
-    (a.review_priority ?? Infinity) - (b.review_priority ?? Infinity) || a.span.start - b.span.start
+function reviewQueueTags(filter = reviewLayerFilter) {
+  return Object.entries({
+    annotations: accumulatedAnnotations.filter(tag => tag.concepts?.length),
+    properties: accumulatedProperties,
+    individuals: accumulatedIndividuals,
+  }).filter(([layer]) => filter === 'all' || filter === layer)
+    .flatMap(([layer, tags]) => tags.map(tag => ({ layer, tag })))
+    .sort(({ tag: a }, { tag: b }) =>
+      (a.review_priority ?? Infinity) - (b.review_priority ?? Infinity) || a.span.start - b.span.start
   );
 }
 
 function markReviewQueueSelection() {
   if (!isReviewSet()) return;
-  const inspected = reviewQueueInspectedTag;
+  const selectedLayer = reviewQueueTags().find(({ tag }) => tag.id === reviewQueueTagId)?.layer;
   document.querySelectorAll('#annotatedText :is(.annotation-span, .property-span, .individual-span)').forEach(span => {
     const { annIds, propId, indIds } = span.dataset;
-    let selected;
-    if (inspected?.layer === 'Property') selected = propId === inspected.tag.id;
-    else if (inspected) selected = spanIds(indIds).includes(inspected.tag.id);
-    else selected = spanIds(annIds).includes(reviewQueueTagId);
-    span.classList.toggle('review-queue-tag', !!selected);
+    const selected = selectedLayer === 'properties' ? propId === reviewQueueTagId
+      : spanIds(selectedLayer === 'individuals' ? indIds : annIds).includes(reviewQueueTagId);
+    span.classList.toggle('review-queue-tag', selected);
   });
 }
 
 function selectReviewQueueTag(trigger, tag, layer, scroll = true) {
   if (!isReviewSet() || !currentJob.review_capability.enabled) return true;
-  // Property and individual tags can be inspected here. Queue steps and
-  // verdict writes still use the class annotation order and endpoints.
-  reviewQueueInspectedTag = layer === 'Class' ? null : { tag, layer };
-  if (!reviewQueueInspectedTag) reviewQueueTagId = tag.id;
+  if (reviewLayerFilter !== layer) reviewLayerFilter = 'all';
+  reviewQueueTagId = tag.id;
   renderReviewQueue();
   if (!scroll) return true;
 
@@ -8866,25 +8910,29 @@ function renderReviewQueue(focus = false) {
   if (queue.hidden) {
     reviewQueueJobId = null;
     reviewQueueTagId = null;
-    reviewQueueInspectedTag = null;
+    reviewLayerFilter = 'all';
     setReviewQueueNotice();
     return;
   }
-  const tags = reviewQueueTags();
-  const pending = tags.filter(tag => !tag.reviewer_verdict || tag.reviewer_verdict === 'unreviewed');
   const jobChanged = reviewQueueJobId !== currentJobId;
-  if (jobChanged) {
-    reviewQueueInspectedTag = null;
-  }
+  if (jobChanged) reviewLayerFilter = 'all';
+  const allTags = reviewQueueTags('all');
+  const filter = document.getElementById('reviewLayerFilter');
+  filter.innerHTML = Object.entries(reviewLayerLabels).map(([layer, label]) => {
+    const count = layer === 'all' ? allTags.length : allTags.filter(entry => entry.layer === layer).length;
+    return `<option value="${layer}">${label} (${count})</option>`;
+  }).join('');
+  filter.value = reviewLayerFilter;
+  const tags = reviewLayerFilter === 'all' ? allTags : allTags.filter(entry => entry.layer === reviewLayerFilter);
+  const pending = tags.filter(({ tag }) => !tag.reviewer_verdict || tag.reviewer_verdict === 'unreviewed');
   if (!canWriteCurrentJob()) setReviewQueueNotice(REVIEW_ACCESS_REQUIRED, true);
   else if (jobChanged) setReviewQueueNotice();
-  if (jobChanged || !tags.some(tag => tag.id === reviewQueueTagId)) {
+  if (jobChanged || !tags.some(({ tag }) => tag.id === reviewQueueTagId)) {
     reviewQueueJobId = currentJobId;
-    reviewQueueTagId = (pending[0] || tags[0])?.id;
+    reviewQueueTagId = (pending[0] || tags[0])?.tag.id;
   }
-  const index = tags.findIndex(tag => tag.id === reviewQueueTagId);
-  const inspected = reviewQueueInspectedTag;
-  const tag = inspected?.tag || tags[index];
+  const index = tags.findIndex(({ tag }) => tag.id === reviewQueueTagId);
+  const { tag, layer } = tags[index] || {};
   const progress = document.getElementById('reviewQueueProgress');
   const reviewed = tags.length - pending.length;
   const status = `${reviewed} of ${tags.length} reviewed`;
@@ -8898,46 +8946,51 @@ function renderReviewQueue(focus = false) {
   const host = document.getElementById('reviewQueueCurrent');
   const sameTag = !jobChanged && host.querySelector('[data-review-tag]')?.dataset.reviewTag === tag?.id;
   const alternativesOpen = !sameTag || (host.querySelector('details')?.open ?? true);
-  const label = tag?.concepts?.length ? reviewConceptLabel(tag.concepts[0])
-    : tag?.name || tag?.folio_label || tag?.property_text || tag?.span.text;
+  const primary = tag && reviewCandidates(tag, layer)[0];
   host.innerHTML = tag ? `
     <div tabindex="-1" id="reviewQueueSelection">
       <div class="review-queue-badges">
-        <span class="status-chip"><strong class="chip-label">${escapeHtml(label)}</strong></span>
-        <span class="status-chip">${inspected?.layer || 'Class'}</span>
+        <span class="status-chip"><strong class="chip-label">${escapeHtml(reviewConceptLabel(primary))}</strong></span>
+        <span class="status-chip">${reviewLayerLabels[layer]}</span>
         <span class="status-chip">${reviewVerdictLabels[tag.reviewer_verdict || 'unreviewed']}</span>
       </div>
       <div class="review-queue-excerpt">${escapeHtml(tag.span.text)}</div>
+      ${layer === 'annotations' ? '' : reviewEvidence(primary)}
     </div>
-    ${inspected ? '' : reviewTagActions(tag, { inQueue: true, alternativesOpen })}` : '';
-  host.querySelector('[data-review-tag]')?.addEventListener('click', event => reviewClassClick(event, tag, true));
+    ${reviewTagActions(tag, { layer, inQueue: true, alternativesOpen })}` : '';
+  host.querySelector('[data-review-tag]')?.addEventListener('click', event => reviewTagClick(event, tag, layer, true));
   markReviewQueueSelection();
   if (focus) document.getElementById('reviewQueueSelection')?.focus({ preventScroll: true });
 }
 
 function stepReviewQueue(direction) {
   const tags = reviewQueueTags();
-  const next = tags[tags.findIndex(tag => tag.id === reviewQueueTagId) + direction];
+  const next = tags[tags.findIndex(({ tag }) => tag.id === reviewQueueTagId) + direction];
   if (!next) return;
   if (canWriteCurrentJob()) setReviewQueueNotice();
-  reviewQueueTagId = next.id;
-  reviewQueueInspectedTag = null;
+  reviewQueueTagId = next.tag.id;
   _hideTooltip();
   renderReviewQueue(true);
 }
 
-function reviewClassClick(event, annotation, fromQueue = false) {
+document.getElementById('reviewLayerFilter').addEventListener('change', event => {
+  reviewLayerFilter = event.target.value;
+  _hideTooltip();
+  renderReviewQueue();
+});
+
+function reviewTagClick(event, annotation, layer, fromQueue = false) {
   const action = event.target.closest('button[data-review-action]');
   if (!action) return;
   const { reviewAction, reviewIndex } = action.dataset;
-  saveClassReview(annotation, reviewAction, Number(reviewIndex), fromQueue);
+  saveTagReview(annotation, reviewAction, Number(reviewIndex), layer, fromQueue);
 }
 
 function showReviewTagPopover(el, id = el.dataset.annId, scroll = true, alternativesOpen = false) {
   const annotation = _annotationDataById[id];
   if (!annotation?.concepts.length) return;
   const concept = annotation.concepts[0];
-  if (!selectReviewQueueTag(el, annotation, 'Class', scroll)) {
+  if (!selectReviewQueueTag(el, annotation, 'annotations', scroll)) {
     if (concept.folio_iri) loadConceptDetail(concept.folio_iri, id);
     return;
   }
@@ -8959,7 +9012,7 @@ function showReviewTagPopover(el, id = el.dataset.annId, scroll = true, alternat
     showReviewTagPopover(el, event.target.value);
     tooltip.querySelector('select')?.focus();
   });
-  tooltip.querySelector('[data-review-tag]').addEventListener('click', event => reviewClassClick(event, annotation));
+  tooltip.querySelector('[data-review-tag]').addEventListener('click', event => reviewTagClick(event, annotation, 'annotations'));
   tooltip.querySelector('details')?.addEventListener('toggle', () => _positionTooltip(tooltip, el));
   tooltip.classList.add('visible');
   _positionTooltip(tooltip, el);
@@ -8985,27 +9038,21 @@ document.getElementById('reviewQueueAccess').addEventListener('click', () => {
   input.focus();
 });
 
-async function saveClassReview(displayed, action, index, fromQueue = false) {
-  if (!isReviewSet() || !canWriteCurrentJob() || reviewSaveInFlight || !displayed?.concepts.length) return;
+async function saveTagReview(displayed, action, index, layer = 'annotations', fromQueue = false) {
+  if (!isReviewSet() || !canWriteCurrentJob() || reviewSaveInFlight || !displayed) return;
   const job = currentJob;
   const id = displayed.id;
-  const primary = displayed.concepts[0];
-  const body = {
-    review_revision: displayed.review_revision ?? 0,
-    expected_primary: {
-      folio_iri: primary.folio_iri ?? null,
-      folio_label: primary.folio_label ?? null,
-      concept_text: primary.concept_text,
-    },
-  };
+  const body = reviewPrecondition(displayed, layer);
+  if (!body) return;
   if (action === 'promote') body.concept_index = index;
+  const endpoint = action === 'promote' && layer !== 'annotations' ? 'swap' : action;
   reviewSaveInFlight = true;
   setReviewQueueNotice();
   try {
     await window.__annotationAccessBootstrap;
     if (currentJob !== job) return;
     const jobUrl = `${API}/enrich/${encodeURIComponent(job.id)}`;
-    const response = await fetch(`${jobUrl}/annotations/${encodeURIComponent(id)}/${action}`, {
+    const response = await fetch(`${jobUrl}/${layer}/${encodeURIComponent(id)}/${endpoint}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -9015,34 +9062,38 @@ async function saveClassReview(displayed, action, index, fromQueue = false) {
       setReviewQueueNotice(REVIEW_ACCESS_REQUIRED, true);
       return;
     }
-    if (response.status === 409) {
-      try {
-        const fresh = await fetch(jobUrl, { cache: 'no-store' });
-        if (!fresh.ok) throw new Error();
-        const latest = await fresh.json();
-        const annotation = latest.result?.annotations.find(tag => tag.id === id);
-        if (!annotation?.concepts.length) throw new Error();
-        if (currentJob !== job) return;
-        if (latest.review_capability) job.review_capability = latest.review_capability;
-        updateReviewedTag(job, annotation, { fromQueue, conflict: true });
-        if (job.review_capability.enabled) {
-          if (canWriteCurrentJob()) setReviewQueueNotice('This tag changed. Review the current tag and try again.');
-        } else {
-          renderPostJob();
-          _showInfoToast(REVIEW_SETS_OFF);
-        }
-      } catch {
-        if (currentJob === job) setReviewQueueNotice('This tag changed. Reload the page to see the current tag.');
-      }
+    if (response.status === 409 || response.status === 404) {
+      await refreshReviewedTagConflict(job, id, layer, fromQueue);
       return;
     }
     if (!response.ok) throw new Error();
     const { annotation } = await response.json();
-    if (currentJob === job && annotation) updateReviewedTag(job, annotation, { fromQueue });
+    if (currentJob === job && annotation) updateReviewedTag(job, annotation, { layer, fromQueue });
   } catch {
     if (currentJob === job) setReviewQueueNotice('Review update failed');
   } finally {
     reviewSaveInFlight = false;
+  }
+}
+
+async function refreshReviewedTagConflict(job, id, layer = 'annotations', fromQueue = false) {
+  try {
+    const fresh = await fetch(`${API}/enrich/${encodeURIComponent(job.id)}`, { cache: 'no-store' });
+    if (!fresh.ok) throw new Error();
+    const latest = await fresh.json();
+    const annotation = latest.result?.[layer]?.find(tag => tag.id === id);
+    if (!annotation) throw new Error();
+    if (currentJob !== job) return;
+    if (latest.review_capability) job.review_capability = latest.review_capability;
+    updateReviewedTag(job, annotation, { layer, fromQueue, conflict: true });
+    if (job.review_capability.enabled) {
+      if (canWriteCurrentJob()) setReviewQueueNotice('This tag changed. Review the current tag and try again.');
+    } else {
+      renderPostJob();
+      _showInfoToast(REVIEW_SETS_OFF);
+    }
+  } catch {
+    if (currentJob === job) setReviewQueueNotice('This tag changed. Reload the page to see the current tag.');
   }
 }
 
@@ -9054,14 +9105,15 @@ function refreshedSwapIndex(previousConcepts, freshConcepts, index) {
   return freshConcepts.findIndex(matches);
 }
 
-function restoreReviewControlFocus(container, previous, fallback, before, after) {
+function restoreReviewControlFocus(container, previous, fallback, before, after, layer) {
   const control = ['select', 'summary', '.tooltip-dismiss-icon'].find(selector => previous.matches(selector));
   const action = previous.dataset.reviewAction;
   let target;
   if (action === 'promote') {
     const actions = container.querySelector('[data-review-tag]');
     if (actions?.dataset.reviewTag === after.id && previous.closest('[data-review-tag]')?.dataset.reviewTag === after.id) {
-      const index = refreshedSwapIndex(before?.concepts ?? [], after.concepts, Number(previous.dataset.reviewIndex));
+      const index = refreshedSwapIndex(before ? reviewCandidates(before, layer) : [],
+        reviewCandidates(after, layer), Number(previous.dataset.reviewIndex));
       if (index > 0) target = actions.querySelector(`button[data-review-index="${index}"]`);
       if (!target) {
         if (!actions.querySelector('summary')) {
@@ -9078,13 +9130,20 @@ function restoreReviewControlFocus(container, previous, fallback, before, after)
   (target || fallback)?.focus({ preventScroll: true });
 }
 
-function updateReviewedTag(job, annotation, { fromQueue, conflict = false }) {
+function updateReviewedTag(job, annotation, { layer = 'annotations', fromQueue, conflict = false, feedback = false }) {
   const id = annotation.id;
-  const before = accumulatedAnnotations.find(tag => tag.id === id);
-  accumulatedAnnotations = accumulatedAnnotations.map(item => item.id === id ? annotation : item);
-  job.result.annotations = accumulatedAnnotations;
-  delete _dismissedCache[id];
-  _seedDismissedCache([annotation]);
+  const before = job.result[layer].find(tag => tag.id === id);
+  const updated = job.result[layer].map(item => item.id === id ? annotation : item);
+  job.result[layer] = updated;
+  if (layer === 'annotations') {
+    accumulatedAnnotations = updated;
+    delete _dismissedCache[id];
+    _seedDismissedCache([annotation]);
+    delete _feedbackCache[id];
+    delete _noteCache[id];
+    _seedFeedbackCaches([annotation]);
+  } else if (layer === 'properties') accumulatedProperties = updated;
+  else accumulatedIndividuals = updated;
   const tooltip = document.getElementById('tooltip');
   const reopen = conflict && tooltip.querySelector('[data-review-tag]')?.dataset.reviewTag === id
     && tooltip.classList.contains('visible');
@@ -9092,21 +9151,24 @@ function updateReviewedTag(job, annotation, { fromQueue, conflict = false }) {
   const segment = reopen ? _tooltipTrigger?.dataset.annSegment : undefined;
   const queue = document.getElementById('reviewQueueCurrent');
   const focused = document.activeElement;
+  const feedbackRating = feedback && focused?.dataset.feedbackRating;
   const popoverHadFocus = tooltip.contains(focused);
   const queueHadFocus = queue.contains(focused);
   _hideTooltip();
-  if (!conflict && reviewQueueTagId === id) {
+  if (!conflict && !feedback && reviewQueueTagId === id) {
     const tags = reviewQueueTags();
-    const position = tags.findIndex(tag => tag.id === id);
+    const position = tags.findIndex(({ tag }) => tag.id === id);
     const pending = [...tags.slice(position + 1), ...tags.slice(0, position)].find(
-      tag => !tag.reviewer_verdict || tag.reviewer_verdict === 'unreviewed'
+      ({ tag }) => !tag.reviewer_verdict || tag.reviewer_verdict === 'unreviewed'
     );
-    if (pending) reviewQueueTagId = pending.id;
+    if (pending) reviewQueueTagId = pending.tag.id;
   }
   _rerenderAnnotatedTextNow();
   renderReviewQueue(fromQueue && !conflict);
   renderConceptsList(accumulatedAnnotations, accumulatedIndividuals);
-  const span = annotationSpanForId(id, segment);
+  if (layer === 'properties') renderPropertiesTab(accumulatedProperties);
+  if (layer === 'individuals') renderIndividualsTab(accumulatedIndividuals);
+  const span = layer === 'annotations' ? annotationSpanForId(id, segment) : null;
   if (reopen && span) showReviewTagPopover(span, id, false, alternativesOpen);
   else if (_currentDetailAnnId === id) {
     const iri = annotation.concepts[0]?.folio_iri;
@@ -9117,12 +9179,14 @@ function updateReviewedTag(job, annotation, { fromQueue, conflict = false }) {
     if (reopen && span) {
       const fallback = tooltip.querySelector('summary') || tooltip.querySelector('select')
         || tooltip.querySelector('.tooltip-dismiss-icon');
-      restoreReviewControlFocus(tooltip, focused, fallback, before, annotation);
+      restoreReviewControlFocus(tooltip, focused, fallback, before, annotation, layer);
     } else {
       span?.focus({ preventScroll: true });
     }
   } else if (conflict && queueHadFocus) {
-    restoreReviewControlFocus(queue, focused, document.getElementById('reviewQueueSelection'), before, annotation);
+    restoreReviewControlFocus(queue, focused, document.getElementById('reviewQueueSelection'), before, annotation, layer);
+  } else if (feedbackRating && _currentDetailAnnId === id) {
+    document.querySelector(`#detailNotes [data-feedback-rating="${feedbackRating}"]`)?.focus({ preventScroll: true });
   }
 }
 
@@ -9687,6 +9751,39 @@ let _lineageExpanded = localStorage.getItem('lineageExpanded') === 'true';
 // Global toggle: show alternatives on all tooltips (persists across sessions)
 let _alternativesExpanded = localStorage.getItem('alternativesExpanded') === 'true';
 
+async function submitReviewFeedback(annId, rating, comment) {
+  const job = currentJob;
+  const displayed = _annotationDataById[annId];
+  const expected = displayed && reviewPrecondition(displayed);
+  if (!expected || reviewSaveInFlight) return;
+  reviewSaveInFlight = true;
+  setReviewQueueNotice();
+  try {
+    await window.__annotationAccessBootstrap;
+    if (currentJob !== job) return;
+    const response = await fetch(`${API}/enrich/${encodeURIComponent(job.id)}/feedback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ annotation_id: annId, rating, comment, ...expected }),
+    });
+    if (currentJob !== job) return;
+    if (response.status === 403) {
+      setReviewQueueNotice(REVIEW_ACCESS_REQUIRED, true);
+    } else if (response.status === 409 || response.status === 404) {
+      await refreshReviewedTagConflict(job, annId);
+    } else if (response.ok) {
+      const { annotation } = await response.json();
+      if (currentJob === job && annotation) updateReviewedTag(job, annotation, { feedback: true });
+    } else {
+      throw new Error();
+    }
+  } catch {
+    if (currentJob === job) setReviewQueueNotice('Feedback update failed');
+  } finally {
+    reviewSaveInFlight = false;
+  }
+}
+
 async function submitFeedback(btn, rating) {
   const feedbackDiv = btn.closest('.tooltip-feedback');
   const annId = feedbackDiv.dataset.annId;
@@ -9695,6 +9792,10 @@ async function submitFeedback(btn, rating) {
   // Read any existing note from the tooltip slide field
   const tooltipNote = document.getElementById('tooltipNoteInput');
   const comment = tooltipNote ? tooltipNote.value.trim() : (_noteCache[annId] || '');
+  if (isReviewSet()) {
+    const note = document.getElementById('detailFeedbackNote');
+    return submitReviewFeedback(annId, rating, note?.value.trim() ?? comment);
+  }
 
   // Optimistic UI: show selection immediately
   feedbackDiv.querySelectorAll('.tooltip-feedback-btn').forEach(b => {
@@ -9753,6 +9854,11 @@ async function syncTooltipNote(inputEl) {
   const comment = inputEl.value.trim();
   if (comment === (_noteCache[annId] || '')) return;
 
+  if (isReviewSet()) {
+    const rating = _feedbackCache[annId];
+    if (rating && currentJobId) await submitReviewFeedback(annId, rating, comment);
+    return;
+  }
   _noteCache[annId] = comment;
 
   // Sync to detail panel feedback note textarea if visible
@@ -9801,8 +9907,12 @@ async function submitNote(annId) {
   if (comment === (_noteCache[annId] || '')) return;
 
   const jobId = currentJobId;
-  const review = isReviewSet();
-  if (!review) _noteCache[annId] = comment;
+  if (isReviewSet()) {
+    const rating = _feedbackCache[annId];
+    if (rating) await submitReviewFeedback(annId, rating, comment);
+    return;
+  }
+  _noteCache[annId] = comment;
 
   // Sync to tooltip note if open
   const tooltipNote = document.getElementById('tooltipNoteInput');
@@ -9827,8 +9937,6 @@ async function submitNote(annId) {
     if (jobId !== currentJobId) return;
     if (resp.ok) {
       _noteCache[annId] = comment;
-    } else if (resp.status === 403 && review) {
-      setReviewQueueNotice(REVIEW_ACCESS_REQUIRED, true);
     }
   } catch (e) {
     // silent
@@ -9891,7 +9999,7 @@ async function dismissAnnotation(annId) {
 
 async function restoreAnnotation(annId) {
   if (!annId || !currentJobId) return;
-  if (isReviewSet()) return saveClassReview(_annotationDataById[annId], 'restore');
+  if (isReviewSet()) return saveTagReview(_annotationDataById[annId], 'restore');
 
   // Optimistic UI
   delete _dismissedCache[annId];
@@ -10255,7 +10363,7 @@ function toggleAlternatives(annId) {
 
 async function promoteConcept(annId, conceptIndex) {
   if (isReviewSet()) {
-    await saveClassReview(_annotationDataById[annId], 'promote', conceptIndex);
+    await saveTagReview(_annotationDataById[annId], 'promote', conceptIndex);
     return;
   }
   if (!annId || !currentJobId) return;
@@ -10786,7 +10894,7 @@ function renderAncestryTree(detail) {
     if (!swap) return;
     event.stopPropagation();
     const index = Number(swap.dataset.hierarchyPromote);
-    if (isReviewSet()) saveClassReview(annData, 'promote', index);
+    if (isReviewSet()) saveTagReview(annData, 'promote', index);
     else promoteConcept(annData.id, index);
   };
 }
@@ -12003,13 +12111,25 @@ function renderDetailNotes(iriHash, annId) {
 
   if (annId) {
     html += '<div class="detail-notes-label" style="margin-top:8px">Annotation feedback note</div>';
+    if (isReviewSet() && canWriteCurrentJob()) {
+      const rating = _feedbackCache[annId];
+      html += `<div class="tooltip-feedback" data-ann-id="${escapeAttr(annId)}">
+        <button type="button" class="secondary small" data-feedback-rating="up" aria-pressed="${rating === 'up'}">Thumbs up</button>
+        <button type="button" class="secondary small" data-feedback-rating="down" aria-pressed="${rating === 'down'}">Thumbs down</button>
+      </div>`;
+    }
     html += `<textarea class="detail-notes-textarea" id="detailFeedbackNote" placeholder="Annotation feedback note..."
       style="min-height:40px"${canWriteCurrentJob() ? '' : ' readonly'}>${escapeHtml(feedbackNote)}</textarea>`;
   }
 
   container.innerHTML = html;
   document.getElementById('detailConceptNote').addEventListener('blur', () => saveDetailNote(iriHash));
-  document.getElementById('detailFeedbackNote')?.addEventListener('blur', () => submitNote(annId));
+  document.getElementById('detailFeedbackNote')?.addEventListener('blur', event => {
+    if (!event.relatedTarget?.matches('[data-feedback-rating]')) submitNote(annId);
+  });
+  container.querySelectorAll('[data-feedback-rating]').forEach(button => {
+    button.addEventListener('click', () => submitFeedback(button, button.dataset.feedbackRating));
+  });
 }
 
 function saveDetailNote(iriHash) {

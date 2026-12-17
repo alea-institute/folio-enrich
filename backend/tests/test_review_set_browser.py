@@ -14,7 +14,7 @@ FRONTEND = BACKEND.parent / "frontend"
 
 
 @pytest.mark.parametrize("scenario", [
-    "reviewSet", "legacyDemo", "keyboardReview", "importedStrings", "reviewConflict",
+    "reviewSet", "legacyDemo", "keyboardReview", "keyboardLayerReview", "importedStrings", "reviewConflict",
     "popoverConflict", "reviewAccess", "insightsLineage", "reviewDisabled",
     "sameLabelConflict", "missingSwapConflict", "ambiguousSwapConflict",
     "iriLessSwapConflict", "ordinaryJob", "catalogFailed", "catalogPending", "reviewReadOnly",

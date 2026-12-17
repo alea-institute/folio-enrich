@@ -11,7 +11,15 @@ from pydantic import BaseModel, Field, field_validator
 from sse_starlette.sse import EventSourceResponse
 
 from app.api.auth import require_annotation_request
-from app.api.review_access import ReviewCapability, require_review_job_write, review_capability
+from app.api.review_access import (
+    ReviewCapability,
+    ReviewPrecondition,
+    check_review_precondition,
+    displayed_review_precondition,
+    require_review_job_write,
+    review_capability,
+    review_conflict,
+)
 from app.models.annotation import Annotation, StageEvent
 from app.models.document import DocumentInput
 from app.models.job import Job, JobStatus
@@ -313,17 +321,6 @@ async def get_annotation_lineage(job_id: UUID, annotation_id: str) -> dict:
     raise HTTPException(status_code=404, detail="Annotation not found")
 
 
-class CandidateIdentity(BaseModel):
-    folio_iri: str | None
-    folio_label: str | None
-    concept_text: str
-
-
-class ReviewPrecondition(BaseModel):
-    review_revision: int | None = None
-    expected_primary: CandidateIdentity | None = None
-
-
 class PromoteRequest(BaseModel):
     concept_index: int
 
@@ -360,20 +357,22 @@ def _annotation_or_404(job: Job, annotation_id: str) -> Annotation:
     raise HTTPException(status_code=404, detail="Annotation not found")
 
 
-def _check_review_precondition(ann: Annotation, expected: ReviewPrecondition | None) -> None:
-    primary = CandidateIdentity.model_validate(ann.concepts[0], from_attributes=True) if ann.concepts else None
-    if (primary is None or expected is None or expected.review_revision != ann.review_revision
-            or expected.expected_primary != primary):
-        raise HTTPException(status_code=409, detail="This tag changed. Review the current tag and try again.")
+class BatchReviewPreconditions(BaseModel):
+    expected_tags: dict[str, ReviewPrecondition]
 
 
-async def displayed_review_precondition(request: Request) -> ReviewPrecondition | None:
-    # Ordinary verdict routes retain their original body contract. Only review
-    # jobs interpret the extra fields as optimistic concurrency preconditions.
+async def displayed_batch_preconditions(request: Request) -> dict[str, ReviewPrecondition]:
     try:
-        return ReviewPrecondition.model_validate(await request.json())
+        return BatchReviewPreconditions.model_validate(await request.json()).expected_tags
     except ValueError:
-        return None
+        raise review_conflict() from None
+
+
+def _check_review_batch(tags: list[Annotation], expected: dict[str, ReviewPrecondition]) -> None:
+    if expected.keys() != {tag.id for tag in tags}:
+        raise review_conflict()
+    for tag in tags:
+        check_review_precondition(tag, expected[tag.id])
 
 
 def _dismiss_annotation(ann: Annotation, now: str, *, bulk: bool = False) -> None:
@@ -406,7 +405,7 @@ async def apply_class_review(
 
     def mutate(job: Job) -> bool:
         ann = _annotation_or_404(job, annotation_id)
-        _check_review_precondition(ann, expected)
+        check_review_precondition(ann, expected)
         if action == "promote":
             if not 0 <= index < len(ann.concepts):
                 raise HTTPException(status_code=400, detail="Invalid concept_index")
@@ -475,13 +474,15 @@ async def promote_concept(job_id: UUID, annotation_id: str, req: PromoteRequest,
 @router.post("/{job_id}/cascade-promote")
 async def cascade_promote(job_id: UUID, req: CascadePromoteRequest, request: Request) -> dict:
     """Promote a backup concept across all annotations sharing the old primary IRI."""
-    await load_job_for_write(job_id, request)
+    job = await load_job_for_write(job_id, request)
+    expected = await displayed_batch_preconditions(request) if job.review_set else {}
     id_filter = set(req.annotation_ids) if req.annotation_ids is not None else None
     updated = 0
 
     def mutate(job: Job) -> bool:
         nonlocal updated
-        review_set = bool(job.review_set)
+        require_review_job_write(job, request)
+        targets = []
         for ann in job.result.annotations:
             if not ann.concepts or ann.concepts[0].folio_iri != req.old_iri:
                 continue
@@ -489,11 +490,15 @@ async def cascade_promote(job_id: UUID, req: CascadePromoteRequest, request: Req
                 continue
             for index, candidate in enumerate(ann.concepts[1:], start=1):
                 if candidate.folio_iri == req.new_iri:
-                    _promote_class_tag(ann, index, review_set=review_set, cascade=True)
-                    if review_set:
-                        ann.review_revision += 1
-                    updated += 1
+                    targets.append((ann, index))
                     break
+        if job.review_set:
+            _check_review_batch([ann for ann, _ in targets], expected)
+        for ann, index in targets:
+            _promote_class_tag(ann, index, review_set=bool(job.review_set), cascade=True)
+            if job.review_set:
+                ann.review_revision += 1
+            updated += 1
         return updated > 0
 
     if await _job_store.update(job_id, mutate) is None:
@@ -571,15 +576,22 @@ async def bulk_reject_annotations(job_id: UUID, req: BulkRejectRequest, request:
 
     job = await load_job_for_write(job_id, request)
     review_set = bool(job.review_set)
+    expected = await displayed_batch_preconditions(request) if review_set else {}
     now = datetime.now(timezone.utc).isoformat()
     rejected_ids = []
 
     def dismiss(job: Job) -> bool:
+        require_review_job_write(job, request)
+        targets = []
         for ann in job.result.annotations:
             if ann.state == "rejected" and (not review_set or ann.reviewer_verdict == "rejected"):
                 continue
             if not ann.concepts or ann.concepts[0].folio_iri != req.folio_iri:
                 continue
+            targets.append(ann)
+        if review_set:
+            _check_review_batch(targets, expected)
+        for ann in targets:
             _dismiss_annotation(ann, now, bulk=True)
             if review_set:
                 ann.reviewer_verdict = "rejected"

@@ -8,7 +8,7 @@ from uuid import UUID
 import pytest
 
 from app import main
-from app.api.routes import enrich
+from app.api.routes import enrich, export
 from app.models.job import Job
 from app.storage.job_store import JobStore
 
@@ -112,7 +112,16 @@ async def test_demo_job_without_review_fields_keeps_legacy_shape(monkeypatch, jo
     assert "sources" not in annotation["concepts"][0]
     assert "review_set" not in job.model_dump()
     assert "review_capability" not in job.model_dump()
+    result = job.model_dump()["result"]
+    for layer in ("properties", "individuals"):
+        assert result[layer]
+        for tag in result[layer]:
+            assert not {
+                "alternates", "reason", "sources", "review_priority", "reviewer_verdict", "state",
+                "review_revision", "review_original_candidates", "review_state_before_reject",
+            }.intersection(tag)
     monkeypatch.setattr(enrich, "_job_store", job_store)
+    monkeypatch.setattr(export, "_job_store", job_store)
     monkeypatch.setattr(main.app_settings, "review_sets_enabled", False)
     await job_store.save(job)
     headers = {"Origin": "https://example.test"}
@@ -126,6 +135,11 @@ async def test_demo_job_without_review_fields_keeps_legacy_shape(monkeypatch, jo
     for response in (ordinary, demo):
         assert "X-Review-Sets-Enabled" not in response.headers
         assert "X-Review-Sets-Enabled" not in response.headers.get("Access-Control-Expose-Headers", "")
+    response = await client.get(f"/enrich/{job.id}/export")
+    assert response.status_code == 200
+    exported = response.json()
+    assert [tag["id"] for tag in exported["properties"]] == [tag["id"] for tag in result["properties"]]
+    assert [tag["id"] for tag in exported["individuals"]] == [tag["id"] for tag in result["individuals"]]
 
 
 async def test_startup_skips_invalid_and_excessively_nested_review_sets(tmp_path, monkeypatch, client, caplog):
@@ -215,6 +229,14 @@ async def test_seed_records_legacy_source_without_losing_review_verdict(tmp_path
     ("annotations.0.concepts.0.confidence", 1.01),
     ("properties.0.confidence", -0.01),
     ("individuals.0.class_links.0.confidence", "NaN"),
+    ("properties.0.alternates.0.id", "force"),
+    ("individuals.0.alternates.0.id", "unsafe/id"),
+    ("properties.0.alternates.0.confidence", "NaN"),
+    ("individuals.0.alternates.0.score", "Infinity"),
+    ("properties.0.alternates.0.branch_color", "red"),
+    ("individuals.0.alternates.0.color", "#broken"),
+    ("properties.0.review_revision", -1),
+    ("individuals.0.reviewer_verdict", "unsupported"),
     ("annotations.0.lineage.0.confidence", "Infinity"),
     ("annotations.0.concepts.0.branch_color", '#123456" data-review-probe="'),
     ("metadata.preliminary.0.color", "red"),
@@ -262,6 +284,8 @@ async def test_seed_normalizes_urls_and_lineage_beside_valid_job(tmp_path, monke
     result = record["result"]
     result["metadata"] = {"proposition_source_uri": "file:///example"}
     result["individuals"][0]["url"] = "javascript:void(0)"
+    result["properties"][0]["alternates"][0]["folio_iri"] = "javascript:void(0)"
+    result["individuals"][0]["alternates"][0]["folio_iri"] = "http://example.test/official"
     ann = result["annotations"][0]
     ann["id"] = "tag_A-1.2:3"
     ann["concepts"][0].update(
@@ -282,6 +306,8 @@ async def test_seed_normalizes_urls_and_lineage_beside_valid_job(tmp_path, monke
     assert job.input.source_uri is None
     assert job.result.metadata["proposition_source_uri"] is None
     assert job.result.individuals[0].url is None
+    assert job.result.properties[0].alternates[0].folio_iri is None
+    assert job.result.individuals[0].alternates[0].folio_iri == "http://example.test/official"
     tag = job.result.annotations[0]
     concept = tag.concepts[0]
     assert tag.id == "tag_A-1.2:3"

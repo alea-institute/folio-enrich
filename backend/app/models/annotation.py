@@ -96,6 +96,7 @@ class ReviewableTag(BaseModel):
     reviewer_verdict: ReviewerVerdict = Field(
         default="unreviewed", exclude_if=lambda value: value == "unreviewed"
     )
+    review_revision: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
 
 
 class Annotation(ReviewableTag):
@@ -106,8 +107,26 @@ class Annotation(ReviewableTag):
     dismissed_at: str | None = None  # ISO timestamp when user dismissed
     lineage: list[StageEvent] = Field(default_factory=list)
     feedback: list[FeedbackItem] = Field(default_factory=list)
-    review_revision: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
     review_original_concepts: list[ConceptMatch] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class ReviewCandidate(BaseModel):
+    folio_iri: str | None
+    folio_label: str
+    folio_definition: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    sources: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class LayerReviewTag(ReviewableTag):
+    alternates: list[ReviewCandidate] | None = Field(default=None, exclude_if=lambda value: value is None)
+    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    sources: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+    state: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    review_state_before_reject: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    review_original_candidates: list[ReviewCandidate] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -118,12 +137,13 @@ class IndividualClassLink(BaseModel):
     annotation_id: str | None = None  # ID of the class Annotation
     folio_iri: str | None = None
     folio_label: str | None = None
+    folio_definition: str | None = Field(default=None, exclude_if=lambda value: value is None)
     branch: str = ""
     relationship: str = "instance_of"
     confidence: float = 0.0
 
 
-class Individual(ReviewableTag):
+class Individual(LayerReviewTag):
     """An OWL Individual — a named instance of one or more OWL Classes."""
 
     id: str = Field(default_factory=lambda: str(uuid4()))
@@ -186,7 +206,7 @@ class SentencePOS(BaseModel):
     head_indices: list[int] = Field(default_factory=list)
 
 
-class PropertyAnnotation(ReviewableTag):
+class PropertyAnnotation(LayerReviewTag):
     """An OWL ObjectProperty match — a verb/relation found in the text."""
 
     id: str = Field(default_factory=lambda: str(uuid4()))
