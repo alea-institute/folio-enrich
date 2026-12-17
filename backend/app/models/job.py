@@ -113,13 +113,14 @@ class Job(BaseModel):
     error: str | None = None
     # None = legacy job (no review, no push); set at submission by /enrich.
     post_job: PostJobState | None = None
+    review_set: str | None = None  # Display title for an imported review job.
 
     @model_serializer(mode="wrap")
-    def _omit_unset_post_job(self, handler):
-        # Jobs that never chose a post-job flow serialize exactly as before.
+    def _omit_optional_workflows(self, handler):
         data = handler(self)
-        if isinstance(data, dict) and data.get("post_job") is None:
-            data.pop("post_job", None)
+        for key in ("post_job", "review_set"):
+            if getattr(self, key) is None:
+                data.pop(key, None)
         return data
 
     @property

@@ -46,6 +46,8 @@ class ConceptMatch(BaseModel):
     source: str = "llm"  # "llm", "entity_ruler", "semantic_ruler", "reconciled"
     match_type: str | None = None  # "preferred" or "alternative" (from EntityRuler)
     state: str = "preliminary"  # "preliminary", "confirmed", "rejected", "backup"
+    reason: str | None = None
+    sources: list[str] | None = None
     hierarchy_path: list[str] | None = None
     iri_hash: str | None = None
     children_count: int | None = None
@@ -69,9 +71,9 @@ class ConceptMatch(BaseModel):
     drifted: bool | None = None
 
     @model_serializer(mode="wrap")
-    def _omit_union_defaults(self, handler):
+    def _omit_optional_metadata(self, handler):
         data = handler(self)
-        for key in UNION_CONCEPT_FIELDS:
+        for key in (*UNION_CONCEPT_FIELDS, "reason", "sources"):
             if getattr(self, key) is None:
                 data.pop(key, None)
         return data
@@ -93,6 +95,14 @@ class Annotation(BaseModel):
     dismissed_at: str | None = None  # ISO timestamp when user dismissed
     lineage: list[StageEvent] = Field(default_factory=list)
     feedback: list[FeedbackItem] = Field(default_factory=list)
+    review_priority: int | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_review_defaults(self, handler):
+        data = handler(self)
+        if self.review_priority is None:
+            data.pop("review_priority", None)
+        return data
 
 
 class IndividualClassLink(BaseModel):

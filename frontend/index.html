@@ -1817,6 +1817,21 @@
   }
 
   .concept-tooltip.visible { display: block; }
+  .concept-tooltip:has([data-review-tag]) {
+    max-width: min(420px, calc(100vw - 16px));
+    max-height: min(60vh, 420px);
+    overflow: auto;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    text-align: left;
+  }
+  [data-review-tag] details { margin-top: 6px; }
+  [data-review-tag] summary { cursor: pointer; }
+  [data-review-tag] :focus-visible, #reviewSets :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  #reviewSetLinks { display: flex; flex-wrap: wrap; gap: 6px 12px; }
 
   .tooltip-branch {
     font-size: 9px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;
@@ -3904,6 +3919,10 @@
         <span class="demo-toggle-hint" id="demoToggleHint">Instant pre-enriched results — no API key needed</span>
         <span class="sr-only" id="demoLive" aria-live="polite"></span>
       </div>
+      <section id="reviewSets" aria-labelledby="reviewSetsHeading" hidden>
+        <h3 id="reviewSetsHeading">Review sets</h3>
+        <div id="reviewSetLinks"></div>
+      </section>
       <div id="demoExemplars">
       <div style="margin-top:12px">
         <label style="font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:var(--accent)">Rich Enrichment</label>
@@ -4767,7 +4786,7 @@ function restoreState() {
     const raw = sessionStorage.getItem('folio_enrich_cache');
     if (!raw) return false;
     const cache = JSON.parse(raw);
-    if (!cache.jobId || !cache.job) return false;
+    if (!cache.jobId || !cache.job || cache.job.review_set) return false;
     if (cache.job.result?.ontology_id === 'both' && new URLSearchParams(location.search).get('ontology') !== 'both') return false;
 
     // Carry the restored job's ontology so its results render under the right brand.
@@ -5392,6 +5411,7 @@ async function loadDemoExemplar(slug, { pushUrl = true } = {}) {
     if (pushUrl) {
       try {
         const u = new URL(window.location.href);
+        u.searchParams.delete('job');
         u.searchParams.set('demo', slug);
         if (activeOntology && activeOntology !== 'folio') u.searchParams.set('ontology', activeOntology);
         else u.searchParams.delete('ontology');
@@ -5455,6 +5475,29 @@ async function tryLoadDemo() {
   return true;
 }
 
+async function loadReviewSets() {
+  try {
+    const resp = await fetch(`${API}/review-sets`);
+    if (!resp.ok) return;
+    const sets = await resp.json();
+    if (!sets.length) return;
+    const links = document.getElementById('reviewSetLinks');
+    for (const set of sets) {
+      const link = document.createElement('a');
+      link.href = '?job=' + encodeURIComponent(set.job_id);
+      link.textContent = set.title;
+      links.append(link);
+    }
+    document.getElementById('reviewSets').hidden = false;
+  } catch (error) {
+    console.warn('Failed to list review sets:', error);
+  }
+}
+
+function isReviewSet() {
+  return !!currentJob?.review_set && currentJob.id === currentJobId;
+}
+
 async function tryLoadJob() {
   const params = new URLSearchParams(window.location.search);
   const jobId = params.get('job');
@@ -5500,6 +5543,7 @@ async function tryLoadJob() {
     renderProgressStages('completed');
     renderActivityLog();
     setStatus(`Completed: ${accumulatedAnnotations.length} annotations`, 'completed');
+    if (isReviewSet()) return true;
     cacheState();
 
     // A pinned validation session enables review without enabling extraction.
@@ -5711,6 +5755,7 @@ async function init() {
   });
 
   const jobLoaded = await tryLoadJob();
+  void loadReviewSets();
   const demoLoaded = !jobLoaded && await tryLoadDemo();
   if (!jobLoaded && !demoLoaded && !restoreState()) {
     renderProgressStages('pending');
@@ -7226,6 +7271,12 @@ async function submitEnrichment() {
     }
 
     const data = await r.json();
+    if (isReviewSet()) {
+      clearResultsOnly();
+      const url = new URL(location.href);
+      url.searchParams.delete('job');
+      history.replaceState(null, '', url);
+    }
     currentJobId = data.job_id;
     resetPropositionSessionState();
     onPostJobSubmitted(postJobChoices, data.post_job);
@@ -7547,7 +7598,7 @@ function _renderAnnotatedTextWithPOS(text, annotations, individuals, properties)
 function _rerenderAnnotatedTextNow() {
   if (!currentJobId) return;
   // Build annotation objects compatible with renderAnnotatedText
-  const annotations = accumulatedAnnotations.map(a => ({
+  const annotations = isReviewSet() ? accumulatedAnnotations : accumulatedAnnotations.map(a => ({
     id: a.id,
     span: a.span,
     concepts: a.concepts,
@@ -8149,7 +8200,7 @@ function renderAnnotatedText(text, annotations, individuals, properties) {
     if (ann.id) _annotationDataById[ann.id] = ann;
     const confidence = ann.concepts[0].confidence;
     const confPct = confidence > 1 ? confidence : confidence * 100;
-    if (!showUncertain && ((ann.state || ann.concepts[0].state) === 'rejected' || _dismissedCache[ann.id] || confPct < 50)) continue;
+    if (!isReviewSet() && !showUncertain && ((ann.state || ann.concepts[0].state) === 'rejected' || _dismissedCache[ann.id] || confPct < 50)) continue;
     spans.push({ type: 'annotation', start: ann.span.start, end: ann.span.end, data: ann });
   }
 
@@ -8190,7 +8241,7 @@ function renderAnnotatedText(text, annotations, individuals, properties) {
       if (s.type === 'annotation' && s.start <= segStart && s.end >= segEnd) coveringAnns.push(s.data);
     }
     // Dedup by primary IRI — keep highest confidence per IRI
-    if (coveringAnns.length >= 2) {
+    if (!isReviewSet() && coveringAnns.length >= 2) {
       const iriMap = new Map();
       for (const a of coveringAnns) {
         const iri = a.concepts?.[0]?.folio_iri || '';
@@ -8581,7 +8632,107 @@ function navigateToAnnotation(annId) {
   }
 }
 
+function reviewConceptLabel(concept) {
+  return concept.folio_label || concept.concept_text;
+}
+
+function reviewTagActions(annotation) {
+  const alternatives = annotation.concepts.slice(1).map((concept, index) => {
+    const label = reviewConceptLabel(concept);
+    return `<div class="tooltip-alt-card">
+      <div class="tooltip-alt-card-header">
+        <span class="tooltip-alt-card-label">${escapeHtml(label)}</span>
+        <button type="button" class="tooltip-alt-promote-btn" data-review-action="promote"
+          data-review-index="${index + 1}" aria-label="Swap to ${escapeAttr(label)}">Swap</button>
+      </div>
+      ${concept.reason ? `<div>${escapeHtml(concept.reason)}</div>` : ''}
+      ${concept.sources?.length ? `<div>Sources · ${escapeHtml(concept.sources.join(', '))}</div>` : ''}
+    </div>`;
+  }).join('');
+  return `<div data-review-tag="${escapeAttr(annotation.id)}">
+    <div class="tooltip-remove-row">
+      <button type="button" class="tooltip-dismiss-btn" data-review-action="confirm">Confirm</button>
+      <button type="button" class="tooltip-dismiss-btn" data-review-action="reject">Reject</button>
+    </div>
+    ${alternatives ? `<details><summary>Alternatives</summary>
+      <div class="tooltip-alternatives-list">${alternatives}</div></details>` : ''}
+  </div>`;
+}
+
+function reviewClassClick(event) {
+  const action = event.target.closest('button[data-review-action]');
+  if (!action) return;
+  const { reviewAction, reviewIndex } = action.dataset;
+  saveClassReview(action.closest('[data-review-tag]').dataset.reviewTag, reviewAction, Number(reviewIndex));
+}
+
+function showReviewTagPopover(el, id = el.dataset.annId) {
+  const annotation = _annotationDataById[id];
+  if (!annotation?.concepts.length) return;
+  const tooltip = document.getElementById('tooltip');
+  _tooltipTrigger = el;
+  const ids = el.dataset.annIds.split(',');
+  const picker = ids.length > 1 ? `<select aria-label="Class tag">
+    ${ids.map(tagId => `<option value="${escapeAttr(tagId)}"${tagId === id ? ' selected' : ''}>
+      ${escapeHtml(reviewConceptLabel(_annotationDataById[tagId].concepts[0]))}</option>`).join('')}
+    </select>` : '';
+  const concept = annotation.concepts[0];
+  tooltip.innerHTML = `
+    <button type="button" class="tooltip-dismiss-icon" onclick="closeTagPopover()" aria-label="Close">&times;</button>
+    <div class="tooltip-label">${escapeHtml(reviewConceptLabel(concept))}</div>
+    ${picker}
+    ${reviewTagActions(annotation)}`;
+  tooltip.querySelector('select')?.addEventListener('change', event => {
+    showReviewTagPopover(el, event.target.value);
+    tooltip.querySelector('select')?.focus();
+  });
+  tooltip.querySelector('[data-review-tag]').addEventListener('click', reviewClassClick);
+  tooltip.querySelector('details')?.addEventListener('toggle', () => _positionTooltip(tooltip, el));
+  tooltip.classList.add('visible');
+  _positionTooltip(tooltip, el);
+  if (concept.folio_iri) loadConceptDetail(concept.folio_iri, id);
+}
+
+let reviewSaveInFlight = false;
+
+async function saveClassReview(id, action, index) {
+  if (!isReviewSet() || reviewSaveInFlight) return;
+  const job = currentJob;
+  reviewSaveInFlight = true;
+  try {
+    const options = { method: 'POST' };
+    if (action === 'promote') {
+      options.headers = { 'Content-Type': 'application/json' };
+      options.body = JSON.stringify({ concept_index: index });
+    }
+    const response = await fetch(`${API}/enrich/${job.id}/annotations/${encodeURIComponent(id)}/${action}`, options);
+    if (!response.ok) throw new Error('Review update failed');
+    const { annotation } = await response.json();
+    if (currentJob !== job || !annotation) return;
+    accumulatedAnnotations = accumulatedAnnotations.map(item => item.id === id ? annotation : item);
+    job.result.annotations = accumulatedAnnotations;
+    delete _dismissedCache[id];
+    _seedDismissedCache([annotation]);
+    const restoreFocus = document.getElementById('tooltip').contains(document.activeElement);
+    _hideTooltip();
+    _rerenderAnnotatedTextNow();
+    renderConceptsList(accumulatedAnnotations, accumulatedIndividuals);
+    if (restoreFocus) {
+      const span = [...document.querySelectorAll('.annotation-span')].find(el => el.dataset.annIds.split(',').includes(id));
+      span?.focus({ preventScroll: true });
+    }
+  } catch (error) {
+    if (currentJob === job) _showInfoToast('Review update failed');
+  } finally {
+    reviewSaveInFlight = false;
+  }
+}
+
 function showTooltip(event, el) {
+  if (isReviewSet()) {
+    showReviewTagPopover(el);
+    return;
+  }
   const tooltip = document.getElementById('tooltip');
   _tooltipTrigger = el;
   const label = el.dataset.label;
@@ -9698,6 +9849,10 @@ function toggleAlternatives(annId) {
 }
 
 async function promoteConcept(annId, conceptIndex) {
+  if (isReviewSet()) {
+    await saveClassReview(annId, 'promote', conceptIndex);
+    return;
+  }
   if (!annId || !currentJobId) return;
   const annData = _annotationDataById[annId];
   if (!annData) return;
@@ -11441,7 +11596,7 @@ function renderDetailDismissBtn(annId) {
   const btn = document.getElementById('detailDismissBtn');
   const bulkBtn = document.getElementById('detailBulkDismissBtn');
   if (!btn) return;
-  if (!annId) {
+  if (!annId || isReviewSet()) {
     btn.style.display = 'none';
     if (bulkBtn) bulkBtn.style.display = 'none';
     return;

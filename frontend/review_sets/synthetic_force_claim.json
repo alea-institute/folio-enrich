@@ -1,0 +1,153 @@
+{
+  "title": "Excessive force excerpt (synthetic)",
+  "cache": {
+    "job": {
+      "id": "14af55f4-cb11-4e64-9565-f0c9e6ba23fa",
+      "status": "completed",
+      "created_at": "2026-01-01T00:00:00Z",
+      "updated_at": "2026-01-01T00:00:00Z",
+      "input": {
+        "content": "The complaint alleges an Excessive Force Claim. Officer Vale says the station log contradicts the witness.",
+        "filename": "synthetic-force-claim.txt"
+      },
+      "result": {
+        "canonical_text": {
+          "full_text": "The complaint alleges an Excessive Force Claim. Officer Vale says the station log contradicts the witness."
+        },
+        "annotations": [
+          {
+            "id": "complaint",
+            "span": {
+              "start": 4,
+              "end": 13,
+              "text": "complaint"
+            },
+            "review_priority": 2,
+            "state": "confirmed",
+            "concepts": [
+              {
+                "concept_text": "complaint",
+                "folio_iri": "https://example.org/review/complaint",
+                "folio_label": "Complaint",
+                "confidence": 0.92,
+                "state": "confirmed"
+              }
+            ]
+          },
+          {
+            "id": "force",
+            "span": {
+              "start": 25,
+              "end": 46,
+              "text": "Excessive Force Claim"
+            },
+            "review_priority": 0,
+            "state": "confirmed",
+            "concepts": [
+              {
+                "concept_text": "Excessive Force Claim",
+                "folio_iri": "https://example.org/review/excessive-force",
+                "folio_label": "Excessive Force Claim",
+                "confidence": 0.41,
+                "state": "confirmed"
+              },
+              {
+                "concept_text": "Excessive Force Claim",
+                "folio_iri": "https://example.org/review/civil-rights",
+                "folio_label": "Civil Rights Claim",
+                "confidence": 0.36,
+                "state": "backup",
+                "reason": "Captures the rights violation at a broader level.",
+                "sources": [
+                  "Model A"
+                ]
+              },
+              {
+                "concept_text": "Excessive Force Claim",
+                "folio_iri": "https://example.org/review/police-misconduct",
+                "folio_label": "Police Misconduct",
+                "confidence": 0.23,
+                "state": "backup",
+                "reason": "Describes the alleged conduct without naming the claim.",
+                "sources": [
+                  "Model B"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "log",
+            "span": {
+              "start": 70,
+              "end": 81,
+              "text": "station log"
+            },
+            "review_priority": 1,
+            "state": "confirmed",
+            "concepts": [
+              {
+                "concept_text": "station log",
+                "folio_iri": "https://example.org/review/evidence",
+                "folio_label": "Documentary Evidence",
+                "confidence": 0.64,
+                "state": "confirmed"
+              }
+            ]
+          },
+          {
+            "id": "witness",
+            "span": {
+              "start": 98,
+              "end": 105,
+              "text": "witness"
+            },
+            "review_priority": 2,
+            "state": "confirmed",
+            "concepts": [
+              {
+                "concept_text": "witness",
+                "folio_iri": "https://example.org/review/witness",
+                "folio_label": "Witness",
+                "confidence": 0.89,
+                "state": "confirmed"
+              }
+            ]
+          }
+        ],
+        "properties": [
+          {
+            "id": "claim-property",
+            "property_text": "Claim",
+            "span": {
+              "start": 41,
+              "end": 46,
+              "text": "Claim"
+            },
+            "folio_label": "Claims",
+            "folio_iri": "https://example.org/review/claims",
+            "confidence": 0.85
+          }
+        ],
+        "individuals": [
+          {
+            "id": "vale",
+            "name": "Officer Vale",
+            "mention_text": "Officer Vale",
+            "span": {
+              "start": 48,
+              "end": 60,
+              "text": "Officer Vale"
+            },
+            "confidence": 0.9,
+            "class_links": [
+              {
+                "folio_iri": "https://example.org/review/police-officer",
+                "folio_label": "Police Officer"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

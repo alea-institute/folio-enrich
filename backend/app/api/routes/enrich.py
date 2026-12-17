@@ -330,6 +330,9 @@ async def promote_concept(job_id: UUID, annotation_id: str, req: PromoteRequest)
             old_primary.state = "backup"
             ann.concepts[0] = promoted
             ann.concepts.insert(req.concept_index, old_primary)
+            if job.review_set:
+                ann.state = "confirmed"
+                ann.dismissed_at = None
 
             # Record lineage event
             from app.models.annotation import StageEvent
@@ -340,12 +343,15 @@ async def promote_concept(job_id: UUID, annotation_id: str, req: PromoteRequest)
             ))
 
             await _job_store.save(job)
-            return {
+            result = {
                 "status": "promoted",
                 "annotation_id": annotation_id,
                 "promoted_iri": promoted.folio_iri,
                 "demoted_iri": old_primary.folio_iri,
             }
+            if job.review_set:
+                result["annotation"] = ann
+            return result
 
     raise HTTPException(status_code=404, detail="Annotation not found")
 
@@ -401,6 +407,21 @@ class BulkRejectRequest(BaseModel):
     comment: str = ""
 
 
+@router.post("/{job_id}/annotations/{annotation_id}/confirm")
+async def confirm_review_annotation(job_id: UUID, annotation_id: str) -> dict:
+    """Confirm the current concept of an imported review tag."""
+    job = await load_job_or_404(job_id)
+    if not job.review_set:
+        raise HTTPException(status_code=404, detail="Review set not found")
+    for ann in job.result.annotations:
+        if ann.id == annotation_id and ann.concepts:
+            ann.state = "confirmed"
+            ann.dismissed_at = None
+            await _job_store.save(job)
+            return {"annotation": ann}
+    raise HTTPException(status_code=404, detail="Annotation not found")
+
+
 @router.post("/{job_id}/annotations/{annotation_id}/reject")
 async def reject_annotation(job_id: UUID, annotation_id: str) -> dict:
     """Dismiss an annotation as a false positive (set state to rejected)."""
@@ -414,7 +435,7 @@ async def reject_annotation(job_id: UUID, annotation_id: str) -> dict:
 
     for ann in job.result.annotations:
         if ann.id == annotation_id:
-            if ann.state == "rejected":
+            if ann.state == "rejected" and not job.review_set:
                 return {"status": "already_rejected"}
             prev_state = ann.state
             ann.state = "rejected"
@@ -424,6 +445,10 @@ async def reject_annotation(job_id: UUID, annotation_id: str) -> dict:
                 action="user_rejected",
                 detail=f"Dismissed as false positive (was '{prev_state}')",
             ))
+
+            if job.review_set:
+                await _job_store.save(job)
+                return {"status": "rejected", "annotation": ann}
 
             # Record in feedback/insights system
             await upsert_feedback_for_annotation(

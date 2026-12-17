@@ -58,16 +58,18 @@ def _job_lock(path: Path) -> LockType:
         return lock
 
 
-def _write_job_atomically(path: Path, data: str) -> None:
+def _write_job_atomically(path: Path, data: str, *, overwrite: bool = True) -> None:
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     tmp_path = Path(tmp_name)
     try:
         with open(fd, "w") as f:
             f.write(data)
-        tmp_path.replace(path)
-    except BaseException:
+        if overwrite:
+            tmp_path.replace(path)
+        else:
+            path.hardlink_to(tmp_path)
+    finally:
         tmp_path.unlink(missing_ok=True)
-        raise
 
 
 def _fail_job(path: Path, data: dict, error: str) -> None:
@@ -116,6 +118,18 @@ class JobStore:
         with _job_lock(path):
             self._merge_post_job(job)
             _write_job_atomically(path, job.model_dump_json(indent=2))
+
+    async def save_if_absent(self, job: Job) -> bool:
+        """Publish a complete seed file only if its ID has never been saved."""
+        path = self._job_path(job.id)
+        with _job_lock(path):
+            if path.exists():
+                return False
+            try:
+                _write_job_atomically(path, job.model_dump_json(indent=2), overwrite=False)
+            except FileExistsError:
+                return False
+        return True
 
     @staticmethod
     def _merge_post_job(job: Job) -> None:
@@ -245,6 +259,8 @@ class JobStore:
             try:
                 with _job_lock(path):
                     data = json.loads(path.read_text())
+                    if data.get("review_set"):
+                        continue
                     updated = data.get("updated_at") or data.get("created_at")
                     if updated:
                         ts = datetime.fromisoformat(updated)
