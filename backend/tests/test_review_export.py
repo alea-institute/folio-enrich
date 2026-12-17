@@ -1,10 +1,6 @@
 import asyncio
-import io
 import json
 import shutil
-import subprocess
-import sys
-import tarfile
 from pathlib import Path
 
 import pytest
@@ -543,31 +539,7 @@ async def test_origin_main_review_requires_reimport_without_changing_disk(
     monkeypatch.setattr(settings, "review_sets_dir", tmp_path)
     payload = json.loads(SET.read_text())
     (tmp_path / SET.name).write_text(json.dumps(payload))
-    # Use the actual pre-candidate-ID origin/main model, pinned for repeatability.
-    archive = subprocess.check_output(
-        ["git", "archive", "2116502684e3138d9a4a8f0b4acf43f4759bc31a", "backend/app/models"],
-        cwd=Path(__file__).resolve().parents[2],
-    )
-    with tarfile.open(fileobj=io.BytesIO(archive)) as models:
-        models.extractall(tmp_path, filter="data")
-    stored = subprocess.check_output([sys.executable, "-c", """
-import json
-import sys
-from app.models.job import Job
-
-seed = json.load(sys.stdin)
-job = Job.model_validate(seed["cache"]["job"])
-job.review_set = seed["title"]
-force = next(tag for tag in job.result.annotations if tag.id == "force")
-primary = force.concepts[0].model_copy(update={"state": "preliminary"})
-backup = primary.model_copy(update={"state": "backup"})
-force.review_original_concepts = [primary, backup]
-force.concepts = [backup.model_copy(update={"state": "confirmed"}), primary.model_copy(update={"state": "backup"})]
-force.state = "confirmed"
-force.reviewer_verdict = "swapped"
-force.review_revision = 1
-print(job.model_dump_json())
-"""], input=json.dumps(payload).encode(), cwd=tmp_path / "backend")
+    stored = (Path(__file__).parent / "fixtures" / "legacy_review_job.json").read_bytes()
     disk = job_store.base_dir / f"{JOB_ID}.json"
     disk.write_bytes(stored)
 
