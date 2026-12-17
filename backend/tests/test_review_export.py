@@ -1,5 +1,7 @@
+import asyncio
 import io
 import json
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -11,8 +13,199 @@ from uuid import UUID
 from app.api.routes import enrich, export
 from app.config import settings
 from app.services.review_sets import seed_review_sets
+from app.storage.feedback_store import FeedbackStore
 from tests.test_review_sets import JOB_ID, JOB_URL, SET, review_precondition
 from tests.test_review_set_writes import layer_precondition, swap_target
+
+
+REVIEW_SOURCE = {
+    "reply_completion": {"from_url": True, "tag_color": False, "document_id": None},
+    "document_id": "Harness document № 1",
+    "placement_version": 2**53 - 1,
+    "sha256": "a3" * 32,
+}
+LAYERS = [("annotations", "force"), ("properties", "claim-property"), ("individuals", "vale")]
+
+
+@pytest.fixture
+def review_source_seed(tmp_path, monkeypatch, job_store):
+    from app.api.routes import feedback
+
+    seeds = tmp_path / "seeds"
+    seeds.mkdir()
+    monkeypatch.setattr(settings, "review_sets_enabled", True)
+    monkeypatch.setattr(settings, "review_sets_dir", seeds)
+    monkeypatch.setattr(enrich, "_job_store", job_store)
+    monkeypatch.setattr(feedback, "_feedback_store", FeedbackStore(tmp_path / "feedback"))
+    payload = json.loads(SET.read_text())
+    payload["cache"]["job"]["result"].setdefault("metadata", {})["review_source"] = REVIEW_SOURCE
+    return seeds / SET.name, payload
+
+
+async def test_job_source_survives_review_note_and_post_job_writes(client, job_store, review_source_seed):
+    path, payload = review_source_seed
+    path.write_text(json.dumps(payload))
+    assert await seed_review_sets(job_store)
+
+    def assert_binding(actual):
+        assert actual == REVIEW_SOURCE
+        assert json.dumps(actual, sort_keys=True) == json.dumps(REVIEW_SOURCE, sort_keys=True)
+        assert json.dumps(actual) == json.dumps(REVIEW_SOURCE)  # Key order and scalar types also survive.
+
+    async def read_job():
+        job = (await client.get(JOB_URL)).json()
+        assert_binding(job["result"]["metadata"]["review_source"])
+        on_disk = json.loads((job_store.base_dir / f"{JOB_ID}.json").read_text())
+        assert_binding(on_disk["result"]["metadata"]["review_source"])
+        assert_binding((await client.get(f"{JOB_URL}/review-export")).json()["job_content"])
+        return job
+
+    job = await read_job()
+    for layer, tag_id in LAYERS:
+        for action in ("confirm", "swap", "reject", "restore"):
+            tag = next(tag for tag in job["result"][layer] if tag["id"] == tag_id)
+            expected = review_precondition(tag) if layer == "annotations" else layer_precondition(tag, layer)
+            if action == "swap":
+                expected["candidate_id"] = swap_target(tag, layer)
+            response = await client.post(f"{JOB_URL}/{layer}/{tag_id}/{action}", json=expected)
+            assert response.status_code == 200, response.text
+            job = await read_job()
+
+    force = next(tag for tag in job["result"]["annotations"] if tag["id"] == "force")
+    feedback = {"annotation_id": "force", "rating": "up", **review_precondition(force)}
+    rated = await client.post(f"{JOB_URL}/feedback", json=feedback)
+    assert rated.status_code == 201, rated.text
+    await read_job()
+    before_note = (await client.get(f"{JOB_URL}/review-export")).json()
+    note = await client.post(f"{JOB_URL}/feedback", json={**feedback, "note_only": True, "comment": "Review note"})
+    assert note.status_code == 201, note.text
+    await read_job()
+    after_note = (await client.get(f"{JOB_URL}/review-export")).json()
+    assert after_note["tags"] == before_note["tags"]
+    assert after_note["exported_revision"] == before_note["exported_revision"] + 1
+    override = await client.patch(f"{JOB_URL}/post-job", json={"review_before_continuing": True})
+    assert override.status_code == 200, override.text
+    await read_job()
+
+
+@pytest.mark.parametrize("present", [True, False])
+async def test_empty_export_includes_job_content(client, job_store, review_source_seed, present):
+    path, payload = review_source_seed
+    result = payload["cache"]["job"]["result"]
+    for layer, _ in LAYERS:
+        result[layer] = []
+    if not present:
+        result["metadata"].pop("review_source")
+    path.write_text(json.dumps(payload))
+    assert await seed_review_sets(job_store)
+    exported = await client.get(f"{JOB_URL}/review-export")
+    assert exported.status_code == 200
+    assert exported.json()["tags"] == []
+    assert exported.json()["job_content"] == (REVIEW_SOURCE if present else None)
+    assert exported.json()["exported_revision"] == 0
+
+
+@pytest.mark.parametrize("binding,field", [
+    (None, "review_source"), ([], "review_source"),
+    ({**REVIEW_SOURCE, "extra": True}, "review_source"),
+    ({key: value for key, value in REVIEW_SOURCE.items() if key != "sha256"}, "review_source"),
+    ({**REVIEW_SOURCE, "sha256": "A" * 64}, "review_source.sha256"),
+    ({**REVIEW_SOURCE, "sha256": "a" * 63}, "review_source.sha256"),
+    *[({**REVIEW_SOURCE, "placement_version": value}, "review_source.placement_version")
+      for value in (True, 1.0, "1", -1, 2**53)],
+    ({**REVIEW_SOURCE, "document_id": 23}, "review_source.document_id"),
+    ({**REVIEW_SOURCE, "document_id": ""}, "review_source.document_id"),
+    ({**REVIEW_SOURCE, "reply_completion": []}, "review_source.reply_completion"),
+    *[({**REVIEW_SOURCE, "reply_completion": {"tag": value}}, "review_source.reply_completion")
+      for value in (1, "true", {})],
+])
+async def test_malformed_job_source_is_skipped_with_reason(
+    binding, field, job_store, review_source_seed, caplog,
+):
+    path, payload = review_source_seed
+    payload["cache"]["job"]["result"]["metadata"]["review_source"] = binding
+    path.write_text(json.dumps(payload))
+    assert await seed_review_sets(job_store) == []
+    assert await job_store.load(UUID(JOB_ID)) is None
+    assert f"Could not load review set {path.name}: result.metadata.{field}:" in caplog.text
+
+
+@pytest.mark.parametrize("layer,tag_id,scenario", [
+    ("annotations", "force", "classExportTiming"),
+    ("properties", "claim-property", "propertyExportTiming"),
+    ("individuals", "vale", "individualExportTiming"),
+])
+async def test_review_export_revision_tracks_committed_verdicts(
+    layer, tag_id, scenario, client, job_store, monkeypatch, review_source_seed,
+):
+    node = shutil.which("node")
+    assert node, "The held-write integration test requires Node"
+    path, payload = review_source_seed
+    path.write_text(json.dumps(payload))
+    assert await seed_review_sets(job_store)
+
+    write_started = asyncio.Event()
+    release_write = asyncio.Event()
+    update = job_store.update
+    armed = False
+
+    async def hold_update(*args):
+        if armed:
+            write_started.set()
+            await release_write.wait()
+        return await update(*args)
+
+    monkeypatch.setattr(job_store, "update", hold_update)
+    repo = Path(__file__).resolve().parents[2]
+    process = await asyncio.create_subprocess_exec(
+        node, str(repo / "backend/tests/browser/review_set_ui.cjs"),
+        "--real-export", str(repo / "frontend"), scenario,
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+
+    async def handle(command):
+        nonlocal armed
+        operation = command["operation"]
+        result = None
+        if operation == "hold":
+            armed = True
+        elif operation == "entered":
+            await asyncio.wait_for(write_started.wait(), timeout=5)
+        elif operation == "release":
+            release_write.set()
+        else:
+            assert operation == "request"
+            response = await client.request(command["method"], command["url"], json=command["body"])
+            result = {"status": response.status_code, "json": response.json()}
+        process.stdin.write((json.dumps({"id": command["id"], "result": result}) + "\n").encode())
+        await process.stdin.drain()
+
+    tasks = []
+    try:
+        while line := await asyncio.wait_for(process.stdout.readline(), timeout=10):
+            if line.decode().strip() == f"PASS real route {scenario}":
+                break
+            tasks.append(asyncio.create_task(handle(json.loads(line))))
+        else:
+            pytest.fail((await process.stderr.read()).decode())
+        await asyncio.gather(*tasks)
+        process.stdin.close()
+        assert await asyncio.wait_for(process.wait(), timeout=5) == 0
+    finally:
+        release_write.set()
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    after = (await client.get(f"{JOB_URL}/review-export")).json()
+    tag = next(tag for tag in (await client.get(JOB_URL)).json()["result"][layer] if tag["id"] == tag_id)
+    expected = review_precondition(tag) if layer == "annotations" else layer_precondition(tag, layer)
+    expected["review_revision"] -= 1
+    stale = await client.post(f"{JOB_URL}/{layer}/{tag_id}/confirm", json=expected)
+    assert stale.status_code == 409
+    assert after["exported_revision"] == 2
+    assert (await client.get(f"{JOB_URL}/review-export")).json() == after
 
 
 async def test_review_export_keeps_verdicts_and_original_candidates(client, job_store, monkeypatch, review_seed_dir):
@@ -284,6 +477,7 @@ async def test_origin_main_review_requires_reimport_without_changing_disk(
     client, job_store, monkeypatch, tmp_path,
 ):
     monkeypatch.setattr(enrich, "_job_store", job_store)
+    monkeypatch.setattr(export, "_job_store", job_store)
     monkeypatch.setattr(settings, "review_sets_dir", tmp_path)
     payload = json.loads(SET.read_text())
     (tmp_path / SET.name).write_text(json.dumps(payload))
@@ -333,6 +527,9 @@ print(job.model_dump_json())
         assert rejected.json()["detail"] == ("Re-import this review set" if enabled else "Review sets are turned off")
         exported = await client.get(f"{JOB_URL}/review-export")
         assert exported.status_code == (409 if enabled else 404)
+        regular_export = await client.get(f"{JOB_URL}/export?format=json")
+        assert regular_export.status_code == 409
+        assert regular_export.json()["detail"] == "Re-import this review set"
         if enabled:
             assert exported.json()["detail"] == "Re-import this review set"
             for layer, tag_id in (("annotations", "force"), ("properties", "claim-property"), ("individuals", "vale")):

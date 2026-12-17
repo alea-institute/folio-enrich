@@ -14,6 +14,7 @@ _ID_REFERENCES = {
 }
 _LINK_IRIS = {"folio_iri", "peer_iri", "inverse_of_iri", "peer_base_iri"}
 _URL_LISTS = {"folio_see_also", "domain_iris", "range_iris"}
+_REVIEW_SOURCE_KEYS = {"sha256", "placement_version", "document_id", "reply_completion"}
 
 # From the pipeline's record_lineage, StageEvent and _lineage_event(s) producers
 # and the user actions in routes/enrich.py. StringMatchStage uses the empty
@@ -47,9 +48,26 @@ def _check_score(value, field: str) -> None:
         raise ValueError(f"{field}: expected a finite score between 0 and 1")
 
 
+def _validate_review_source(value, field: str) -> None:
+    if not isinstance(value, dict) or value.keys() != _REVIEW_SOURCE_KEYS:
+        raise ValueError(f"{field}: expected exactly sha256, placement_version, document_id, and reply_completion")
+    digest = value["sha256"]
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError(f"{field}.sha256: expected 64 lowercase hexadecimal characters")
+    version = value["placement_version"]
+    if type(version) is not int or not 0 <= version <= MAX_REVIEW_REVISION:
+        raise ValueError(f"{field}.placement_version: expected a nonnegative JavaScript-safe integer")
+    if not isinstance(value["document_id"], str) or not value["document_id"]:
+        raise ValueError(f"{field}.document_id: expected nonempty text")
+    replies = value["reply_completion"]
+    if not isinstance(replies, dict) or any(reply is not None and type(reply) is not bool for reply in replies.values()):
+        raise ValueError(f"{field}.reply_completion: expected an object with boolean or null values")
+
+
 def validate_seed_fields(record: dict) -> None:
     """Check explicit IDs and normalize external fields, including raw metadata."""
     record.pop("review_candidates_initialized", None)
+    record.pop("review_export_revision", None)
     seen_ids: set[str] = set()
 
     def visit(value, path: tuple, collection: str = "") -> None:
@@ -84,7 +102,9 @@ def validate_seed_fields(record: dict) -> None:
 
         for key, item in list(value.items()):
             location = f"{field}.{key}" if field else key
-            if tag and key == "review_revision":
+            if path == ("result", "metadata") and key == "review_source":
+                _validate_review_source(item, location)  # Do not normalize keys inside this opaque binding.
+            elif tag and key == "review_revision":
                 if type(item) is not int or not 0 <= item <= MAX_REVIEW_REVISION:
                     raise ValueError(f"{location}: expected a nonnegative JavaScript-safe integer")
             elif collection in {"lineage", "_lineage_events", "_lineage_event"} and key in _LINEAGE_VALUES:

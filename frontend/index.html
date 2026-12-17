@@ -1905,6 +1905,7 @@
     padding-top: 8px;
   }
   #reviewExportLink[hidden] { display: none; }
+  #reviewExportLink[aria-disabled="true"] { opacity: 0.65; cursor: not-allowed; }
   #reviewSets .secondary, #reviewQueue .secondary { border-color: var(--text-dim); }
   #reviewQueue .secondary:disabled { opacity: 0.5; cursor: not-allowed; }
   #reviewQueue .primary:hover { background: var(--accent); border-color: var(--text); }
@@ -2542,6 +2543,7 @@
     display: flex; align-items: center; gap: 8px; margin-bottom: 12px;
     font-size: 12px; color: var(--text-dim);
   }
+  .export-option-row[hidden] { display: none; }
   .export-option-row input[type="checkbox"] { accent-color: var(--accent); }
 
   /* Slide-open note field in tooltip */
@@ -4204,7 +4206,7 @@
               <span id="reviewQueueProgress" role="status"></span>
               <progress id="reviewQueueProgressBar" value="0" aria-hidden="true"></progress>
             </div>
-            <a id="reviewExportLink" class="button secondary small">Export verdicts</a>
+            <a id="reviewExportLink" class="button secondary small" role="link">Export verdicts</a>
           </div>
           <div class="review-queue-nav">
             <select id="reviewLayerFilter" aria-label="Tag layer"></select>
@@ -4215,6 +4217,8 @@
           <div id="reviewQueueNotice" hidden>
             <span id="reviewQueueMessage" role="alert"></span>
             <button id="reviewQueueAccess" type="button" class="secondary small" hidden>Annotation access</button>
+            <button id="reviewRetryWrite" type="button" class="secondary small" hidden>Retry save</button>
+            <button id="reviewDiscardWrite" type="button" class="secondary small" hidden>Discard failed action</button>
           </div>
         </section>
         <div class="empty-state" id="emptyState">
@@ -4350,8 +4354,8 @@
         <div class="proposition-status" id="propositionExportResult"></div>
       </div>
       <div class="tab-content" id="tab-export" role="tabpanel" aria-labelledby="tabbtn-export">
-        <p style="color:var(--text-dim);font-size:12px;margin-bottom:12px">Download annotations in any of the <span id="exportFormatCount">13</span> supported formats:</p>
-        <div class="export-option-row">
+        <p id="exportFormatSummary" style="color:var(--text-dim);font-size:12px;margin-bottom:12px">Download annotations in any of the <span id="exportFormatCount">13</span> supported formats:</p>
+        <div class="export-option-row" id="exportOptions">
           <label><input type="checkbox" id="exportIncludeDismissed"> Include dismissed annotations</label>
         </div>
         <div class="export-grid" id="exportButtons"></div>
@@ -4657,6 +4661,17 @@
 const API = window.location.origin;
 let currentJobId = null;
 let currentJob = null;
+
+function dismissOrdinaryJobControls() {
+  _dismissUndoToast(true);
+  closeCascadeModal();
+}
+
+function setCurrentJobId(jobId) {
+  if (currentJobId !== jobId) dismissOrdinaryJobControls();
+  currentJobId = jobId;
+}
+
 let pollInterval = null;
 let uploadedFilename = null;
 let pollTimeout = null;
@@ -4898,7 +4913,7 @@ function restoreState() {
     // masthead/title consistent with the cached job.
     if (cache.ontology) applyOntology(cache.ontology, { push: false, persist: false });
 
-    currentJobId = cache.jobId;
+    setCurrentJobId(cache.jobId);
     currentJob = cache.job;
     accumulatedAnnotations = cache.annotations || [];
     accumulatedIndividuals = cache.individuals || [];
@@ -5618,6 +5633,7 @@ async function refreshReviewCapability() {
     _hideTooltip();
     setReviewQueueNotice();
     renderReviewQueue();
+    renderExportButtons();
     renderPostJob();
     const detail = _conceptDetailCache[_currentDetailIriHash];
     if (detail) renderAncestryTree(detail);
@@ -5654,7 +5670,7 @@ async function tryLoadJob() {
     if (jobOntology === 'both') params.set('ontology', 'both');
 
     resetPropositionSessionState();
-    currentJobId = job.id || jobId;
+    setCurrentJobId(job.id || jobId);
     currentJob = job;
     accumulatedAnnotations = result.annotations || [];
     accumulatedIndividuals = result.individuals || [];
@@ -5721,7 +5737,7 @@ function hydrateFromDemo(cache, slug) {
   originalDemoCache = JSON.parse(JSON.stringify(cache));  // deep clone
 
   resetPropositionSessionState();
-  currentJobId = cache.jobId;
+  setCurrentJobId(cache.jobId);
   currentJob = cache.job;
   // Demo files don't duplicate these at the top level — derive from job.result.
   // (Falls back to top-level for sessionStorage caches written by cacheState().)
@@ -5784,7 +5800,7 @@ function clearResultsOnly() {
   const hdrCtrl = document.getElementById('headerControls');
   if (hdrCtrl) hdrCtrl.style.display = 'none';
   resetPropositionSessionState();
-  currentJobId = null;
+  setCurrentJobId(null);
   currentJob = null;
   renderReviewQueue();
   closeSSE();
@@ -5907,6 +5923,7 @@ async function init() {
 
   // Back/forward navigation between demos and the live app.
   window.addEventListener('popstate', () => {
+    dismissOrdinaryJobControls();
     // Re-resolve the ontology from the URL (shareable ?ontology=). No push/persist
     // — the URL is already authoritative for this history entry.
     const params = new URLSearchParams(window.location.search);
@@ -7413,7 +7430,7 @@ async function submitEnrichment() {
       url.searchParams.delete('job');
       history.replaceState(null, '', url);
     }
-    currentJobId = data.job_id;
+    setCurrentJobId(data.job_id);
     resetPropositionSessionState();
     onPostJobSubmitted(postJobChoices, data.post_job);
     setStatus(`Job ${currentJobId.slice(0,8)}... submitted`, 'running');
@@ -8917,7 +8934,8 @@ function reviewTagPicker(ids, selected, label, tagsById, tagLabel) {
       ${escapeHtml(tagLabel(tag))} · ${reviewVerdictLabel(tag)}</option>`;
   }).join('')}</select>`;
 }
-const reviewWrites = new WeakMap();
+const reviewWrites = new Map();
+const reviewFailures = new Map();
 
 function reviewWriteKey(layer, id) {
   return JSON.stringify([layer, id]);
@@ -8926,7 +8944,7 @@ function reviewWriteKey(layer, id) {
 function deferReviewNavigation(navigate) {
   if (!reviewQueueSelection) return false;
   const { layer, id } = reviewQueueSelection;
-  const pending = reviewWrites.get(currentJob)?.get(reviewWriteKey(layer, id));
+  const pending = reviewWrites.get(currentJobId)?.get(reviewWriteKey(layer, id));
   if (!pending) return false;
   pending.navigate = navigate;
   return true;
@@ -9023,7 +9041,8 @@ function renderReviewQueue(focus = false) {
   const selected = ({ tag, layer }) => isReviewTag(reviewQueueSelection, layer, tag.id);
   if (jobChanged || !tags.some(selected)) {
     reviewQueueJobId = currentJobId;
-    const first = pending[0] || tags[0];
+    const failure = currentReviewFailure();
+    const first = tags.find(({ tag, layer }) => isReviewTag(failure, layer, tag.id)) || pending[0] || tags[0];
     reviewQueueSelection = first ? { layer: first.layer, id: first.tag.id } : null;
   }
   const index = tags.findIndex(selected);
@@ -9035,10 +9054,7 @@ function renderReviewQueue(focus = false) {
   const progressBar = document.getElementById('reviewQueueProgressBar');
   progressBar.max = tags.length || 1;
   progressBar.value = reviewed;
-  const exportLink = document.getElementById('reviewExportLink');
-  exportLink.hidden = reimport;
-  if (reimport) exportLink.removeAttribute('href');
-  else exportLink.href = `${API}/enrich/${encodeURIComponent(currentJobId)}/review-export`;
+  renderReviewWriteState();
   document.getElementById('reviewPrevious').disabled = index < 1;
   document.getElementById('reviewNext').disabled = index < 0 || index >= tags.length - 1;
   const host = document.getElementById('reviewQueueCurrent');
@@ -9130,8 +9146,64 @@ function setReviewQueueNotice(message = '', needsAccess = false) {
   document.getElementById('reviewQueueMessage').textContent = message;
 }
 
+function currentReviewFailure() {
+  const failures = reviewFailures.get(currentJobId);
+  if (!failures) return null;
+  const entries = [...failures.values()];
+  return entries.find(({ layer, id }) => isReviewTag(reviewQueueSelection, layer, id)) || entries[0];
+}
+
+function renderReviewWriteState() {
+  const saving = reviewWrites.get(currentJobId)?.size > 0;
+  const failure = currentReviewFailure();
+  const link = document.getElementById('reviewExportLink');
+  const reimport = currentJob?.reimport_required === true;
+  link.hidden = reimport;
+  link.textContent = saving ? 'Export verdicts · Saving…'
+    : failure ? 'Export verdicts · Unsaved decision' : 'Export verdicts';
+  link.setAttribute('aria-disabled', String(reimport || saving || !!failure));
+  if (reimport || saving || failure) link.removeAttribute('href');
+  else link.href = `${API}/enrich/${encodeURIComponent(currentJobId)}/review-export`;
+  if (failure) setReviewQueueNotice(failure.message, failure.needsAccess);
+  const retry = document.getElementById('reviewRetryWrite');
+  retry.hidden = !failure || failure.conflict || !canWriteCurrentJob();
+  retry.disabled = saving;
+  const discard = document.getElementById('reviewDiscardWrite');
+  discard.hidden = !failure;
+  discard.disabled = saving;
+}
+
+function clearReviewFailure(jobId, failure) {
+  const failures = reviewFailures.get(jobId);
+  if (failures?.get(failure.key) !== failure) return;
+  failures.delete(failure.key);
+  if (failures.size === 0) reviewFailures.delete(jobId);
+  if (currentJobId === jobId) setReviewQueueNotice();
+}
+
 const REVIEW_ACCESS_REQUIRED = 'Annotation access is required to save review changes.';
 const REVIEW_SETS_OFF = 'Review sets are turned off';
+
+document.getElementById('reviewRetryWrite').addEventListener('click', () => {
+  const failure = currentReviewFailure();
+  if (!failure || failure.conflict || !canWriteCurrentJob() || reviewWrites.has(currentJobId)) return;
+  setReviewQueueTag(failure.layer, failure.id, true);
+  enqueueReviewWrite(currentJob, failure.id, failure.expected, failure.request);
+});
+
+document.getElementById('reviewDiscardWrite').addEventListener('click', () => {
+  const failure = currentReviewFailure();
+  if (!failure || reviewWrites.has(currentJobId)) return;
+  const { expected, request } = failure;
+  if (request.feedback) {
+    const candidate = expected.expected_primary.candidate_id;
+    const drafts = reviewNoteDrafts.get(currentJob);
+    if (drafts?.get(candidate)?.trim() === request.payload.comment) drafts.delete(candidate);
+    if (_currentDetailCandidateId === candidate) renderDetailNotes(_currentDetailIriHash, failure.id);
+  }
+  clearReviewFailure(currentJobId, failure);
+  setReviewQueueTag(failure.layer, failure.id, true);
+});
 
 document.getElementById('reviewQueueAccess').addEventListener('click', () => {
   switchTab(document.querySelector('.tab[data-tab="propositions"]'), 'propositions');
@@ -9153,52 +9225,74 @@ function saveTagReview(displayed, action, candidateId, layer = 'annotations') {
   });
 }
 
-function enqueueReviewWrite(job, id, expected, { path, payload, feedback = false }) {
+function enqueueReviewWrite(job, id, expected, request) {
+  const { path, payload, feedback = false } = request;
   const { layer } = expected;
+  const jobId = job.id;
   const key = reviewWriteKey(layer, id);
-  if (!reviewWrites.has(job)) reviewWrites.set(job, new Map());
-  const writes = reviewWrites.get(job);
+  // A deliberate repeat can retry a failed operation. Notes are bound to a candidate.
+  const failureKey = JSON.stringify([layer, id, path, payload.note_only ? expected.expected_primary.candidate_id : null]);
+  const retrying = reviewFailures.get(jobId)?.get(failureKey);
+  if (!reviewWrites.has(jobId)) reviewWrites.set(jobId, new Map());
+  const writes = reviewWrites.get(jobId);
   const pending = writes.get(key) || {};
+  const fail = (message, { needsAccess = false, conflict = false } = {}) => {
+    pending.failed = true;
+    if (!reviewFailures.has(jobId)) reviewFailures.set(jobId, new Map());
+    reviewFailures.get(jobId).set(failureKey, {
+      key: failureKey, layer, id, expected, request, message, needsAccess, conflict,
+    });
+    if (currentJobId !== jobId) return;
+    if (!conflict || !isReviewTag(reviewQueueSelection, layer, id)) setReviewQueueTag(layer, id, true);
+    else renderReviewWriteState();
+  };
   const write = (pending.tail || Promise.resolve()).then(async () => {
-    if (currentJob !== job || (pending.conflicted && !feedback)) return;
-    if (!pending.conflicted) setReviewQueueNotice();
+    if (pending.conflicted && !feedback) return;
     try {
       await window.__annotationAccessBootstrap;
-      if (currentJob !== job) return;
-      const jobUrl = `${API}/enrich/${encodeURIComponent(job.id)}`;
+      const jobUrl = `${API}/enrich/${encodeURIComponent(jobId)}`;
       const response = await fetch(jobUrl + path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...payload, ...expected }),
       });
-      if (currentJob !== job) return;
       if (response.status === 403) {
-        setReviewQueueNotice(REVIEW_ACCESS_REQUIRED, true);
+        fail(REVIEW_ACCESS_REQUIRED, { needsAccess: true });
       } else if (!payload.note_only && (response.status === 409 || response.status === 404)) {
         pending.conflicted = true;
-        await refreshReviewedTagConflict(job, id, layer, feedback);
+        const message = await refreshReviewedTagConflict(job, id, layer, feedback);
+        fail(message, { conflict: true });
       } else if (response.ok) {
         const { annotation } = await response.json();
-        if (currentJob !== job || !annotation) return;
+        if (!annotation) throw new Error();
+        if (retrying) clearReviewFailure(jobId, retrying);
         if (feedback) {
           const candidate = expected.expected_primary.candidate_id;
           const drafts = reviewNoteDrafts.get(job);
           if (drafts?.get(candidate)?.trim() === payload.comment) drafts.delete(candidate);
         }
-        updateReviewedTag(job, annotation, { layer, feedback });
+        if (currentJobId === jobId) {
+          const displayed = currentJob.result[layer]?.find(tag => tag.id === id);
+          if (displayed && (displayed.review_revision ?? 0) <= annotation.review_revision) {
+            updateReviewedTag(currentJob, annotation, { layer, feedback });
+          }
+        }
       } else {
         throw new Error();
       }
     } catch {
-      if (currentJob === job) setReviewQueueNotice(feedback ? 'Feedback update failed' : 'Review update failed');
+      fail(feedback ? 'Feedback update failed' : 'Review update failed');
     }
   });
   pending.tail = write;
   writes.set(key, pending);
+  renderReviewWriteState();
   return write.finally(() => {
     if (pending.tail !== write) return;
     writes.delete(key);
-    if (currentJob === job && !pending.conflicted) pending.navigate?.();
+    if (writes.size === 0) reviewWrites.delete(jobId);
+    if (currentJobId === jobId) renderReviewWriteState();
+    if (currentJob === job && !pending.failed) pending.navigate?.();
   });
 }
 
@@ -9213,23 +9307,25 @@ async function refreshReviewedTagConflict(job, id, layer, feedback = false) {
     const latest = await fresh.json();
     const annotation = latest.result?.[layer]?.find(tag => tag.id === id);
     if (!annotation) throw new Error();
-    if (currentJob !== job) return;
-    if (latest.review_capability) job.review_capability = latest.review_capability;
-    job.reimport_required = latest.reimport_required;
-    updateReviewedTag(job, annotation, { layer, conflict: true, feedback });
-    if (job.review_capability.enabled) {
-      if (canWriteCurrentJob()) setReviewQueueNotice(reviewConflictMessage(annotation, layer));
-    } else {
-      renderPostJob();
-      _showInfoToast(REVIEW_SETS_OFF);
+    if (currentJobId === job.id) {
+      if (latest.review_capability) currentJob.review_capability = latest.review_capability;
+      if (currentJob.reimport_required !== latest.reimport_required) {
+        currentJob.reimport_required = latest.reimport_required;
+        renderExportButtons();
+      }
+      updateReviewedTag(currentJob, annotation, { layer, conflict: true, feedback });
+      if (!currentJob.review_capability.enabled) {
+        renderPostJob();
+        _showInfoToast(REVIEW_SETS_OFF);
+      }
     }
+    return reviewConflictMessage(annotation, layer);
   } catch {
-    if (currentJob !== job) return;
     const tag = job.result[layer].find(item => item.id === id);
-    setReviewQueueNotice(`This tag changed: ${tag.span.text} (${id}). Reload to see its current concept.`);
-    if (!feedback && isReviewTag(reviewQueueSelection, layer, id)) {
+    if (currentJobId === job.id && isReviewTag(reviewQueueSelection, layer, id)) {
       document.getElementById('reviewQueueSelection')?.focus({ preventScroll: true });
     }
+    return `This tag changed: ${tag.span.text} (${id}). Reload to see its current concept.`;
   }
 }
 
@@ -10095,6 +10191,8 @@ function _seedDismissedCache(annotations) {
 
 async function dismissAnnotation(annId) {
   if (!annId || !currentJobId || isReviewSet()) return;
+  const job = currentJob;
+  const jobId = currentJobId;
 
   // Optimistic UI: mark as rejected immediately
   _dismissedCache[annId] = true;
@@ -10102,7 +10200,8 @@ async function dismissAnnotation(annId) {
   _hideTooltip();
 
   try {
-    const resp = await fetch(`${API}/enrich/${currentJobId}/annotations/${encodeURIComponent(annId)}/reject`, { method: 'POST' });
+    const resp = await fetch(`${API}/enrich/${jobId}/annotations/${encodeURIComponent(annId)}/reject`, { method: 'POST' });
+    if (currentJob !== job) return;
     if (!resp.ok) {
       // Revert on failure
       delete _dismissedCache[annId];
@@ -10110,6 +10209,7 @@ async function dismissAnnotation(annId) {
       return;
     }
     const data = await resp.json();
+    if (currentJob !== job) return;
 
     // Update detail panel dismiss button if visible
     _updateDetailDismissBtn(annId);
@@ -10121,10 +10221,11 @@ async function dismissAnnotation(annId) {
     _showUndoToast(
       `Tag removed${bulkMsg}`,
       () => restoreAnnotation(annId),
-      data.same_concept_count > 0 ? () => bulkDismiss(data.folio_iri) : null,
+      data.same_concept_count > 0 ? () => bulkDismiss(data.folio_iri, job) : null,
       data.same_concept_count
     );
   } catch (e) {
+    if (currentJob !== job) return;
     delete _dismissedCache[annId];
     _updateAnnotationSpanState(annId, 'confirmed');
   }
@@ -10154,19 +10255,21 @@ async function restoreAnnotation(annId) {
   }
 }
 
-async function bulkDismiss(folioIri) {
-  if (!folioIri || !currentJobId || !canWriteCurrentJob()) return;
+async function bulkDismiss(folioIri, job = currentJob) {
+  if (!folioIri || !currentJobId || currentJob !== job || isReviewSet()) return;
+  const jobId = currentJobId;
   _hideTooltip();
   _dismissUndoToast();
 
   try {
-    const resp = await fetch(`${API}/enrich/${currentJobId}/annotations/bulk-reject`, {
+    const resp = await fetch(`${API}/enrich/${jobId}/annotations/bulk-reject`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ folio_iri: folioIri }),
     });
     if (!resp.ok) return;
     const data = await resp.json();
+    if (currentJob !== job) return;
 
     // Update UI for all rejected annotations
     (data.rejected_ids || []).forEach(id => {
@@ -10204,26 +10307,33 @@ function _updateDetailDismissBtn(annId) {
 let _undoToastTimer = null;
 
 function _showUndoToast(message, undoFn, bulkFn, bulkCount) {
-  _dismissUndoToast();
+  _dismissUndoToast(true);
+  const job = currentJob;
   const toast = document.createElement('div');
   toast.className = 'undo-toast';
   toast.id = 'undoToast';
 
   let html = `<span>${escapeHtml(message)}</span>`;
-  if (undoFn) html += `<button onclick="document.getElementById('undoToast')._undoFn()">Undo</button>`;
-  if (bulkFn && bulkCount > 0) html += `<button onclick="confirmTagRemoval(this, document.getElementById('undoToast')._bulkFn, true)">Remove all ${bulkCount + 1}</button>`;
+  if (undoFn) html += `<button data-undo-tag>Undo</button>`;
+  if (bulkFn && bulkCount > 0) html += `<button data-bulk-remove-tag>Remove all ${bulkCount + 1}</button>`;
   toast.innerHTML = html;
-  if (undoFn) toast._undoFn = () => { undoFn(); _dismissUndoToast(); };
-  if (bulkFn) toast._bulkFn = () => { bulkFn(); _dismissUndoToast(); };
+  const isActive = () => currentJob === job && toast.isConnected && !toast.classList.contains('toast-out') && !isReviewSet();
+  toast.querySelector('[data-undo-tag]')?.addEventListener('click', () => {
+    if (isActive()) undoFn();
+  });
+  toast.querySelector('[data-bulk-remove-tag]')?.addEventListener('click', event => {
+    if (isActive()) confirmTagRemoval(event.currentTarget, () => { if (isActive()) bulkFn(); }, true);
+  });
 
   document.body.appendChild(toast);
   _undoToastTimer = setTimeout(() => _dismissUndoToast(), 8000);
 }
 
-function _dismissUndoToast() {
+function _dismissUndoToast(immediate = false) {
   clearTimeout(_undoToastTimer);
   const toast = document.getElementById('undoToast');
-  if (toast) {
+  if (immediate) toast?.remove();
+  else if (toast) {
     toast.classList.add('toast-out');
     setTimeout(() => toast.remove(), 200);
   }
@@ -10252,6 +10362,7 @@ function closeTagPopover() {
 
 // Preserve the original control on Cancel so its label, action and focus survive.
 function confirmTagRemoval(button, identifier, bulk = false) {
+  const job = currentJob;
   const row = document.createElement('span');
   row.className = 'tag-remove-confirm tooltip-remove-row';
   row.setAttribute('role', 'group');
@@ -10266,10 +10377,11 @@ function confirmTagRemoval(button, identifier, bulk = false) {
     action.onclick = event => {
       event.stopPropagation();
       row._cancel();
+      if (currentJob !== job || isReviewSet()) return;
       if (label === 'Remove') {
         if (bulk) {
           if (typeof identifier === 'function') identifier();
-          else bulkDismiss(identifier);
+          else bulkDismiss(identifier, job);
         } else dismissAnnotation(identifier);
       } else button.focus();
     };
@@ -10496,6 +10608,8 @@ function toggleAlternatives(annId) {
 
 async function promoteConcept(annId, conceptIndex) {
   if (!annId || !currentJobId || isReviewSet()) return;
+  const originJob = currentJob;
+  const jobId = currentJobId;
   const annData = _annotationDataById[annId];
   if (!annData) return;
   const oldPrimaryIri = annData.concepts[0] ? annData.concepts[0].folio_iri : null;
@@ -10503,18 +10617,20 @@ async function promoteConcept(annId, conceptIndex) {
   const promotedLabel = annData.concepts[conceptIndex] ? annData.concepts[conceptIndex].folio_label : null;
 
   try {
-    const resp = await fetch(`${API}/enrich/${currentJobId}/annotations/${encodeURIComponent(annId)}/promote`, {
+    const resp = await fetch(`${API}/enrich/${jobId}/annotations/${encodeURIComponent(annId)}/promote`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ concept_index: conceptIndex }),
     });
     if (!resp.ok) return;
     const result = await resp.json();
+    if (currentJob !== originJob) return;
 
     // Refresh job data to pick up the promotion
-    const jobResp = await fetch(`${API}/enrich/${currentJobId}`);
+    const jobResp = await fetch(`${API}/enrich/${jobId}`);
     if (!jobResp.ok) return;
     const job = await jobResp.json();
+    if (currentJob !== originJob) return;
 
     // Update accumulated annotations and re-render
     accumulatedAnnotations = job.result.annotations || [];
@@ -10553,22 +10669,24 @@ async function promoteConcept(annId, conceptIndex) {
   }
 }
 
-async function cascadePromote(oldIri, newIri, annotationIds) {
-  if (!currentJobId || !canWriteCurrentJob()) return;
+async function cascadePromote(oldIri, newIri, annotationIds, originJob) {
+  if (!currentJobId || currentJob !== originJob || isReviewSet()) return;
+  const jobId = currentJobId;
   try {
     const body = { old_iri: oldIri, new_iri: newIri };
     if (annotationIds) body.annotation_ids = annotationIds;
-    const resp = await fetch(`${API}/enrich/${currentJobId}/cascade-promote`, {
+    const resp = await fetch(`${API}/enrich/${jobId}/cascade-promote`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    if (!resp.ok) return;
+    if (!resp.ok || currentJob !== originJob) return;
 
     // Refresh job data
-    const jobResp = await fetch(`${API}/enrich/${currentJobId}`);
+    const jobResp = await fetch(`${API}/enrich/${jobId}`);
     if (!jobResp.ok) return;
     const job = await jobResp.json();
+    if (currentJob !== originJob) return;
     accumulatedAnnotations = job.result.annotations || [];
     rerenderAnnotatedText();
     renderConceptsList(accumulatedAnnotations, accumulatedIndividuals);
@@ -10578,10 +10696,11 @@ async function cascadePromote(oldIri, newIri, annotationIds) {
 }
 
 // ---- Cascade promote modal ----
-let _cascadeState = {};
+let _cascadeState = null;
 
 function showCascadeModal(annotations, oldIri, newIri, oldLabel, newLabel) {
-  _cascadeState = { oldIri, newIri, annotations };
+  if (!currentJobId || isReviewSet()) return;
+  _cascadeState = { job: currentJob, oldIri, newIri };
 
   document.getElementById('cascadeTitle').textContent = 'Update related annotations';
   const n = annotations.length;
@@ -10636,6 +10755,7 @@ function updateCascadeCount() {
 }
 
 function closeCascadeModal() {
+  _cascadeState = null;
   document.getElementById('cascadeModal').classList.remove('visible');
   document.removeEventListener('keydown', cascadeKeyHandler);
   // Remove any lingering highlights
@@ -10648,10 +10768,12 @@ function cascadeKeyHandler(e) {
 }
 
 async function applyCascadeSelections() {
+  const state = _cascadeState;
+  if (!state) return;
   const checked = [...document.querySelectorAll('#cascadeList .cascade-check:checked')].map(cb => cb.value);
   closeCascadeModal();
   if (checked.length === 0) return;
-  await cascadePromote(_cascadeState.oldIri, _cascadeState.newIri, checked);
+  await cascadePromote(state.oldIri, state.newIri, checked, state.job);
 }
 
 function highlightCascadeSpan(annId, on) {
@@ -15167,8 +15289,15 @@ document.addEventListener('keydown', event => {
 
 function renderExportButtons() {
   const container = document.getElementById('exportButtons');
+  const reimport = currentJob?.reimport_required === true;
+  document.getElementById('exportFormatSummary').hidden = reimport;
+  document.getElementById('exportOptions').hidden = reimport;
   const countEl = document.getElementById('exportFormatCount');
   if (countEl) countEl.textContent = String(EXPORT_FORMATS.length);
+  if (reimport) {
+    container.innerHTML = '<p role="status">Re-import this review set</p>';
+    return;
+  }
   if (!currentJobId) {
     container.innerHTML = '<p style="color:var(--text-dim);font-size:12px">Complete an enrichment first.</p>';
     return;
@@ -15182,7 +15311,7 @@ function renderExportButtons() {
 }
 
 async function exportFormat(format, ext) {
-  if (!currentJobId) return;
+  if (!currentJobId || currentJob?.reimport_required) return;
   try {
     const inclDismissed = document.getElementById('exportIncludeDismissed')?.checked ? '&include_dismissed=true' : '';
     const r = await fetch(`${API}/enrich/${currentJobId}/export?format=${format}${inclDismissed}`);
@@ -15412,7 +15541,7 @@ function clearAll() {
   document.getElementById('metadataDisplay').innerHTML = '';
   document.getElementById('exportButtons').innerHTML = '';
   document.getElementById('tooltip').classList.remove('visible');
-  currentJobId = null;
+  setCurrentJobId(null);
   currentJob = null;
   renderReviewQueue();
   uploadedFilename = null;

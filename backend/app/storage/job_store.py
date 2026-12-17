@@ -175,6 +175,8 @@ class JobStore:
         with _job_lock(path):
             job = self._read_job(path)
             if job is not None and mutate(job):
+                if job.review_set:
+                    job.review_export_revision += 1
                 self._merge_post_job(job)
                 _write_job_atomically(path, job.model_dump_json(indent=2))
             return job

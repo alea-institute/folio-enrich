@@ -22,6 +22,7 @@ FRONTEND = BACKEND.parent / "frontend"
     "sameCandidateIdentity", "overlappingLayerVerdicts", "ordinaryIndividualFallback",
     "rapidClassSwapReject", "rapidPropertySwapReject", "rapidIndividualSwapReject",
     "detailNavigation", "propertyCardPicker", "reviewReimport", "unratedNoteDraft",
+    "classExportTiming", "propertyExportTiming", "individualExportTiming", "staleOrdinaryControls",
 ])
 def test_review_set_browser(scenario):
     node = shutil.which("node")

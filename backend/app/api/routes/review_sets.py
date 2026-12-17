@@ -198,6 +198,7 @@ async def export_review(job_id: UUID) -> JSONResponse:
             "final_concept_iri": iri,
             "final_concept_label": label,
             "reviewer_verdict": tag.reviewer_verdict,
+            "review_revision": tag.review_revision,
             "original_record": original,
             **({"original_unrecoverable": True} if original is None else {}),
         }
@@ -243,9 +244,15 @@ async def export_review(job_id: UUID) -> JSONResponse:
             tag, "individual", link.folio_iri if link else None, label, original_record(tag),
         ))
     tags.sort(key=lambda tag: tag["span"]["start"])
+    payload = {
+        **identity,
+        "job_content": job.result.metadata.get("review_source"),
+        "exported_revision": job.review_export_revision,
+        "tags": tags,
+    }
+    if job.review_set:
+        payload["original_unrecoverable_count"] = sum(tag.get("original_unrecoverable", False) for tag in tags)
     return JSONResponse(
-        {**identity, "tags": tags, **({
-            "original_unrecoverable_count": sum(tag.get("original_unrecoverable", False) for tag in tags),
-        } if job.review_set else {})},
+        payload,
         headers={"Content-Disposition": f'attachment; filename="review-{job.id}.json"'},
     )

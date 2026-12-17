@@ -116,6 +116,8 @@ class Job(BaseModel):
     review_set: str | None = None  # Display title for an imported review job.
     review_set_source: str | None = None  # File name that owns this review-set UUID.
     review_candidates_initialized: bool = Field(default=False, exclude_if=lambda value: not value)
+    # Persisted with each review-set mutation, including notes that leave the tag revision alone.
+    review_export_revision: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
 
     @model_serializer(mode="wrap")
     def _omit_optional_workflows(self, handler):
