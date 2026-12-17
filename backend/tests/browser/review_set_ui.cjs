@@ -679,6 +679,8 @@ async function reviewConflict(page, writes) {
   assert.deepEqual(writes, []);
   await page.keyboard.press('Enter');
   await queue.getByRole('status').filter({ hasText: '1 of 6 reviewed' }).waitFor();
+  await queue.getByRole('link', { name: 'Export verdicts', exact: true }).waitFor();
+  assert.equal(await queue.getByRole('alert').count(), 0);
   assert.deepEqual(writes, [['force', 'swap']]);
 }
 
@@ -757,6 +759,14 @@ async function sameLabelConflict(page, writes, scenario) {
     const wasOpen = await details.evaluate(el => el.open);
     await page.keyboard.press('Enter');
     assert.equal(await details.evaluate(el => el.open), !wasOpen);
+    assert.deepEqual(writes, []);
+    const link = queue.locator('#reviewExportLink');
+    await queue.getByRole('link', { name: 'Export verdicts · Unsaved decision', exact: true }).waitFor();
+    assert.equal(await link.getAttribute('href'), null);
+    await queue.getByRole('button', { name: 'Discard failed action' }).click();
+    await queue.getByRole('link', { name: 'Export verdicts', exact: true }).waitFor();
+    assert.equal(await link.getAttribute('href'), base + origin + '/review-export');
+    assert.equal(await queue.getByRole('alert').count(), 0);
     assert.deepEqual(writes, []);
   } else {
     const target = swaps.nth(1);
@@ -839,32 +849,80 @@ async function unlinkedIndividual(page, writes) {
   assert.deepEqual(writes, [['vale', 'swap'], ['vale', 'swap']]);
 }
 
-async function feedbackSnapshots(page, writes) {
+async function feedbackSnapshots(page, writes, _scenario, _releaseCatalog, holdNextWrite) {
   await page.goto(base + '/?job=' + fixture.cache.job.id);
   const queue = page.locator('#reviewQueue');
   const notes = page.locator('#detailNotes');
+  const link = queue.locator('#reviewExportLink');
+  const alert = queue.getByRole('alert');
+  const assertExport = async suffix => {
+    const text = suffix ? `Export verdicts · ${suffix}` : 'Export verdicts';
+    await queue.getByRole('link', { name: text, exact: true }).waitFor();
+    assert.equal(await link.getAttribute('href'), suffix ? null : base + origin + '/review-export');
+    assert.equal(await link.getAttribute('aria-disabled'), String(!!suffix));
+  };
   const classSpan = page.locator('#annotatedText .annotation-span[data-ann-id="force"]').first();
   await classSpan.click();
+  await assertExport();
+  assert.equal(await alert.count(), 0);
   const down = notes.getByRole('button', { name: 'Thumbs down' });
   await down.focus();
-  await page.keyboard.press('Enter');
-  await queue.getByRole('alert').getByText(/This tag changed/).waitFor();
+  const rating = holdNextWrite(origin + '/feedback');
+  try {
+    await page.keyboard.press('Enter');
+    await rating.entered;
+    await assertExport('Saving…');
+    assert.equal(await alert.count(), 0);
+  } finally {
+    rating.release();
+  }
+  await alert.getByText(/This tag changed/).waitFor();
   await notes.locator('[data-feedback-rating="down"]:focus').waitFor();
+  await assertExport('Unsaved decision');
 
   await notes.locator('#detailFeedbackNote').fill('Queued note');
-  await queue.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await assertExport('Unsaved decision');
+  await alert.getByText(/This tag changed/).waitFor();
+  const note = holdNextWrite(origin + '/feedback');
+  let confirm;
+  try {
+    await queue.getByRole('button', { name: 'Confirm', exact: true }).click();
+    await note.entered;
+    await assertExport('Saving…');
+    await alert.getByText(/This tag changed/).waitFor();
+    confirm = holdNextWrite(origin + '/annotations/force/confirm');
+    note.release();
+    await confirm.entered;
+    await assertExport('Saving…');
+    assert.equal(await alert.count(), 0);
+  } finally {
+    note.release();
+    confirm?.release();
+  }
   await queue.getByRole('status').filter({ hasText: '1 of 6 reviewed' }).waitFor();
-  assert.equal(await queue.getByRole('alert').count(), 0);
+  assert.equal(await alert.count(), 0);
+  await assertExport();
   assert.deepEqual(writes, [['force', 'note', 'Queued note'], ['force', 'confirm', 1]]);
   assert.equal(await notes.locator('#detailFeedbackNote').inputValue(), 'Queued note');
 
   await classSpan.click();
-  await queue.getByRole('button', { name: 'Swap to Civil Rights Claim' }).click();
+  await assertExport();
+  const swap = holdNextWrite(origin + '/annotations/force/swap');
+  try {
+    await queue.getByRole('button', { name: 'Swap to Civil Rights Claim' }).click();
+    await swap.entered;
+    await assertExport('Saving…');
+  } finally {
+    swap.release();
+  }
   await classSpan.and(page.locator('[data-label="Civil Rights Claim"]')).waitFor();
+  await assertExport();
   await notes.getByRole('button', { name: 'Thumbs up', pressed: false }).waitFor();
   assert.equal(await notes.locator('#detailFeedbackNote').inputValue(), '');
   await page.locator('#annotatedText .individual-span[data-ind-id="vale"]').click();
   await page.locator('#detailInfo').getByText('Detail for Excessive Force Claim', { exact: true }).waitFor();
+  await assertExport();
+  assert.equal(await alert.count(), 0);
   assert.equal(await notes.getByRole('button', { name: 'Thumbs up' }).count(), 0);
   assert.equal(await notes.locator('#detailFeedbackNote').count(), 0);
   assert.deepEqual(writes, [
@@ -1073,9 +1131,17 @@ async function exportTiming(page, writes, scenario, _releaseCatalog, holdNextWri
   await chosen.waitFor();
   assert.deepEqual(writes, [[id, 'confirm']]);
 
+  if (layer === 'annotations') {
+    await next.click();
+    await selectedLabel.filter({ hasText: 'Claims' }).waitFor();
+    await queue.getByRole('alert').filter({ hasText: /Annotation access is required/ }).waitFor();
+    assert.equal(await link.getAttribute('href'), null);
+  }
   if (layer === 'properties') {
     await queue.getByRole('button', { name: 'Discard failed action' }).click();
     await selection.getByText('Confirmed', { exact: true }).waitFor();
+    assert.equal(await queue.getByRole('alert').count(), 0);
+    assert.equal(await link.getAttribute('href'), base + origin + '/review-export');
   }
   held = holdNextWrite(endpoint);
   try {
@@ -1089,6 +1155,7 @@ async function exportTiming(page, writes, scenario, _releaseCatalog, holdNextWri
     held.release();
   }
   await queue.getByRole('link', { name: 'Export verdicts', exact: true }).waitFor();
+  assert.equal(await queue.getByRole('alert').count(), 0);
   await page.waitForFunction(label => document.querySelector('#reviewQueueSelection .chip-label').textContent !== label, label);
   assert.deepEqual(writes, [[id, 'confirm'], [id, 'reject']]);
 }
@@ -1306,9 +1373,16 @@ async function checkExportSetup(html, job, request, scenario, { holdNextWrite, r
     assert.match(nodes.get('reviewQueueMessage').textContent, /Annotation access is required|Review update failed/);
     assert.equal(link.href, undefined);
     assert.equal(link.textContent, 'Export verdicts · Unsaved decision');
+    if (layer === 'annotations') {
+      run('stepReviewQueue(1)');
+      assert.match(card.innerHTML, /chip-label">Claims/);
+      assert.match(nodes.get('reviewQueueMessage').textContent, /Annotation access is required/);
+      assert.equal(link.href, undefined);
+    }
     if (layer === 'properties') {
       nodes.get('reviewDiscardWrite').click();
       assert.equal(link.href, href);
+      assert.equal(nodes.get('reviewQueueNotice').hidden, true);
     }
   }
 
@@ -1328,6 +1402,7 @@ async function checkExportSetup(html, job, request, scenario, { holdNextWrite, r
   await hold.release();
   await saved;
   assert.equal(link.href, href);
+  assert.equal(nodes.get('reviewQueueNotice').hidden, true);
   assert.doesNotMatch(card.innerHTML, escapeLabel);
   const after = readExport && await readExport(href);
   if (readExport) {
@@ -1409,10 +1484,10 @@ async function checkStaleOrdinarySetup(html, job, request, writes) {
   assert.deepEqual(writes, [[annotation.id, 'reject']]);
 }
 
-async function checkFeedbackSetup(html, job, request, writes, scenario) {
+async function checkFeedbackSetup(html, job, request, writes, scenario, holdNextWrite) {
   const displayed = structuredClone(job);
   const tag = displayed.result.annotations.find(tag => tag.id === 'force');
-  const button = { dataset: { feedbackRating: 'up' }, addEventListener(event, handler) { this[event] = handler; } };
+  const button = { dataset: { feedbackRating: 'down' }, addEventListener(event, handler) { this[event] = handler; } };
   const note = { value: 'Queued note', addEventListener(event, handler) { this[event] = handler; } };
   const { nodes, rendered } = queueSetup(html, displayed, {
     displayed: tag, _currentDetailCandidateId: tag.concepts[0].candidate_id,
@@ -1460,14 +1535,56 @@ async function checkFeedbackSetup(html, job, request, writes, scenario) {
     render('displayed.concepts[0].folio_iri');
     assert.match(notes.innerHTML, /data-feedback-rating="up" aria-pressed="false"/);
   } else {
-    note.input();
-    note.blur({ relatedTarget: null });
+    const run = code => vm.runInContext(code, rendered);
     const exportLink = nodes.get('reviewExportLink');
-    if (scenario === 'feedbackSnapshots') assert.equal(exportLink.textContent, 'Export verdicts · Saving…');
-    else assert.equal(exportLink.textContent, 'Export verdicts');
-    await vm.runInContext('saveTagReview(displayed, "confirm")', rendered);
-    assert.equal(exportLink.textContent, 'Export verdicts');
-    assert.equal(nodes.get('reviewQueueMessage').textContent, '');
+    const notice = nodes.get('reviewQueueNotice');
+    const message = nodes.get('reviewQueueMessage');
+    const href = base + origin + '/review-export';
+    const assertExport = (text, enabled) => {
+      assert.deepEqual([exportLink.textContent, exportLink.href, exportLink['aria-disabled']],
+        [text, enabled ? href : undefined, String(!enabled)]);
+    };
+    if (scenario === 'feedbackSnapshots') {
+      assert.match(html, /id="reviewQueueNotice" hidden>\s*<span id="reviewQueueMessage" role="alert"><\/span>/);
+      assertExport('Export verdicts', true);
+      assert.equal(notice.hidden, true);
+      note.value = 'Initial note';
+      button.click();
+      assertExport('Export verdicts · Saving…', false);
+      assert.equal(notice.hidden, true);
+      await run('reviewWrites.get(currentJobId).get(reviewWriteKey("annotations", displayed.id)).tail');
+      assertExport('Export verdicts · Unsaved decision', false);
+      assert.equal(notice.hidden, false);
+      assert.equal(message.textContent, 'This tag changed: Excessive Force Claim (force). Current concept: Excessive Force Claim.');
+      assert.deepEqual(writes, []);
+      Object.assign(tag, structuredClone(displayed.result.annotations.find(item => item.id === tag.id)));
+      render('displayed.concepts[0].folio_iri');
+      assert.match(notes.innerHTML, /Updated elsewhere<\/textarea>/);
+      note.value = 'Queued note';
+    }
+    note.input();
+    if (scenario === 'feedbackSnapshots') assertExport('Export verdicts · Unsaved decision', false);
+    note.blur({ relatedTarget: null });
+    if (scenario === 'feedbackSnapshots') assertExport('Export verdicts · Saving…', false);
+    else assertExport('Export verdicts', true);
+    const confirm = scenario === 'feedbackSnapshots' ? holdNextWrite(origin + '/annotations/force/confirm') : null;
+    const saved = run('saveTagReview(displayed, "confirm")');
+    if (confirm) {
+      try {
+        await confirm.entered;
+        assert.deepEqual(writes, [['force', 'note', 'Queued note']]);
+        assert.equal(message.textContent, '');
+        assert.equal(notice.hidden, true);
+        assertExport('Export verdicts · Saving…', false);
+      } finally {
+        confirm.release();
+      }
+    }
+    await saved;
+    assert.equal(nodes.get('reviewQueueProgress').textContent, '1 of 6 reviewed');
+    assert.equal(message.textContent, '');
+    assert.equal(notice.hidden, true);
+    assertExport('Export verdicts', true);
     if (scenario === 'unratedNoteDraft') {
       assert.deepEqual(writes, [['force', 'confirm']]);
     } else {
@@ -1499,6 +1616,8 @@ async function checkRapidSetup(html, job, request, writes, scenario) {
       return fetch(url, options);
     },
   });
+  const link = nodes.get('reviewExportLink');
+  const href = link.href;
   await vm.runInContext(`
     selectReviewQueueTag(null, tag, layer, false);
     saveTagReview(tag, "promote", alternative, layer);
@@ -1511,10 +1630,18 @@ async function checkRapidSetup(html, job, request, writes, scenario) {
   assert.match(nodes.get('reviewQueueCurrent').innerHTML, new RegExp('chip-label">' + promoted));
   assert.ok(nodes.get('reviewQueueMessage').textContent.includes('(' + id + ')'));
   assert.ok(nodes.get('reviewQueueMessage').textContent.includes('Current concept: ' + promoted));
+  assert.equal(link.textContent, 'Export verdicts · Unsaved decision');
+  assert.equal(link.href, undefined);
   assert.equal(rendered.document.activeElement, nodes.get('reviewQueueSelection'));
   assert.deepEqual(attempts, [`/${layer}/${id}/swap`, `/${layer}/${id}/reject`]);
   assert.deepEqual(writes, [[id, 'swap']]);
 
+  if (layer === 'annotations') {
+    nodes.get('reviewDiscardWrite').click();
+    assert.equal(nodes.get('reviewQueueNotice').hidden, true);
+    assert.equal(link.href, href);
+    assert.deepEqual(writes, [[id, 'swap']]);
+  }
   const current = displayed.result[layer].find(tag => tag.id === id);
   rendered.tag = current;
   await vm.runInContext(`
@@ -1524,6 +1651,8 @@ async function checkRapidSetup(html, job, request, writes, scenario) {
     reviewWrites.get(currentJobId).get(reviewWriteKey(layer, tag.id)).tail;
   `, rendered);
   assert.match(nodes.get('reviewQueueCurrent').innerHTML, /chip-label">Complaint/);
+  assert.equal(nodes.get('reviewQueueNotice').hidden, true);
+  assert.equal(link.href, href);
   assert.deepEqual(writes, [[id, 'swap'], [id, 'confirm']]);
 }
 
@@ -1832,11 +1961,7 @@ async function checkSetups() {
     if (scenario === 'ordinaryIndividualFallback') await checkOrdinaryFallbackSetup(html, job, request);
     if (scenario === 'feedbackSnapshots') {
       const force = job.result.annotations.find(tag => tag.id === 'force');
-      const feedback = (rating, comment) => request(origin + '/feedback', 'POST', {
-        annotation_id: 'force', rating, comment, ...expectation(force),
-      });
-      assert.equal((await feedback('down', 'Initial note')).status, 409);
-      await checkFeedbackSetup(html, job, request, writes, scenario);
+      await checkFeedbackSetup(html, job, request, writes, scenario, holdNextWrite);
       assert.equal(force.review_revision, 2);
     }
     if (job.review_capability?.can_write) {

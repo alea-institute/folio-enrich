@@ -9232,7 +9232,11 @@ function enqueueReviewWrite(job, id, expected, request) {
   const key = reviewWriteKey(layer, id);
   // A deliberate repeat can retry a failed operation. Notes are bound to a candidate.
   const failureKey = JSON.stringify([layer, id, path, payload.note_only ? expected.expected_primary.candidate_id : null]);
-  const retrying = reviewFailures.get(jobId)?.get(failureKey);
+  // A later successful write resolves known conflicts for this tag. Other
+  // failed operations still require their own retry or discard.
+  const superseded = [...(reviewFailures.get(jobId)?.values() ?? [])].filter(failure =>
+    failure.key === failureKey || (failure.conflict && isReviewTag(failure, layer, id))
+  );
   if (!reviewWrites.has(jobId)) reviewWrites.set(jobId, new Map());
   const writes = reviewWrites.get(jobId);
   const pending = writes.get(key) || {};
@@ -9265,7 +9269,7 @@ function enqueueReviewWrite(job, id, expected, request) {
       } else if (response.ok) {
         const { annotation } = await response.json();
         if (!annotation) throw new Error();
-        if (retrying) clearReviewFailure(jobId, retrying);
+        for (const failure of superseded) clearReviewFailure(jobId, failure);
         if (feedback) {
           const candidate = expected.expected_primary.candidate_id;
           const drafts = reviewNoteDrafts.get(job);
