@@ -9048,11 +9048,11 @@ function renderReviewQueue(focus = false) {
   host.innerHTML = tag ? `
     <div tabindex="-1" id="reviewQueueSelection">
       <div class="review-queue-badges">
-        <span class="status-chip"><strong class="chip-label">${escapeHtml(reviewConceptLabel(primary))}</strong></span>
+        <span class="status-chip" role="group" aria-label="Concept label"><strong class="chip-label">${escapeHtml(reviewConceptLabel(primary))}</strong></span>
         <span class="status-chip">${reviewLayerLabels[layer]}</span>
         <span class="status-chip">${reviewVerdictLabels[tag.reviewer_verdict || 'unreviewed']}</span>
       </div>
-      <div class="review-queue-excerpt">${escapeHtml(tag.span.text)}</div>
+      <div class="review-queue-excerpt" role="group" aria-label="Tagged text excerpt">${escapeHtml(tag.span.text)}</div>
       ${layer === 'annotations' ? '' : reviewEvidence(primary?.reason || primary?.sources?.length ? primary : tag)}
     </div>
     ${reviewTagActions(tag, { layer, alternativesOpen })}` : '';
@@ -9115,8 +9115,8 @@ function renderReviewTagPopover(el, annotation, alternativesOpen = false) {
       ${reviewAlternatives(annotation, 'annotations', alternativesOpen)}
     </div>`;
   tooltip.querySelector('select')?.addEventListener('change', event => {
-    showReviewTagPopover(el, event.target.value);
-    tooltip.querySelector('select')?.focus();
+    showReviewTagPopover(el, event.target.value, false);
+    tooltip.querySelector('select')?.focus({ preventScroll: true });
   });
   tooltip.querySelector('details')?.addEventListener('toggle', () => _positionTooltip(tooltip, el));
   tooltip.classList.add('visible');
@@ -10687,8 +10687,9 @@ document.addEventListener('click', event => {
     }
     return;
   }
+  // The verdict handler refreshes an open review popover on conflict.
   if (!event.target.closest('.annotation-span, .concept-tooltip')
-      && !(isReviewSet() && event.target.closest('#propertiesList .prop-card'))) {
+      && !(isReviewSet() && event.target.closest('#propertiesList .prop-card, #reviewQueueCurrent button[data-review-action]'))) {
     document.getElementById('tooltip').classList.remove('visible');
   }
 });

@@ -103,7 +103,11 @@ async function openFixture(browser, scenario) {
       annotation_id: force.id, folio_iri: force.concepts[0].folio_iri, folio_label: force.concepts[0].folio_label,
     });
   }
-  if (scenario === 'detailNavigation') job.result.individuals[0].class_links[0].annotation_id = force.id;
+  if (scenario === 'detailNavigation') {
+    const [individual] = job.result.individuals;
+    individual.individual_type = 'named_entity';
+    individual.class_links[0].annotation_id = force.id;
+  }
   if (scenario === 'importedStrings') {
     force.id = oddTagId;
     const person = job.result.individuals[0];
@@ -316,20 +320,33 @@ async function openFixture(browser, scenario) {
     if (url.pathname === '/settings') return json({ llm_provider: 'google', llm_model: 'test', proposition_taxonomy: {} });
     if (url.pathname === '/settings/providers') return json({ providers: {}, current: {} });
     if (url.pathname === '/settings/known-models') return json({ models: {} });
-    if (url.pathname === '/concepts/batch') return json({});
-    if (['layerIdentityAndRendering', 'feedbackSnapshots', 'detailNavigation'].includes(scenario) && url.pathname === '/concepts/_') {
-      const iri = url.searchParams.get('iri');
+    const detailNavigationBatch = scenario === 'detailNavigation' && url.pathname === '/concepts/batch';
+    if (detailNavigationBatch || (url.pathname === '/concepts/_'
+        && ['layerIdentityAndRendering', 'feedbackSnapshots', 'detailNavigation'].includes(scenario))) {
       const candidates = [
-        ...force.concepts, ...job.result.individuals[0].class_links, ...job.result.individuals[0].alternates,
+        ...job.result.annotations.flatMap(tag => tag.concepts),
+        ...job.result.individuals[0].class_links, ...job.result.individuals[0].alternates,
       ];
-      const candidate = candidates.find(value => value?.folio_iri === iri);
-      if (candidate) return json({
-        iri, label: candidate.folio_label, definition: 'Detail for ' + candidate.folio_label,
-        ...(scenario === 'detailNavigation' ? { hierarchy_path: [
-          { iri_hash: 'root', label: 'Root' }, { iri_hash: iri.split('/').pop(), iri, label: candidate.folio_label },
-        ] } : {}),
-      });
+      const detailForIri = iri => {
+        const candidate = candidates.find(value => value?.folio_iri === iri);
+        if (!candidate) return null;
+        const { folio_label: label } = candidate;
+        return {
+          iri, label, definition: 'Detail for ' + label,
+          ...(scenario === 'detailNavigation' ? { hierarchy_path: [
+            { iri_hash: 'root', label: 'Root' }, { iri_hash: iri.split('/').pop(), iri, label },
+          ] } : {}),
+        };
+      };
+      if (detailNavigationBatch) {
+        assert.equal(route.request().method(), 'POST');
+        const { iri_hashes: iris } = route.request().postDataJSON();
+        return json(Object.fromEntries(iris.map(iri => [iri, detailForIri(iri)]).filter(([, detail]) => detail)));
+      }
+      const detail = detailForIri(url.searchParams.get('iri'));
+      if (detail) return json(detail);
     }
+    if (url.pathname === '/concepts/batch') return json({});
     return route.fulfill({ status: 404, json: {} });
   });
   return { page, errors, writes, job, releaseCatalog };
@@ -356,7 +373,7 @@ async function reviewSet(page, writes) {
   await propSpan.and(page.locator('.review-queue-tag')).waitFor();
   assert.equal(await queue.locator('details').evaluate(details => details.open), true);
   await queue.getByText('Captures the asserting relation.', { exact: true }).waitFor();
-  await page.locator('[data-ind-id="vale"]').click();
+  await page.locator('#annotatedText [data-ind-id="vale"]').click();
   await selection.getByText('Individual', { exact: true }).waitFor();
   assert.equal(await selection.locator('strong').textContent(), 'Police Officer');
   await selection.getByText('Officer Vale', { exact: true }).waitFor();
@@ -640,15 +657,35 @@ async function reviewConflict(page, writes) {
 }
 
 async function popoverConflict(page, writes) {
+  const attempts = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().startsWith(base + origin + '/')) {
+      attempts.push(new URL(request.url()).pathname.slice(origin.length));
+    }
+  });
   await page.goto(base + '/?job=' + fixture.cache.job.id);
-  const sharedSpan = page.locator('[data-ann-id="overlap"][data-multi-count="2"]').first();
+  const sharedSpan = page.locator('#annotatedText [data-ann-id="overlap"][data-multi-count="2"]')
+    .filter({ hasNot: page.locator('.property-span') });
   const tooltip = page.locator('#tooltip.visible');
   const picker = tooltip.getByRole('combobox', { name: 'Class tag' });
   const queue = page.getByRole('region', { name: 'Review queue' });
+  const force = queue.locator('[data-review-layer="annotations"][data-review-tag="force"]');
+  const overlap = queue.locator('[data-review-layer="annotations"][data-review-tag="overlap"]');
+
+  await sharedSpan.click();
+  await picker.selectOption('force');
+  await force.waitFor();
+  await tooltip.getByRole('button', { name: 'Close', exact: true }).click();
+
   await sharedSpan.focus();
   await page.keyboard.press('Enter');
-  await picker.selectOption('force');
-  await picker.selectOption('overlap');
+  await page.keyboard.press('Tab');
+  assert.equal(await picker.evaluate(el => el === document.activeElement), true);
+  await page.keyboard.press('End');
+  await force.waitFor();
+  await page.keyboard.press('Home');
+  await overlap.waitFor();
+  assert.deepEqual(attempts, []);
   await queue.locator('details').evaluate(details => { details.open = false; });
   await tooltip.locator('summary').focus();
   await page.keyboard.press('Enter');
@@ -657,17 +694,19 @@ async function popoverConflict(page, writes) {
   assert.equal(await tooltip.locator('details').evaluate(details => details.open), true);
   assert.equal(await queue.locator('details').evaluate(details => details.open), false);
   await queue.locator('summary').evaluate(summary => { summary.parentElement.open = true; });
-  const swap = queue.getByRole('button', { name: 'Swap to Civil Rights Claim' });
+  const swap = overlap.getByRole('button', { name: 'Swap to Civil Rights Claim' });
   await swap.focus();
   await page.keyboard.press('Enter');
-  await queue.getByRole('alert').getByText(/This tag changed/).waitFor();
+  await queue.getByRole('alert').getByText(/This tag changed:.*\(overlap\)\. Current concept: Police Misconduct/).waitFor();
   assert.equal(await picker.inputValue(), 'overlap');
   assert.equal(await tooltip.locator('details').evaluate(details => details.open), true);
   assert.equal(await swap.evaluate(button => document.activeElement === button), true);
   await queue.locator('#reviewQueueSelection strong').filter({ hasText: 'Police Misconduct' }).waitFor();
+  assert.deepEqual(attempts, ['/annotations/overlap/swap']);
   assert.deepEqual(writes, []);
   await page.keyboard.press('Enter');
   await queue.getByRole('status').filter({ hasText: '1 of 7 reviewed' }).waitFor();
+  assert.deepEqual(attempts, ['/annotations/overlap/swap', '/annotations/overlap/swap']);
   assert.deepEqual(writes, [['overlap', 'swap']]);
 }
 
@@ -911,25 +950,32 @@ async function detailNavigation(page, writes) {
   await page.goto(base + '/?job=' + fixture.cache.job.id);
   const queue = page.locator('#reviewQueue');
   const hierarchy = page.locator('#detailAncestry');
+  const selection = queue.locator('#reviewQueueSelection');
+  const conceptLabel = selection.getByRole('group', { name: 'Concept label', exact: true }).locator('.chip-label');
+  const excerpt = selection.getByRole('group', { name: 'Tagged text excerpt', exact: true });
+  const forceSelected = async () => {
+    await conceptLabel.filter({ hasText: /^Excessive Force Claim$/ }).waitFor();
+    assert.equal(await excerpt.textContent(), 'Excessive Force Claim');
+  };
   await page.locator('#annotatedText [data-ind-id="vale"]').first().click();
-  await queue.locator('#reviewQueueSelection').getByText('Police Officer', { exact: true }).waitFor();
+  await conceptLabel.filter({ hasText: /^Police Officer$/ }).waitFor();
   await hierarchy.getByRole('button', { name: /Alternatives/ }).click();
   const civilRights = hierarchy.getByText('Civil Rights Claim', { exact: true });
   await civilRights.waitFor();
   await queue.getByRole('button', { name: 'Next tag' }).click();
-  await queue.locator('#reviewQueueSelection').getByText('Documentary Evidence', { exact: true }).waitFor();
+  await conceptLabel.filter({ hasText: /^Documentary Evidence$/ }).waitFor();
   await hierarchy.getByText('Police Officer', { exact: true }).click();
-  await queue.locator('#reviewQueueSelection').getByText('Police Officer', { exact: true }).waitFor();
+  await conceptLabel.filter({ hasText: /^Police Officer$/ }).waitFor();
   assert.equal(await hierarchy.locator('[data-hierarchy-promote], [data-hierarchy-candidate-id], .alt-promote-icon').count(), 0);
   await civilRights.click();
-  await queue.locator('#reviewQueueSelection').getByText('Excessive Force Claim', { exact: true }).waitFor();
+  await forceSelected();
   assert.equal(await page.locator('#detailContent button:visible').filter({ hasText: /^(Confirm|Reject|Restore|Swap|Promote|Remove tag|Remove all)/ }).count(), 0);
   await page.getByRole('tab', { name: 'Individuals' }).click();
   await page.locator('#individualsList [data-ind-id="vale"]').click();
-  await queue.locator('#reviewQueueSelection').getByText('Police Officer', { exact: true }).waitFor();
+  await conceptLabel.filter({ hasText: /^Police Officer$/ }).waitFor();
   await page.getByRole('tab', { name: 'Concepts' }).click();
-  await page.locator('#conceptsList [data-annotation-target="force"]').first().click();
-  await queue.locator('#reviewQueueSelection').getByText('Excessive Force Claim', { exact: true }).waitFor();
+  await page.locator('#conceptsList [data-annotation-target="force"]').getByText('Excessive Force Claim', { exact: true }).click();
+  await forceSelected();
   assert.deepEqual(writes, []);
 }
 
@@ -978,7 +1024,7 @@ async function unratedNoteDraft(page, writes) {
   await queue.locator('#reviewQueueSelection').getByText('Civil Rights Claim', { exact: true }).waitFor();
   await expectNote('');
   await queue.getByRole('button', { name: 'Swap to Excessive Force Claim' }).click();
-  await queue.locator('#reviewQueueSelection').getByText('Excessive Force Claim', { exact: true }).waitFor();
+  await queue.locator('#reviewQueueSelection .chip-label').filter({ hasText: /^Excessive Force Claim$/ }).waitFor();
   await expectNote('Unsaved candidate note');
   assert.deepEqual(writes, [['force', 'confirm'], ['force', 'swap'], ['force', 'swap']]);
 }
@@ -1215,13 +1261,22 @@ async function checkDetailNavigationSetup(html, job, request, writes) {
     _annotationDataById: { [classTag.id]: classTag },
     _currentDetailIndividual: { id: individual.id },
     _currentDetailAnnId: classTag.id,
-    _conceptDetailCache: details, detail: details[individual.class_links[0].folio_iri],
+    _conceptDetailCache: {}, detail: details[individual.class_links[0].folio_iri],
+    _dismissedCache: {}, ontologyForIri: () => 'folio', fetch: fetchFixture(request),
     getBranchColor: () => '#333333',
     navigateToAnnotation(id) {
       assert.equal(id, classTag.id);
       vm.runInContext('selectReviewQueueTag(null, _annotationDataById.force, "annotations", false)', rendered);
     },
   });
+  await vm.runInContext(section(html, 'const _conceptsTabCollapsed', 'function renderDetailInfo(')
+    + section(html, 'let _conceptsRenderGeneration', 'function renderTriples(')
+    + '\nrenderConceptsList(accumulatedAnnotations, accumulatedIndividuals);', rendered);
+  assert.match(nodes.get('conceptsList').innerHTML, /data-annotation-target="force"[^]*Excessive Force Claim/);
+  vm.runInContext(section(html, 'function renderIndividualsTab(', 'function renderPropertiesTab(')
+    + '\nrenderIndividualsTab(accumulatedIndividuals);', rendered);
+  assert.match(nodes.get('individualsList').innerHTML, /data-ind-id="vale"[^]*Officer Vale/);
+  Object.assign(rendered._conceptDetailCache, details);
   rendered.document.addEventListener = (type, listener) => { if (type === 'click') dispatch = listener; };
   vm.runInContext(section(html, "document.addEventListener('click', event => {\n  const control", '// Detail Panel')
     + section(html, 'const _ancestryCollapsed', '// Concepts Tab — Hierarchy Tree')
@@ -1232,7 +1287,43 @@ async function checkDetailNavigationSetup(html, job, request, writes) {
   assert.doesNotMatch(hierarchy.innerHTML, /data-hierarchy-(promote|candidate-id)|alt-promote-icon/);
   assert.equal(hierarchy.onclick, null);
   dispatch({ target: { closest: () => ({ dataset: { annotationTarget: classTag.id } }) } });
-  assert.match(nodes.get('reviewQueueCurrent').innerHTML, /chip-label">Excessive Force Claim/);
+  const card = nodes.get('reviewQueueCurrent').innerHTML;
+  assert.match(card, /role="group" aria-label="Concept label"><strong class="chip-label">Excessive Force Claim<\/strong>/);
+  assert.match(card, /class="review-queue-excerpt" role="group" aria-label="Tagged text excerpt">Excessive Force Claim<\/div>/);
+  assert.deepEqual(writes, []);
+}
+
+function checkClassPickerSetup(html, job, writes) {
+  let dispatch;
+  const [force, overlap] = ['force', 'overlap'].map(id => job.result.annotations.find(tag => tag.id === id));
+  const span = {
+    dataset: { annId: overlap.id, annIds: JSON.stringify([overlap.id, force.id]) },
+    getBoundingClientRect: () => ({ top: 5, bottom: 10 }),
+  };
+  const { nodes, rendered } = queueSetup(html, job, {
+    span, _annotationDataById: { force, overlap }, _positionTooltip() {}, loadConceptDetail() {}, _tooltipTrigger: null,
+    window: { innerHeight: 100 },
+  });
+  rendered.document.addEventListener = (type, listener) => { if (type === 'click') dispatch = listener; };
+  vm.runInContext(section(html, "document.addEventListener('click', event => {\n  const control", '// Detail Panel')
+    + section(html, 'function spanIds(', 'function annotationSpanForId('), rendered);
+  const tooltip = rendered.document.getElementById('tooltip');
+  const picker = { addEventListener(_type, listener) { this.change = listener; }, focus() {} };
+  let visible = false;
+  tooltip.classList = { add() { visible = true; }, remove() { visible = false; } };
+  tooltip.querySelector = selector => selector === 'select' && tooltip.innerHTML.includes('<select') ? picker : null;
+  vm.runInContext('showReviewTagPopover(span, span.dataset.annId, false)', rendered);
+  assert.match(tooltip.innerHTML, /aria-label="Class tag"/);
+  assert.doesNotMatch(tooltip.innerHTML, /data-review-action/);
+  picker.change({ target: { value: force.id } });
+  assert.match(nodes.get('reviewQueueCurrent').innerHTML, /data-review-tag="force" data-review-layer="annotations"/);
+  picker.change({ target: { value: overlap.id } });
+  assert.match(nodes.get('reviewQueueCurrent').innerHTML, /data-review-tag="overlap" data-review-layer="annotations"/);
+  const swapButton = { closest: selector => selector.includes('#reviewQueueCurrent button[data-review-action]') ? swapButton : null };
+  dispatch({ target: swapButton });
+  assert.equal(visible, true, 'Queue verdict clicks must leave the popover available for conflict refresh');
+  dispatch({ target: { closest: () => null } });
+  assert.equal(visible, false);
   assert.deepEqual(writes, []);
 }
 
@@ -1428,6 +1519,7 @@ async function checkSetups() {
     }
     if (rapidLayers[scenario]) await checkRapidSetup(html, job, request, writes, scenario);
     if (scenario === 'detailNavigation') await checkDetailNavigationSetup(html, job, request, writes);
+    if (scenario === 'popoverConflict') checkClassPickerSetup(html, job, writes);
     if (scenario === 'propertyCardPicker') checkPropertyCardPickerSetup(html, job);
     if (scenario === 'reviewReimport') {
       const { nodes } = queueSetup(html, job);
