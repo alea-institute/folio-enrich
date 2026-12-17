@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime, timezone
+from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, field_validator
+from fastapi import APIRouter, HTTPException, Request, Response
+from pydantic import BaseModel, Field, field_validator
 from sse_starlette.sse import EventSourceResponse
 
-from app.api.auth import require_annotation
+from app.api.auth import require_annotation_request
+from app.api.review_access import ReviewCapability, require_review_job_write, review_capability
+from app.models.annotation import Annotation, StageEvent
 from app.models.document import DocumentInput
 from app.models.job import Job, JobStatus
 from app.pipeline.orchestrator import PipelineOrchestrator, TaskLLMs
@@ -115,14 +119,7 @@ def push_permitted(request: Request) -> bool:
     X-Admin-Token, or the browser's annotation-access cookie (same-origin).
     """
     try:
-        require_annotation(
-            request.headers.get("x-annotation-token"),
-            request.headers.get("x-admin-token"),
-            request.cookies.get("folio_annotation_access"),
-            request.headers.get("origin"),
-            request.headers.get("host"),
-            request.headers.get("cf-access-jwt-assertion"),
-        )
+        require_annotation_request(request)
     except HTTPException:
         return False
     return True
@@ -257,9 +254,26 @@ async def load_job_or_404(job_id: UUID) -> Job:
     return job
 
 
+async def load_job_for_write(job_id: UUID, request: Request) -> Job:
+    job = await load_job_or_404(job_id)
+    require_review_job_write(job, request)
+    return job
+
+
+class JobResponse(Job):
+    review_capability: ReviewCapability | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+
+
 @router.get("/{job_id}")
-async def get_enrichment(job_id: UUID) -> Job:
-    return await load_job_or_404(job_id)
+async def get_enrichment(job_id: UUID, request: Request, response: Response) -> JobResponse:
+    job = await load_job_or_404(job_id)
+    payload = JobResponse.model_validate(job, from_attributes=True)
+    payload.review_capability = review_capability(job, request)
+    if payload.review_capability is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+    return payload
 
 
 @router.get("/{job_id}/propositions/{proposition_ref:path}")
@@ -299,6 +313,17 @@ async def get_annotation_lineage(job_id: UUID, annotation_id: str) -> dict:
     raise HTTPException(status_code=404, detail="Annotation not found")
 
 
+class CandidateIdentity(BaseModel):
+    folio_iri: str | None
+    folio_label: str | None
+    concept_text: str
+
+
+class ReviewPrecondition(BaseModel):
+    review_revision: int | None = None
+    expected_primary: CandidateIdentity | None = None
+
+
 class PromoteRequest(BaseModel):
     concept_index: int
 
@@ -309,90 +334,170 @@ class CascadePromoteRequest(BaseModel):
     annotation_ids: list[str] | None = None
 
 
-@router.post("/{job_id}/annotations/{annotation_id}/promote")
-async def promote_concept(job_id: UUID, annotation_id: str, req: PromoteRequest) -> dict:
-    """Promote a backup concept to primary (index 0)."""
-    job = await _job_store.load(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Job not found")
+def _promote_class_tag(ann: Annotation, index: int, *, review_set: bool, cascade: bool = False) -> None:
+    if review_set:
+        if ann.review_original_concepts is None:
+            ann.review_original_concepts = [concept.model_copy(deep=True) for concept in ann.concepts]
+        ann.reviewer_verdict = "swapped"
+        ann.state = "confirmed"
+        ann.dismissed_at = None
+    old_primary, promoted = ann.concepts[0], ann.concepts[index]
+    ann.concepts[0], ann.concepts[index] = promoted, old_primary
+    promoted.state = "confirmed"
+    old_primary.state = "backup"
+    prefix = "Cascade: promoted" if cascade else "Promoted"
+    ann.lineage.append(StageEvent(
+        stage="user",
+        action="user_promotion",
+        detail=f"{prefix} '{promoted.folio_label}' over '{old_primary.folio_label}'",
+    ))
 
+
+def _annotation_or_404(job: Job, annotation_id: str) -> Annotation:
     for ann in job.result.annotations:
         if ann.id == annotation_id:
-            if req.concept_index < 0 or req.concept_index >= len(ann.concepts):
-                raise HTTPException(status_code=400, detail="Invalid concept_index")
-            if req.concept_index == 0:
-                return {"status": "already_primary"}
-
-            # Swap: move selected to position 0
-            promoted = ann.concepts.pop(req.concept_index)
-            old_primary = ann.concepts[0]
-            promoted.state = "confirmed"
-            old_primary.state = "backup"
-            ann.concepts[0] = promoted
-            ann.concepts.insert(req.concept_index, old_primary)
-
-            # Record lineage event
-            from app.models.annotation import StageEvent
-            ann.lineage.append(StageEvent(
-                stage="user",
-                action="user_promotion",
-                detail=f"Promoted '{promoted.folio_label}' over '{old_primary.folio_label}'",
-            ))
-
-            await _job_store.save(job)
-            return {
-                "status": "promoted",
-                "annotation_id": annotation_id,
-                "promoted_iri": promoted.folio_iri,
-                "demoted_iri": old_primary.folio_iri,
-            }
-
+            return ann
     raise HTTPException(status_code=404, detail="Annotation not found")
 
 
-@router.post("/{job_id}/cascade-promote")
-async def cascade_promote(job_id: UUID, req: CascadePromoteRequest) -> dict:
-    """Promote a backup concept across all annotations sharing the old primary IRI."""
-    job = await _job_store.load(job_id)
-    if job is None:
+def _check_review_precondition(ann: Annotation, expected: ReviewPrecondition | None) -> None:
+    primary = CandidateIdentity.model_validate(ann.concepts[0], from_attributes=True) if ann.concepts else None
+    if (primary is None or expected is None or expected.review_revision != ann.review_revision
+            or expected.expected_primary != primary):
+        raise HTTPException(status_code=409, detail="This tag changed. Review the current tag and try again.")
+
+
+async def displayed_review_precondition(request: Request) -> ReviewPrecondition | None:
+    # Ordinary verdict routes retain their original body contract. Only review
+    # jobs interpret the extra fields as optimistic concurrency preconditions.
+    try:
+        return ReviewPrecondition.model_validate(await request.json())
+    except ValueError:
+        return None
+
+
+def _dismiss_annotation(ann: Annotation, now: str, *, bulk: bool = False) -> None:
+    prev_state = ann.state
+    ann.state = "rejected"
+    ann.dismissed_at = now
+    ann.lineage.append(StageEvent(
+        stage="user",
+        action="user_rejected",
+        detail="Bulk dismissed as false positive" if bulk else f"Dismissed as false positive (was '{prev_state}')",
+    ))
+
+
+def _restore_annotation(ann: Annotation) -> None:
+    ann.state = "confirmed"
+    ann.dismissed_at = None
+    ann.feedback = []
+    ann.lineage.append(StageEvent(stage="user", action="user_restored", detail="Restored from dismissed state"))
+
+
+async def apply_class_review(
+    job_id: UUID,
+    annotation_id: str,
+    action: Literal["confirm", "reject", "promote", "restore"],
+    expected: ReviewPrecondition | None,
+    *,
+    index: int = 0,
+) -> dict:
+    result = {}
+
+    def mutate(job: Job) -> bool:
+        ann = _annotation_or_404(job, annotation_id)
+        _check_review_precondition(ann, expected)
+        if action == "promote":
+            if not 0 <= index < len(ann.concepts):
+                raise HTTPException(status_code=400, detail="Invalid concept_index")
+            if index == 0:
+                result.update(status="already_primary", annotation=ann)
+                return False
+            _promote_class_tag(ann, index, review_set=True)
+            result.update(
+                status="promoted", annotation_id=annotation_id,
+                promoted_iri=ann.concepts[0].folio_iri, demoted_iri=ann.concepts[index].folio_iri,
+            )
+        elif action == "confirm":
+            ann.state = "confirmed"
+            ann.dismissed_at = None
+            ann.reviewer_verdict = "confirmed"
+        elif action == "reject":
+            if ann.state == "rejected" and ann.reviewer_verdict == "rejected":
+                result.update(status="already_rejected", annotation=ann)
+                return False
+            _dismiss_annotation(ann, datetime.now(timezone.utc).isoformat())
+            ann.reviewer_verdict = "rejected"
+            result["status"] = "rejected"
+        else:
+            if ann.state != "rejected":
+                result.update(status="not_rejected", current_state=ann.state)
+                return False
+            _restore_annotation(ann)
+            if ann.reviewer_verdict == "rejected":
+                ann.reviewer_verdict = "unreviewed"
+            result.update(status="restored", annotation_id=annotation_id)
+        ann.review_revision += 1
+        result["annotation"] = ann
+        return True
+
+    if await _job_store.update(job_id, mutate) is None:
         raise HTTPException(status_code=404, detail="Job not found")
+    return result
 
-    from app.models.annotation import StageEvent
 
+@router.post("/{job_id}/annotations/{annotation_id}/promote")
+async def promote_concept(job_id: UUID, annotation_id: str, req: PromoteRequest, request: Request) -> dict:
+    """Promote a backup concept to primary (index 0)."""
+    job = await load_job_for_write(job_id, request)
+    if job.review_set:
+        return await apply_class_review(
+            job_id, annotation_id, "promote", await displayed_review_precondition(request),
+            index=req.concept_index,
+        )
+
+    ann = _annotation_or_404(job, annotation_id)
+    index = req.concept_index
+    if not 0 <= index < len(ann.concepts):
+        raise HTTPException(status_code=400, detail="Invalid concept_index")
+    if index == 0:
+        return {"status": "already_primary"}
+    _promote_class_tag(ann, index, review_set=False)
+    await _job_store.save(job)
+    return {
+        "status": "promoted",
+        "annotation_id": annotation_id,
+        "promoted_iri": ann.concepts[0].folio_iri,
+        "demoted_iri": ann.concepts[index].folio_iri,
+    }
+
+
+@router.post("/{job_id}/cascade-promote")
+async def cascade_promote(job_id: UUID, req: CascadePromoteRequest, request: Request) -> dict:
+    """Promote a backup concept across all annotations sharing the old primary IRI."""
+    await load_job_for_write(job_id, request)
     id_filter = set(req.annotation_ids) if req.annotation_ids is not None else None
-
     updated = 0
-    for ann in job.result.annotations:
-        if not ann.concepts or ann.concepts[0].folio_iri != req.old_iri:
-            continue
-        if id_filter is not None and ann.id not in id_filter:
-            continue
-        # Find backup with new_iri
-        backup_idx = None
-        for i, c in enumerate(ann.concepts[1:], start=1):
-            if c.folio_iri == req.new_iri:
-                backup_idx = i
-                break
-        if backup_idx is None:
-            continue
 
-        promoted = ann.concepts.pop(backup_idx)
-        old_primary = ann.concepts[0]
-        promoted.state = "confirmed"
-        old_primary.state = "backup"
-        ann.concepts[0] = promoted
-        ann.concepts.insert(backup_idx, old_primary)
+    def mutate(job: Job) -> bool:
+        nonlocal updated
+        review_set = bool(job.review_set)
+        for ann in job.result.annotations:
+            if not ann.concepts or ann.concepts[0].folio_iri != req.old_iri:
+                continue
+            if id_filter is not None and ann.id not in id_filter:
+                continue
+            for index, candidate in enumerate(ann.concepts[1:], start=1):
+                if candidate.folio_iri == req.new_iri:
+                    _promote_class_tag(ann, index, review_set=review_set, cascade=True)
+                    if review_set:
+                        ann.review_revision += 1
+                    updated += 1
+                    break
+        return updated > 0
 
-        ann.lineage.append(StageEvent(
-            stage="user",
-            action="user_promotion",
-            detail=f"Cascade: promoted '{promoted.folio_label}' over '{old_primary.folio_label}'",
-        ))
-        updated += 1
-
-    if updated > 0:
-        await _job_store.save(job)
-
+    if await _job_store.update(job_id, mutate) is None:
+        raise HTTPException(status_code=404, detail="Job not found")
     return {"status": "cascade_complete", "updated_count": updated}
 
 
@@ -402,137 +507,101 @@ class BulkRejectRequest(BaseModel):
 
 
 @router.post("/{job_id}/annotations/{annotation_id}/reject")
-async def reject_annotation(job_id: UUID, annotation_id: str) -> dict:
+async def reject_annotation(
+    job_id: UUID, annotation_id: str, request: Request,
+) -> dict:
     """Dismiss an annotation as a false positive (set state to rejected)."""
-    from datetime import datetime, timezone
-    from app.models.annotation import StageEvent
     from app.api.routes.feedback import upsert_feedback_for_annotation
 
-    job = await _job_store.load(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Job not found")
+    job = await load_job_for_write(job_id, request)
+    if job.review_set:
+        return await apply_class_review(
+            job_id, annotation_id, "reject", await displayed_review_precondition(request),
+        )
 
-    for ann in job.result.annotations:
-        if ann.id == annotation_id:
-            if ann.state == "rejected":
-                return {"status": "already_rejected"}
-            prev_state = ann.state
-            ann.state = "rejected"
-            ann.dismissed_at = datetime.now(timezone.utc).isoformat()
-            ann.lineage.append(StageEvent(
-                stage="user",
-                action="user_rejected",
-                detail=f"Dismissed as false positive (was '{prev_state}')",
-            ))
+    ann = _annotation_or_404(job, annotation_id)
+    if ann.state == "rejected":
+        return {"status": "already_rejected"}
+    _dismiss_annotation(ann, datetime.now(timezone.utc).isoformat())
+    await upsert_feedback_for_annotation(
+        job_id=str(job_id), annotation=ann, rating="dismissed", comment="Removed as false positive",
+    )
+    await _job_store.save(job)
 
-            # Record in feedback/insights system
-            await upsert_feedback_for_annotation(
-                job_id=str(job_id),
-                annotation=ann,
-                rating="dismissed",
-                comment="Removed as false positive",
-            )
-
-            await _job_store.save(job)
-
-            # Count how many other annotations share the same primary IRI
-            primary_iri = ann.concepts[0].folio_iri if ann.concepts else None
-            same_iri_count = 0
-            if primary_iri:
-                same_iri_count = sum(
-                    1 for a in job.result.annotations
-                    if a.id != annotation_id
-                    and a.state != "rejected"
-                    and a.concepts
-                    and a.concepts[0].folio_iri == primary_iri
-                )
-
-            return {
-                "status": "rejected",
-                "annotation_id": annotation_id,
-                "same_concept_count": same_iri_count,
-                "folio_iri": primary_iri,
-            }
-
-    raise HTTPException(status_code=404, detail="Annotation not found")
+    primary_iri = ann.concepts[0].folio_iri if ann.concepts else None
+    same_iri_count = 0
+    if primary_iri:
+        same_iri_count = sum(
+            1 for a in job.result.annotations
+            if a.id != annotation_id and a.state != "rejected" and a.concepts
+            and a.concepts[0].folio_iri == primary_iri
+        )
+    return {
+        "status": "rejected",
+        "annotation_id": annotation_id,
+        "same_concept_count": same_iri_count,
+        "folio_iri": primary_iri,
+    }
 
 
 @router.post("/{job_id}/annotations/{annotation_id}/restore")
-async def restore_annotation(job_id: UUID, annotation_id: str) -> dict:
+async def restore_annotation(job_id: UUID, annotation_id: str, request: Request) -> dict:
     """Restore a dismissed annotation (set state back to confirmed)."""
-    from app.models.annotation import StageEvent
     from app.api.routes.feedback import remove_feedback_for_annotation
 
-    job = await _job_store.load(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Job not found")
+    job = await load_job_for_write(job_id, request)
+    if job.review_set:
+        return await apply_class_review(
+            job_id, annotation_id, "restore", await displayed_review_precondition(request),
+        )
 
-    for ann in job.result.annotations:
-        if ann.id == annotation_id:
-            if ann.state != "rejected":
-                return {"status": "not_rejected", "current_state": ann.state}
-            ann.state = "confirmed"
-            ann.dismissed_at = None
-            ann.feedback = []  # Clear dismiss feedback
-            ann.lineage.append(StageEvent(
-                stage="user",
-                action="user_restored",
-                detail="Restored from dismissed state",
-            ))
-
-            # Remove from feedback/insights system
-            await remove_feedback_for_annotation(str(job_id), annotation_id)
-
-            await _job_store.save(job)
-            return {"status": "restored", "annotation_id": annotation_id}
-
-    raise HTTPException(status_code=404, detail="Annotation not found")
+    ann = _annotation_or_404(job, annotation_id)
+    if ann.state != "rejected":
+        return {"status": "not_rejected", "current_state": ann.state}
+    _restore_annotation(ann)
+    await remove_feedback_for_annotation(str(job_id), annotation_id)
+    await _job_store.save(job)
+    return {"status": "restored", "annotation_id": annotation_id}
 
 
 @router.post("/{job_id}/annotations/bulk-reject")
-async def bulk_reject_annotations(job_id: UUID, req: BulkRejectRequest) -> dict:
+async def bulk_reject_annotations(job_id: UUID, req: BulkRejectRequest, request: Request) -> dict:
     """Dismiss all annotations sharing the same primary FOLIO IRI."""
-    from datetime import datetime, timezone
-    from app.models.annotation import StageEvent
     from app.api.routes.feedback import upsert_feedback_for_annotation
 
-    job = await _job_store.load(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Job not found")
-
+    job = await load_job_for_write(job_id, request)
+    review_set = bool(job.review_set)
     now = datetime.now(timezone.utc).isoformat()
-    updated = 0
     rejected_ids = []
-    for ann in job.result.annotations:
-        if ann.state == "rejected":
-            continue
-        if not ann.concepts or ann.concepts[0].folio_iri != req.folio_iri:
-            continue
-        ann.state = "rejected"
-        ann.dismissed_at = now
-        ann.lineage.append(StageEvent(
-            stage="user",
-            action="user_rejected",
-            detail=f"Bulk dismissed as false positive",
-        ))
 
-        # Record each in feedback/insights system
-        await upsert_feedback_for_annotation(
-            job_id=str(job_id),
-            annotation=ann,
-            rating="dismissed",
-            comment="Bulk removed as false positive",
-        )
+    def dismiss(job: Job) -> bool:
+        for ann in job.result.annotations:
+            if ann.state == "rejected" and (not review_set or ann.reviewer_verdict == "rejected"):
+                continue
+            if not ann.concepts or ann.concepts[0].folio_iri != req.folio_iri:
+                continue
+            _dismiss_annotation(ann, now, bulk=True)
+            if review_set:
+                ann.reviewer_verdict = "rejected"
+                ann.review_revision += 1
+            rejected_ids.append(ann.id)
+        return bool(rejected_ids)
 
-        rejected_ids.append(ann.id)
-        updated += 1
-
-    if updated > 0:
+    if review_set:
+        if await _job_store.update(job_id, dismiss) is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+    elif dismiss(job):
+        rejected = set(rejected_ids)
+        for ann in job.result.annotations:
+            if ann.id in rejected:
+                await upsert_feedback_for_annotation(
+                    job_id=str(job_id), annotation=ann, rating="dismissed", comment="Bulk removed as false positive",
+                )
         await _job_store.save(job)
 
     return {
         "status": "bulk_rejected",
-        "updated_count": updated,
+        "updated_count": len(rejected_ids),
         "rejected_ids": rejected_ids,
     }
 
@@ -546,8 +615,8 @@ async def stream_enrichment(job_id: UUID):
 
 
 # ── Post-job flow: review gate and push to folio-insights ─────────────────
-# Reads and review changes use the job-id-as-capability model of the other job
-# routes. Anything that starts a push (a push request at submission, PATCH
+# Ordinary jobs use the job id as a capability for reads and review changes.
+# Anything that starts a push (a push request at submission, PATCH
 # turning push on, POST insights-push) also needs annotation access.
 
 
@@ -585,6 +654,7 @@ async def get_post_job(job_id: UUID, request: Request) -> dict:
 @router.patch("/{job_id}/post-job")
 async def override_post_job(job_id: UUID, req: PostJobOverride, request: Request) -> dict:
     """Change this job's review / push choice (before, at or after completion)."""
+    await load_job_for_write(job_id, request)
     try:
         job = await post_job_flow.apply_override(
             get_job_store(), job_id, req.review_before_continuing, req.push_to_insights,
@@ -597,6 +667,7 @@ async def override_post_job(job_id: UUID, req: PostJobOverride, request: Request
 
 @router.post("/{job_id}/review/complete")
 async def complete_job_review(job_id: UUID, request: Request) -> dict:
+    await load_job_for_write(job_id, request)
     try:
         job = await post_job_flow.complete_review(get_job_store(), job_id)
     except post_job_flow.PostJobError as exc:
@@ -610,7 +681,7 @@ async def retry_job_push(job_id: UUID, request: Request) -> dict:
 
     To request a push for the first time, PATCH post-job with push_to_insights.
     """
-    await load_job_or_404(job_id)
+    await load_job_for_write(job_id, request)
     _require_push_access(request)
     try:
         job = await post_job_flow.retry_push(get_job_store(), job_id)

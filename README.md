@@ -211,6 +211,7 @@ All settings use environment variables with the `FOLIO_ENRICH_` prefix. Managed 
 | `FOLIO_ENRICH_MAX_UPLOAD_SIZE` | `52428800` (50 MB) | Maximum upload size in bytes |
 | `FOLIO_ENRICH_MAX_CONCURRENT_JOBS` | `10` | Maximum concurrent pipeline jobs |
 | `FOLIO_ENRICH_JOB_RETENTION_DAYS` | `30` | Days before jobs are auto-cleaned |
+| `FOLIO_ENRICH_REVIEW_SETS_ENABLED` | `false` | Set to `true` before starting the server to enable review-set imports, the review queue, and verdict exports. |
 
 ### LLM Settings
 

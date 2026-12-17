@@ -239,7 +239,7 @@ class GoldStore:
             except (OSError, KeyError, ValueError) as exc:
                 raise GoldDataError(f"cannot load gold record {slug}: {exc}") from exc
             if await self.job_store.load(job_id) is None:
-                await self.job_store.save(Job(
+                await self.job_store.save_if_absent(Job(
                     id=job_id, status=JobStatus.COMPLETED,
                     input=DocumentInput(content=text, filename=entry["text_file"]),
                     result=JobResult(canonical_text=CanonicalText(full_text=text)),

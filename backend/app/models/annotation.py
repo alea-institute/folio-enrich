@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, model_serializer, model_validator
@@ -46,6 +47,8 @@ class ConceptMatch(BaseModel):
     source: str = "llm"  # "llm", "entity_ruler", "semantic_ruler", "reconciled"
     match_type: str | None = None  # "preferred" or "alternative" (from EntityRuler)
     state: str = "preliminary"  # "preliminary", "confirmed", "rejected", "backup"
+    reason: str | None = None
+    sources: list[str] | None = None
     hierarchy_path: list[str] | None = None
     iri_hash: str | None = None
     children_count: int | None = None
@@ -69,9 +72,9 @@ class ConceptMatch(BaseModel):
     drifted: bool | None = None
 
     @model_serializer(mode="wrap")
-    def _omit_union_defaults(self, handler):
+    def _omit_optional_metadata(self, handler):
         data = handler(self)
-        for key in UNION_CONCEPT_FIELDS:
+        for key in (*UNION_CONCEPT_FIELDS, "reason", "sources"):
             if getattr(self, key) is None:
                 data.pop(key, None)
         return data
@@ -85,7 +88,17 @@ class ConceptMatch(BaseModel):
         return data
 
 
-class Annotation(BaseModel):
+ReviewerVerdict = Literal["unreviewed", "confirmed", "rejected", "swapped"]
+
+
+class ReviewableTag(BaseModel):
+    review_priority: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    reviewer_verdict: ReviewerVerdict = Field(
+        default="unreviewed", exclude_if=lambda value: value == "unreviewed"
+    )
+
+
+class Annotation(ReviewableTag):
     id: str = Field(default_factory=lambda: str(uuid4()))
     span: Span
     concepts: list[ConceptMatch] = Field(default_factory=list)
@@ -93,6 +106,10 @@ class Annotation(BaseModel):
     dismissed_at: str | None = None  # ISO timestamp when user dismissed
     lineage: list[StageEvent] = Field(default_factory=list)
     feedback: list[FeedbackItem] = Field(default_factory=list)
+    review_revision: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
+    review_original_concepts: list[ConceptMatch] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class IndividualClassLink(BaseModel):
@@ -106,7 +123,7 @@ class IndividualClassLink(BaseModel):
     confidence: float = 0.0
 
 
-class Individual(BaseModel):
+class Individual(ReviewableTag):
     """An OWL Individual — a named instance of one or more OWL Classes."""
 
     id: str = Field(default_factory=lambda: str(uuid4()))
@@ -169,7 +186,7 @@ class SentencePOS(BaseModel):
     head_indices: list[int] = Field(default_factory=list)
 
 
-class PropertyAnnotation(BaseModel):
+class PropertyAnnotation(ReviewableTag):
     """An OWL ObjectProperty match — a verb/relation found in the text."""
 
     id: str = Field(default_factory=lambda: str(uuid4()))

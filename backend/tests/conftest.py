@@ -50,6 +50,15 @@ def job_store(tmp_jobs_dir: Path) -> JobStore:
 
 
 @pytest.fixture
+def review_seed_dir(monkeypatch: pytest.MonkeyPatch) -> Path:
+    from app.config import settings
+
+    seed_dir = Path(__file__).resolve().parent / "fixtures" / "review_sets"
+    monkeypatch.setattr(settings, "review_sets_dir", seed_dir)
+    return seed_dir
+
+
+@pytest.fixture
 async def client() -> AsyncClient:
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:

@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import logging
+import os
 import re
 import tempfile
 from _thread import LockType
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
@@ -48,7 +52,7 @@ _UPDATED_RE = re.compile(r'"updated_at"\s*:\s*"([^"]*)"')
 _INPUT_RE = re.compile(r'"(input|result)"\s*:')
 
 
-def _job_lock(path: Path) -> LockType:
+def _thread_lock(path: Path) -> LockType:
     key = path.parent.resolve() / path.name
     with _JOB_LOCKS_GUARD:
         lock = _JOB_LOCKS.get(key)
@@ -58,16 +62,31 @@ def _job_lock(path: Path) -> LockType:
         return lock
 
 
-def _write_job_atomically(path: Path, data: str) -> None:
+@contextmanager
+def _job_lock(path: Path) -> Iterator[None]:
+    # Lock the stable store directory because atomic saves replace job inodes.
+    # This serializes file mutations across processes without leaving lock files.
+    with _thread_lock(path):
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+
+def _write_job_atomically(path: Path, data: str, *, overwrite: bool = True) -> None:
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     tmp_path = Path(tmp_name)
     try:
         with open(fd, "w") as f:
             f.write(data)
-        tmp_path.replace(path)
-    except BaseException:
+        if overwrite:
+            tmp_path.replace(path)
+        else:
+            path.hardlink_to(tmp_path)
+    finally:
         tmp_path.unlink(missing_ok=True)
-        raise
 
 
 def _fail_job(path: Path, data: dict, error: str) -> None:
@@ -117,8 +136,22 @@ class JobStore:
             self._merge_post_job(job)
             _write_job_atomically(path, job.model_dump_json(indent=2))
 
+    async def save_if_absent(self, job: Job) -> bool:
+        """Publish a complete seed file without replacing an existing job."""
+        path = self._job_path(job.id)
+        with _job_lock(path):
+            if path.exists():
+                return False
+            try:
+                _write_job_atomically(path, job.model_dump_json(indent=2), overwrite=False)
+            except FileExistsError:
+                return False
+        return True
+
     @staticmethod
     def _merge_post_job(job: Job) -> None:
+        if job.review_set:
+            return  # Review-set post-job writes update the current file under the job lock.
         key = str(job.id)
         latest = _POST_JOB_LATEST.get(key)
         current = job.post_job
@@ -127,12 +160,24 @@ class JobStore:
         elif current is not None:
             _POST_JOB_LATEST[key] = current.model_copy(deep=True)
 
-    async def load(self, job_id: UUID) -> Job | None:
-        path = self._job_path(job_id)
+    def _read_job(self, path: Path) -> Job | None:
         if not path.exists():
             return None
         data = path.read_text()
         return Job.model_validate_json(data)
+
+    async def load(self, job_id: UUID) -> Job | None:
+        return self._read_job(self._job_path(job_id))
+
+    async def update(self, job_id: UUID, mutate: Callable[[Job], bool]) -> Job | None:
+        """Read and update the current job under the same lock as save."""
+        path = self._job_path(job_id)
+        with _job_lock(path):
+            job = self._read_job(path)
+            if job is not None and mutate(job):
+                self._merge_post_job(job)
+                _write_job_atomically(path, job.model_dump_json(indent=2))
+            return job
 
     async def list_jobs(self) -> list[Job]:
         jobs = []
@@ -245,6 +290,8 @@ class JobStore:
             try:
                 with _job_lock(path):
                     data = json.loads(path.read_text())
+                    if data.get("review_set"):
+                        continue
                     updated = data.get("updated_at") or data.get("created_at")
                     if updated:
                         ts = datetime.fromisoformat(updated)

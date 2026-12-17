@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api.routes import concepts, enrich, export, feedback, folio_update, gold, health, insights, ollama, ontologies, settings, synthetic
+from app.api.routes import concepts, enrich, export, feedback, folio_update, gold, health, insights, ollama, ontologies, review_sets, settings, synthetic
 from app.config import settings as app_settings
 from app.middleware.error_handler import register_error_handlers
 from app.middleware.rate_limit import RateLimitMiddleware
@@ -210,6 +210,14 @@ async def lifespan(app: FastAPI):
     except Exception:
         logger.warning("Demo job seeding failed (exports in demo mode may 404)", exc_info=True)
 
+    app.state.review_sets = []
+    if app_settings.review_sets_enabled:
+        try:
+            from app.services.review_sets import seed_review_sets
+            app.state.review_sets = await seed_review_sets(enrich.get_job_store())
+        except Exception:
+            logger.warning("Review set seeding failed", exc_info=True)
+
     # Reconcile jobs orphaned by the previous process: their pipeline tasks
     # died with that process but their files are still non-terminal, so they
     # would keep counting toward max_concurrent_jobs ("Too many concurrent
@@ -274,6 +282,7 @@ register_error_handlers(app)
 app.include_router(health.router)
 app.include_router(enrich.router)
 app.include_router(export.router)
+app.include_router(review_sets.router)
 app.include_router(synthetic.router)
 app.include_router(concepts.router)
 app.include_router(feedback.router)
