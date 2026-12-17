@@ -1379,7 +1379,7 @@
   select:hover, input:hover { border-color: var(--accent-dim); }
   select:focus, input:focus { outline: none; border-color: var(--accent); }
 
-  button {
+  button, :where(a.button) {
     background: var(--surface2);
     color: var(--text);
     border: 1px solid var(--border);
@@ -1403,10 +1403,13 @@
   button.primary:hover { background: var(--accent-dim); }
   button.primary:disabled { opacity: 0.5; cursor: not-allowed; }
 
-  button.secondary { background: transparent; border-color: var(--border); color: var(--text-dim); }
-  button.secondary:hover { color: var(--text); }
+  :is(button, a:where(.button)).secondary { background: transparent; border-color: var(--border); color: var(--text-dim); }
+  :is(button, a:where(.button)).secondary:hover { color: var(--text); }
 
-  button.small { padding: 3px 8px; font-size: 11px; }
+  :is(button, a:where(.button)).small { padding: 3px 8px; font-size: 11px; }
+
+  a.button { display: inline-block; text-decoration: none; }
+  a.button:hover { border-color: var(--accent-dim); }
 
   textarea {
     width: 100%;
@@ -1831,22 +1834,71 @@
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
-  #reviewSetLinks { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+  .sample-section-heading {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: var(--text-dim);
+  }
+  #reviewSets { margin-top: 12px; }
+  #reviewSetLinks { margin-top: 6px; }
+  #reviewSetLinks .sample-btn { white-space: normal; overflow-wrap: anywhere; }
   #reviewQueue {
+    background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 8px;
-    padding: 10px 12px;
+    padding: 12px;
     margin-bottom: 12px;
+    font-size: 12px;
     overflow-wrap: anywhere;
   }
-  .review-queue-header, .review-queue-nav {
+  .review-queue-header, .review-queue-nav, .review-queue-badges {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px 12px;
+    gap: 6px;
   }
-  .review-queue-header h3 { margin: 0; font-size: 14px; }
-  .review-queue-nav { margin: 6px 0; }
+  .review-queue-header { justify-content: space-between; column-gap: 12px; }
+  .review-queue-nav { margin: 10px 0; }
+  .review-queue-progress {
+    display: grid;
+    gap: 4px;
+    color: var(--text-dim);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+  .review-queue-progress progress {
+    appearance: none;
+    width: 100%;
+    height: 4px;
+    border: 0;
+    border-radius: 3px;
+    overflow: hidden;
+    background: var(--surface3);
+    accent-color: var(--text-dim);
+  }
+  .review-queue-progress progress::-webkit-progress-bar { background: var(--surface3); }
+  .review-queue-progress progress::-webkit-progress-value { background: var(--text-dim); }
+  .review-queue-progress progress::-moz-progress-bar { background: var(--text-dim); }
+  .review-queue-badges .status-chip { white-space: normal; }
+  .review-queue-excerpt { color: var(--text-dim); margin-top: 4px; }
+  #reviewQueue .review-queue-actions {
+    gap: 6px;
+    justify-content: flex-start;
+    margin-top: 8px;
+    padding-top: 8px;
+  }
+  #reviewSets .secondary, #reviewQueue .secondary { border-color: var(--text-dim); }
+  #reviewQueue .secondary:disabled { opacity: 0.5; cursor: not-allowed; }
+  #reviewQueue .primary:hover { background: var(--accent); border-color: var(--text); }
+  [data-theme="dark"]:not([data-ontology="canon"]) #reviewQueue .primary { color: var(--bg); }
+  #reviewQueue button[data-review-action="reject"] { border-color: var(--red); }
+  #reviewQueue button[data-review-action="reject"]:hover {
+    background: var(--feedback-negative-bg);
+    color: var(--text);
+  }
   .review-queue-tag { outline: 2px solid var(--accent); outline-offset: 2px; }
 
   .tooltip-branch {
@@ -3936,12 +3988,12 @@
         <span class="sr-only" id="demoLive" aria-live="polite"></span>
       </div>
       <section id="reviewSets" aria-labelledby="reviewSetsHeading" hidden>
-        <h3 id="reviewSetsHeading">Review sets</h3>
-        <div id="reviewSetLinks"></div>
+        <h3 id="reviewSetsHeading" class="sample-section-heading">Review sets</h3>
+        <div id="reviewSetLinks" class="sample-grid"></div>
       </section>
       <div id="demoExemplars">
       <div style="margin-top:12px">
-        <label style="font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:var(--accent)">Rich Enrichment</label>
+        <label class="sample-section-heading" style="color:var(--accent)">Rich Enrichment</label>
 
         <label style="font-size:10px;font-weight:600;letter-spacing:0.3px;color:var(--text-dim);margin-top:6px;display:block">Timekeeping Narratives</label>
         <div class="sample-grid" style="margin-top:3px">
@@ -3960,7 +4012,7 @@
       </div>
 
       <div style="margin-top:12px">
-        <label style="font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:var(--text-dim)">Quick Start</label>
+        <label class="sample-section-heading">Quick Start</label>
 
         <label style="font-size:10px;font-weight:600;letter-spacing:0.3px;color:var(--text-dim);margin-top:6px;display:block">Litigation</label>
         <div class="sample-grid" style="margin-top:3px">
@@ -4134,9 +4186,12 @@
         </div>
         <section id="reviewQueue" aria-labelledby="reviewQueueHeading" hidden>
           <div class="review-queue-header">
-            <h3 id="reviewQueueHeading">Review queue</h3>
-            <span id="reviewQueueProgress" role="status"></span>
-            <a id="reviewExportLink">Export verdicts</a>
+            <h3 id="reviewQueueHeading" class="sample-section-heading">Review queue</h3>
+            <div class="review-queue-progress">
+              <span id="reviewQueueProgress" role="status"></span>
+              <progress id="reviewQueueProgressBar" value="0" aria-hidden="true"></progress>
+            </div>
+            <a id="reviewExportLink" class="button secondary small">Export verdicts</a>
           </div>
           <div class="review-queue-nav">
             <button type="button" id="reviewPrevious" class="secondary small" onclick="stepReviewQueue(-1)">Previous tag</button>
@@ -5512,6 +5567,7 @@ async function loadReviewSets() {
     const links = document.getElementById('reviewSetLinks');
     for (const set of sets) {
       const link = document.createElement('a');
+      link.className = 'button secondary sample-btn';
       link.href = '?job=' + encodeURIComponent(set.job_id);
       link.textContent = set.title;
       links.append(link);
@@ -8501,7 +8557,7 @@ function showIndividualTooltip(event, el) {
   const tooltip = document.getElementById('tooltip');
   const indId = el.dataset.indId;
   const ind = _individualDataById[indId];
-  if (!ind) return;
+  if (!ind || !selectReviewQueueTag(el, ind, 'Individual')) return;
 
   // Multi-individual overlay: when multiple individuals overlap at this span
   const multiIndCount = parseInt(el.dataset.multiIndCount || '1', 10);
@@ -8601,7 +8657,7 @@ function showPropertyTooltip(event, el) {
   const tooltip = document.getElementById('tooltip');
   const propId = el.dataset.propId;
   const prop = _propertyDataById[propId];
-  if (!prop) return;
+  if (!prop || !selectReviewQueueTag(el, prop, 'Property')) return;
 
   const label = prop.folio_label || prop.property_text || '';
   const iri = prop.folio_iri || '';
@@ -8673,13 +8729,13 @@ function reviewConceptLabel(concept) {
   return concept.folio_label || concept.concept_text;
 }
 
-function reviewTagActions(annotation) {
+function reviewTagActions(annotation, { inQueue = false, alternativesOpen = false } = {}) {
   const alternatives = annotation.concepts.slice(1).map((concept, index) => {
     const label = reviewConceptLabel(concept);
     return `<div class="tooltip-alt-card">
       <div class="tooltip-alt-card-header">
         <span class="tooltip-alt-card-label">${escapeHtml(label)}</span>
-        <button type="button" class="tooltip-alt-promote-btn" data-review-action="promote"
+        <button type="button" class="${inQueue ? 'secondary small' : 'tooltip-alt-promote-btn'}" data-review-action="promote"
           data-review-index="${index + 1}" aria-label="Swap to ${escapeAttr(label)}">Swap</button>
       </div>
       ${concept.reason ? `<div>${escapeHtml(concept.reason)}</div>` : ''}
@@ -8687,11 +8743,11 @@ function reviewTagActions(annotation) {
     </div>`;
   }).join('');
   return `<div data-review-tag="${escapeAttr(annotation.id)}">
-    <div class="tooltip-remove-row">
-      <button type="button" class="tooltip-dismiss-btn" data-review-action="confirm">Confirm</button>
-      <button type="button" class="tooltip-dismiss-btn" data-review-action="reject">Reject</button>
+    <div class="tooltip-remove-row${inQueue ? ' review-queue-actions' : ''}">
+      <button type="button" class="${inQueue ? 'primary small' : 'tooltip-dismiss-btn'}" data-review-action="confirm">Confirm</button>
+      <button type="button" class="${inQueue ? 'secondary small' : 'tooltip-dismiss-btn'}" data-review-action="reject">Reject</button>
     </div>
-    ${alternatives ? `<details><summary>Alternatives</summary>
+    ${alternatives ? `<details${alternativesOpen ? ' open' : ''}><summary>Alternatives</summary>
       <div class="tooltip-alternatives-list">${alternatives}</div></details>` : ''}
   </div>`;
 }
@@ -8704,6 +8760,7 @@ const reviewVerdictLabels = {
 };
 let reviewQueueJobId = null;
 let reviewQueueTagId = null;
+let reviewQueueInspectedTag = null;
 
 function reviewQueueTags() {
   return accumulatedAnnotations.filter(tag => tag.concepts?.length).sort((a, b) =>
@@ -8713,9 +8770,36 @@ function reviewQueueTags() {
 
 function markReviewQueueSelection() {
   if (!isReviewSet()) return;
-  document.querySelectorAll('#annotatedText .annotation-span').forEach(span => {
-    span.classList.toggle('review-queue-tag', span.dataset.annIds.split(',').includes(reviewQueueTagId));
+  const inspected = reviewQueueInspectedTag;
+  document.querySelectorAll('#annotatedText :is(.annotation-span, .property-span, .individual-span)').forEach(span => {
+    const { annIds, propId, indIds } = span.dataset;
+    let selected;
+    if (inspected?.layer === 'Property') selected = propId === inspected.tag.id;
+    else if (inspected) selected = indIds?.split(',').includes(inspected.tag.id);
+    else selected = annIds?.split(',').includes(reviewQueueTagId);
+    span.classList.toggle('review-queue-tag', !!selected);
   });
+}
+
+function selectReviewQueueTag(trigger, tag, layer, scroll = true) {
+  if (!isReviewSet()) return true;
+  // Property and individual tags can be inspected here. Queue steps and
+  // verdict writes still use the class annotation order and endpoints.
+  reviewQueueInspectedTag = layer === 'Class' ? null : { tag, layer };
+  if (!reviewQueueInspectedTag) reviewQueueTagId = tag.id;
+  renderReviewQueue();
+  if (!scroll) return true;
+
+  const heading = document.getElementById('reviewQueueHeading');
+  heading.scrollIntoView({ block: 'nearest' });
+  const source = trigger.getBoundingClientRect();
+  const panelBody = heading.closest('.panel-body').getBoundingClientRect();
+  if (source.bottom > Math.max(0, panelBody.top) && source.top < Math.min(window.innerHeight, panelBody.bottom)) {
+    return true;
+  }
+  _hideTooltip();
+  document.getElementById('reviewQueueSelection')?.focus({ preventScroll: true });
+  return false;
 }
 
 function renderReviewQueue(focus = false) {
@@ -8724,30 +8808,45 @@ function renderReviewQueue(focus = false) {
   if (queue.hidden) {
     reviewQueueJobId = null;
     reviewQueueTagId = null;
+    reviewQueueInspectedTag = null;
     return;
   }
   const tags = reviewQueueTags();
   const pending = tags.filter(tag => !tag.reviewer_verdict || tag.reviewer_verdict === 'unreviewed');
-  if (reviewQueueJobId !== currentJobId || !tags.some(tag => tag.id === reviewQueueTagId)) {
+  const jobChanged = reviewQueueJobId !== currentJobId;
+  if (jobChanged) reviewQueueInspectedTag = null;
+  if (jobChanged || !tags.some(tag => tag.id === reviewQueueTagId)) {
     reviewQueueJobId = currentJobId;
     reviewQueueTagId = (pending[0] || tags[0])?.id;
   }
   const index = tags.findIndex(tag => tag.id === reviewQueueTagId);
-  const tag = tags[index];
+  const inspected = reviewQueueInspectedTag;
+  const tag = inspected?.tag || tags[index];
   const progress = document.getElementById('reviewQueueProgress');
-  const status = `${tags.length - pending.length} of ${tags.length} reviewed`;
+  const reviewed = tags.length - pending.length;
+  const status = `${reviewed} of ${tags.length} reviewed`;
   if (progress.textContent !== status) progress.textContent = status;
+  const progressBar = document.getElementById('reviewQueueProgressBar');
+  progressBar.max = tags.length || 1;
+  progressBar.value = reviewed;
   document.getElementById('reviewExportLink').href = `${API}/enrich/${currentJobId}/review-export`;
   document.getElementById('reviewPrevious').disabled = index < 1;
   document.getElementById('reviewNext').disabled = index < 0 || index >= tags.length - 1;
   const host = document.getElementById('reviewQueueCurrent');
+  const sameTag = !jobChanged && host.querySelector('[data-review-tag]')?.dataset.reviewTag === tag?.id;
+  const alternativesOpen = !sameTag || (host.querySelector('details')?.open ?? true);
+  const label = tag?.concepts?.length ? reviewConceptLabel(tag.concepts[0])
+    : tag?.name || tag?.folio_label || tag?.property_text || tag?.span.text;
   host.innerHTML = tag ? `
     <div tabindex="-1" id="reviewQueueSelection">
-      <strong>${escapeHtml(reviewConceptLabel(tag.concepts[0]))}</strong>
-      <span> · ${reviewVerdictLabels[tag.reviewer_verdict || 'unreviewed']}</span>
-      <div>${escapeHtml(tag.span.text)}</div>
+      <div class="review-queue-badges">
+        <span class="status-chip"><strong class="chip-label">${escapeHtml(label)}</strong></span>
+        <span class="status-chip">${inspected?.layer || 'Class'}</span>
+        <span class="status-chip">${reviewVerdictLabels[tag.reviewer_verdict || 'unreviewed']}</span>
+      </div>
+      <div class="review-queue-excerpt">${escapeHtml(tag.span.text)}</div>
     </div>
-    ${reviewTagActions(tag)}` : '';
+    ${inspected ? '' : reviewTagActions(tag, { inQueue: true, alternativesOpen })}` : '';
   host.querySelector('[data-review-tag]')?.addEventListener('click', reviewClassClick);
   markReviewQueueSelection();
   if (focus) document.getElementById('reviewQueueSelection')?.focus({ preventScroll: true });
@@ -8758,6 +8857,7 @@ function stepReviewQueue(direction) {
   const next = tags[tags.findIndex(tag => tag.id === reviewQueueTagId) + direction];
   if (!next) return;
   reviewQueueTagId = next.id;
+  reviewQueueInspectedTag = null;
   _hideTooltip();
   renderReviewQueue(true);
 }
@@ -8770,9 +8870,14 @@ function reviewClassClick(event) {
     !!action.closest('#reviewQueue'));
 }
 
-function showReviewTagPopover(el, id = el.dataset.annId) {
+function showReviewTagPopover(el, id = el.dataset.annId, scroll = true) {
   const annotation = _annotationDataById[id];
   if (!annotation?.concepts.length) return;
+  const concept = annotation.concepts[0];
+  if (!selectReviewQueueTag(el, annotation, 'Class', scroll)) {
+    if (concept.folio_iri) loadConceptDetail(concept.folio_iri, id);
+    return;
+  }
   const tooltip = document.getElementById('tooltip');
   _tooltipTrigger = el;
   const ids = el.dataset.annIds.split(',');
@@ -8780,7 +8885,6 @@ function showReviewTagPopover(el, id = el.dataset.annId) {
     ${ids.map(tagId => `<option value="${escapeAttr(tagId)}"${tagId === id ? ' selected' : ''}>
       ${escapeHtml(reviewConceptLabel(_annotationDataById[tagId].concepts[0]))}</option>`).join('')}
     </select>` : '';
-  const concept = annotation.concepts[0];
   tooltip.innerHTML = `
     <button type="button" class="tooltip-dismiss-icon" onclick="closeTagPopover()" aria-label="Close">&times;</button>
     <div class="tooltip-label">${escapeHtml(reviewConceptLabel(concept))}</div>
@@ -8850,7 +8954,7 @@ async function saveClassReview(id, action, index, fromQueue = false) {
 
 function showTooltip(event, el) {
   if (isReviewSet()) {
-    showReviewTagPopover(el);
+    showReviewTagPopover(el, el.dataset.annId, !!event);
     return;
   }
   const tooltip = document.getElementById('tooltip');
