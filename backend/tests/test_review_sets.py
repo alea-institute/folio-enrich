@@ -23,7 +23,7 @@ def review_precondition(annotation):
     primary = annotation["concepts"][0]
     return {
         "review_revision": annotation.get("review_revision", 0),
-        "expected_primary": {key: primary.get(key) for key in ("folio_iri", "folio_label", "concept_text")},
+        "expected_primary": {key: primary.get(key) for key in ("candidate_id", "folio_iri", "folio_label", "concept_text")},
     }
 
 
@@ -76,7 +76,7 @@ async def test_review_set_list_promotion_and_restart(tmp_path, monkeypatch, clie
         assert force["concepts"][1]["reason"] == "Captures the rights violation at a broader level."
         assert force["concepts"][1]["sources"] == ["Model A"]
         response = await client.post(
-            f"{JOB_URL}/annotations/force/promote", json={**review_precondition(force), "concept_index": 1},
+            f"{JOB_URL}/annotations/force/promote", json={**review_precondition(force), "concept_index": 1, "candidate_id": force["concepts"][1]["candidate_id"]},
         )
         assert response.status_code == 200
         assert response.json()["annotation"]["concepts"][0]["folio_label"] == "Civil Rights Claim"

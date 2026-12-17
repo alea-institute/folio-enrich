@@ -76,7 +76,9 @@ def _upsert_feedback(
     now = datetime.now(timezone.utc).isoformat()
     concept = annotation.concepts[0] if annotation.concepts else None
 
-    existing = _feedback_store.find_entry(job_id, annotation.id)
+    identity = review_snapshot.expected_primary if review_snapshot else None
+    candidate_id = identity.candidate_id if identity else None
+    existing = _feedback_store.find_entry(job_id, annotation.id, candidate_id)
     if existing:
         existing.rating = rating
         if stage:
@@ -99,6 +101,7 @@ def _upsert_feedback(
         sentence_text=annotation.span.sentence_text,
         folio_iri=concept.folio_iri if concept else None,
         folio_label=concept.folio_label if concept else None,
+        candidate_id=candidate_id,
         lineage=[e.model_dump() for e in annotation.lineage],
         created_at=now,
     )
@@ -109,15 +112,17 @@ def _upsert_feedback(
     _feedback_store.save_entry(entry)
 
     # Also update inline feedback on the annotation
-    annotation.feedback = [FeedbackItem(
+    item = FeedbackItem(
         id=entry.id,
         rating=entry.rating,
         stage=entry.stage,
         comment=entry.comment,
         created_at=now,
-        review_primary=review_snapshot.expected_primary if review_snapshot else None,
+        review_primary=identity,
         review_revision=review_snapshot.review_revision if review_snapshot else None,
-    )]
+    )
+    others = [prior for prior in annotation.feedback if prior.id != item.id] if identity else []
+    annotation.feedback = [item, *others]
 
     return entry.id
 

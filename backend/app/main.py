@@ -260,7 +260,9 @@ def _app_version() -> str:
 
 app = FastAPI(title=app_settings.app_name, version=_app_version(), lifespan=lifespan)
 
-# Middleware (order matters: outermost first)
+# Starlette runs the last middleware added first. Disabled routes pass through
+# the same CORS, security and rate-limit layers as unknown routes.
+app.add_middleware(review_sets.ReviewSetAvailabilityMiddleware)
 app.add_middleware(
     RateLimitMiddleware,
     max_requests=app_settings.rate_limit_requests,
@@ -274,7 +276,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-app.add_middleware(review_sets.ReviewSetAvailabilityMiddleware)
 
 # Error handlers
 register_error_handlers(app)

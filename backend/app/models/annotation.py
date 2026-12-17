@@ -24,6 +24,7 @@ ReviewRevision = Annotated[int, Field(strict=True, ge=0, le=MAX_REVIEW_REVISION)
 
 
 class CandidateIdentity(BaseModel):
+    candidate_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     folio_iri: str | None
     folio_label: str | None
     concept_text: str
@@ -50,7 +51,11 @@ class Span(BaseModel):
     sentence_text: str | None = None
 
 
-class ConceptMatch(BaseModel):
+class ReviewCandidate(BaseModel):
+    candidate_id: str | None = Field(default=None, frozen=True, exclude_if=lambda value: value is None)
+
+
+class ConceptMatch(ReviewCandidate):
     concept_text: str
     folio_iri: str | None = None
     folio_label: str | None = None
@@ -138,7 +143,7 @@ class LayerReviewTag(ReviewableTag):
     review_revision: ReviewRevision = Field(default=0, exclude_if=lambda value: value == 0)
 
 
-class IndividualClassLink(BaseModel):
+class IndividualClassLink(ReviewCandidate):
     """Links an Individual to an OWL Class annotation."""
 
     annotation_id: str | None = None  # ID of the class Annotation
@@ -173,6 +178,11 @@ class Individual(LayerReviewTag):
         default=None, frozen=True, exclude_if=lambda value: value is None
     )
     review_no_primary_class: bool = Field(default=False, exclude_if=lambda value: not value)
+    # Null class choices keep their wire representation and carry IDs by slot.
+    review_null_candidate_ids: dict[int, str] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    review_original_null_candidate_ids: dict[int, str] | None = Field(
+        default=None, frozen=True, exclude_if=lambda value: not value,
+    )
 
     @property
     def primary_class_link(self) -> IndividualClassLink | None:
@@ -225,7 +235,7 @@ class SentencePOS(BaseModel):
     head_indices: list[int] = Field(default_factory=list)
 
 
-class PropertyCandidate(BaseModel):
+class PropertyCandidate(ReviewCandidate):
     folio_iri: str | None = None
     folio_label: str | None = None
     folio_definition: str | None = None
@@ -235,6 +245,8 @@ class PropertyCandidate(BaseModel):
     range_iris: list[str] = Field(default_factory=list)
     inverse_of_iri: str | None = None
     inverse_of_label: str | None = None
+    confidence: float = 0.0
+    source: str = "aho_corasick"
     match_type: str | None = None
     reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
     sources: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -261,6 +273,7 @@ class PropertyAnnotation(LayerReviewTag):
     lineage: list[StageEvent] = Field(default_factory=list)
     feedback: list[FeedbackItem] = Field(default_factory=list)
 
+    candidate_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     alternates: list[PropertyCandidate] | None = Field(default=None, exclude_if=lambda value: value is None)
     review_original_candidates: tuple[PropertyCandidate, ...] | None = Field(
         default=None, frozen=True, exclude_if=lambda value: value is None

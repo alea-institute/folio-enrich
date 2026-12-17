@@ -9,12 +9,14 @@ from app.models.annotation import (
     MAX_REVIEW_REVISION, Annotation, CandidateIdentity, Individual, PropertyAnnotation, ReviewRevision,
 )
 from app.models.job import Job
+from app.services.review_candidates import candidate_id_at, candidates
 
 
 class ReviewPrecondition(BaseModel):
     layer: Literal["annotations", "properties", "individuals"] | None = None
     review_revision: ReviewRevision | None = None
     expected_primary: CandidateIdentity | None = None
+    candidate_id: str | None = None  # Target for a swap, independent of the displayed primary.
 
 
 def review_primary(tag: Annotation | PropertyAnnotation | Individual) -> CandidateIdentity | None:
@@ -22,14 +24,14 @@ def review_primary(tag: Annotation | PropertyAnnotation | Individual) -> Candida
         return CandidateIdentity.model_validate(tag.concepts[0], from_attributes=True) if tag.concepts else None
     if isinstance(tag, PropertyAnnotation):
         return CandidateIdentity(
-            folio_iri=tag.folio_iri, folio_label=tag.folio_label, concept_text=tag.property_text,
+            candidate_id=tag.candidate_id, folio_iri=tag.folio_iri,
+            folio_label=tag.folio_label, concept_text=tag.property_text,
         )
     link = tag.primary_class_link
-    if link is None:
-        return None
     return CandidateIdentity(
-        folio_iri=link.folio_iri, folio_label=link.folio_label,
-        concept_text=tag.mention_text, annotation_id=link.annotation_id,
+        candidate_id=candidate_id_at(tag, 0), folio_iri=link.folio_iri if link else None,
+        folio_label=link.folio_label if link else None, concept_text=tag.mention_text,
+        annotation_id=link.annotation_id if link else None,
     )
 
 
@@ -53,9 +55,18 @@ def check_review_precondition(
         or expected.layer not in (None, layer)
         or "expected_primary" not in expected.model_fields_set
         or expected.expected_primary != primary
-        or (primary is None and layer == "annotations")
+        or primary is None or primary.candidate_id is None
     ):
         raise review_conflict()
+
+
+def review_swap_index(tag: Annotation | PropertyAnnotation | Individual, candidate_id: str | None) -> int:
+    if candidate_id is not None:
+        for index, candidate in enumerate(candidates(tag)):
+            identity = candidate.candidate_id if candidate is not None else tag.review_null_candidate_ids.get(index)
+            if identity == candidate_id:
+                return index
+    raise HTTPException(status_code=400, detail="Invalid candidate_id")
 
 
 def advance_review_revision(tag: Annotation | PropertyAnnotation | Individual) -> None:

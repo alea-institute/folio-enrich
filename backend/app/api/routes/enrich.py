@@ -20,6 +20,7 @@ from app.api.review_access import (
     require_review_job_write,
     review_capability,
     review_conflict,
+    review_swap_index,
 )
 from app.models.annotation import Annotation, StageEvent
 from app.models.document import DocumentInput
@@ -339,8 +340,9 @@ def _promote_class_tag(ann: Annotation, index: int, *, review_set: bool, cascade
         ann.dismissed_at = None
     old_primary, promoted = ann.concepts[0], ann.concepts[index]
     ann.concepts[0], ann.concepts[index] = promoted, old_primary
-    promoted.state = "confirmed"
-    old_primary.state = "backup"
+    if not review_set:
+        promoted.state = "confirmed"
+        old_primary.state = "backup"
     prefix = "Cascade: promoted" if cascade else "Promoted"
     ann.lineage.append(StageEvent(
         stage="user",
@@ -397,8 +399,6 @@ async def apply_class_review(
     annotation_id: str,
     action: Literal["confirm", "reject", "promote", "restore"],
     expected: ReviewPrecondition | None,
-    *,
-    index: int = 0,
 ) -> dict:
     result = {}
 
@@ -406,8 +406,7 @@ async def apply_class_review(
         ann = _annotation_or_404(job, annotation_id)
         check_review_precondition(ann, expected)
         if action == "promote":
-            if not 0 <= index < len(ann.concepts):
-                raise HTTPException(status_code=400, detail="Invalid concept_index")
+            index = review_swap_index(ann, expected.candidate_id)
             if index == 0:
                 result.update(status="already_primary", annotation=ann)
                 return False
@@ -451,7 +450,6 @@ async def promote_concept(job_id: UUID, annotation_id: str, req: PromoteRequest,
     if job.review_set:
         return await apply_class_review(
             job_id, annotation_id, "promote", await displayed_review_precondition(request),
-            index=req.concept_index,
         )
 
     ann = _annotation_or_404(job, annotation_id)
@@ -494,6 +492,10 @@ async def cascade_promote(job_id: UUID, req: CascadePromoteRequest, request: Req
         if job.review_set:
             _check_review_batch([ann for ann, _ in targets], expected)
         for ann, index in targets:
+            if job.review_set:
+                index = review_swap_index(ann, expected[ann.id].candidate_id)
+                if index == 0 or ann.concepts[index].folio_iri != req.new_iri:
+                    raise review_conflict()
             _promote_class_tag(ann, index, review_set=bool(job.review_set), cascade=True)
             if job.review_set:
                 advance_review_revision(ann)

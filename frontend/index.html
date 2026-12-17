@@ -1832,6 +1832,7 @@
   [data-review-tag] details { margin-top: 6px; }
   [data-review-tag] summary { cursor: pointer; }
   [data-review-tag] :focus-visible, #reviewSets :focus-visible, #reviewQueue :focus-visible,
+  .property-span[data-prop-ids]:focus-visible,
   #detailNotes [data-feedback-rating]:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
@@ -8431,7 +8432,7 @@ function renderAnnotatedText(text, annotations, individuals, properties) {
 
     // Build from innermost to outermost: property → individual → annotation
     let html = segText;
-    if (prop) html = _buildPropertySpan(prop, html);
+    if (prop) html = _buildPropertySpan(prop, html, reviewSet ? coveringProps : []);
     if (ind) html = _buildIndividualSpan(ind, html, coveringInds);
     if (ann) html = _buildAnnotationSpan(ann, html, ind || prop ? true : false, coveringAnns, reviewSet ? `${segStart}:${segEnd}` : '');
     pieces.push(html);
@@ -8493,6 +8494,13 @@ function _ensureSpanClickDelegation(container) {
     const annEl = e.target.closest('.annotation-span');
     if (annEl && container.contains(annEl)) { e.stopPropagation(); showTooltip(e, annEl); return; }
   });
+  container.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    if (!event.target.matches('.property-span[data-prop-ids]')) return;
+    event.preventDefault();
+    showPropertyTooltip(event, event.target);
+    document.querySelector('#tooltip.visible select')?.focus();
+  });
 }
 
 /** Count unique pipeline stages that created or confirmed this annotation (from lineage). */
@@ -8508,7 +8516,7 @@ function _countConfirmingStages(ann) {
 function _buildAnnotationSpan(ann, innerHtml, rawInner, allCoveringAnns, segment) {
   const c = ann.concepts[0];
   const branch = (c.branches && c.branches.length > 0) ? c.branches[0] : (c.branch || '');
-  const state = ann.state || c.state || 'confirmed';
+  const state = overlapSpanState(ann, allCoveringAnns);
   const altCount = ann.concepts.length - 1;
   // Multi-branch: collect all annotation IDs and count
   const multiAnns = allCoveringAnns || [ann];
@@ -8541,7 +8549,7 @@ function _buildAnnotationSpan(ann, innerHtml, rawInner, allCoveringAnns, segment
     const branchColors = multiAnns.map(a => {
       const ac = a.concepts[0];
       const ab = (ac.branches && ac.branches.length > 0) ? ac.branches[0] : (ac.branch || '');
-      return getBranchColor(ab);
+      return isReviewSet() && a.state === 'rejected' ? 'var(--red)' : getBranchColor(ab);
     });
     // Stacked bottom border via gradient
     const gradStops = branchColors.map((col, i) => {
@@ -8562,13 +8570,19 @@ function _buildAnnotationSpan(ann, innerHtml, rawInner, allCoveringAnns, segment
   return `<span class="annotation-span${extraCls}" tabindex="0" role="button" aria-haspopup="dialog" ${dataAttrs}${segmentAttr}${regionAttrs}${labelAttr}${confStyle ? ` style="${confStyle}"` : ''}>${innerHtml}</span>`;
 }
 
-function _buildPropertySpan(prop, innerHtml) {
+function overlapSpanState(primary, tags = []) {
+  const state = primary.state || (primary.concepts ? primary.concepts[0]?.state || 'confirmed' : '');
+  return isReviewSet() && tags.length > 1 && state === 'rejected'
+    && tags.some(tag => tag.state !== 'rejected') ? '' : state;
+}
+
+function _buildPropertySpan(prop, innerHtml, covering = []) {
   const confVal = typeof prop.confidence === 'number' ? (prop.confidence > 1 ? prop.confidence / 100 : prop.confidence) : 1;
   const confTier = confVal < 0.5 ? 'low' : confVal < 0.8 ? 'mid' : 'high';
   const dataAttrs = [
     `data-prop-id="${escapeAttr(prop.id || '')}"`,
     `data-type="property"`,
-    `data-state="${escapeAttr(prop.state || '')}"`,
+    `data-state="${escapeAttr(overlapSpanState(prop, covering))}"`,
     `data-folio-iri="${escapeAttr(prop.folio_iri || '')}"`,
     `data-folio-label="${escapeAttr(prop.folio_label || '')}"`,
     `data-confidence="${prop.confidence}"`,
@@ -8576,7 +8590,9 @@ function _buildPropertySpan(prop, innerHtml) {
     `data-source="${escapeAttr(prop.source || '')}"`,
     `data-match-type="${escapeAttr(prop.match_type || '')}"`,
   ].join(' ');
-  return `<span class="property-span" ${dataAttrs}>${innerHtml}</span>`;
+  const ids = covering.length > 1 ? ` data-prop-ids="${escapeAttr(JSON.stringify(covering.map(tag => tag.id)))}"
+    role="button" aria-haspopup="dialog" aria-label="Property tag" tabindex="0"` : '';
+  return `<span class="property-span" ${dataAttrs}${ids}>${innerHtml}</span>`;
 }
 
 function _buildIndividualSpan(ind, innerHtml, allCoveringInds) {
@@ -8593,7 +8609,7 @@ function _buildIndividualSpan(ind, innerHtml, allCoveringInds) {
     `data-ind-ids="${escapeAttr(JSON.stringify(allIndIds))}"`,
     `data-multi-ind-count="${multiCount}"`,
     `data-type="individual"`,
-    `data-state="${escapeAttr(ind.state || '')}"`,
+    `data-state="${escapeAttr(overlapSpanState(ind, multiInds))}"`,
     `data-individual-type="${escapeAttr(ind.individual_type || 'named_entity')}"`,
     `data-name="${escapeAttr(ind.name || '')}"`,
     `data-confidence="${ind.confidence}"`,
@@ -8606,6 +8622,7 @@ function _buildIndividualSpan(ind, innerHtml, allCoveringInds) {
   if (multiCount >= 2) {
     const indColors = multiInds.map(i => {
       const iType = i.individual_type || 'named_entity';
+      if (isReviewSet() && i.state === 'rejected') return 'var(--red)';
       return iType === 'legal_citation' ? 'var(--individual-citation)' : 'var(--individual-entity)';
     });
     const gradStops = indColors.map((col, idx) => {
@@ -8647,7 +8664,7 @@ function showIndividualTooltip(event, el) {
   const seenLinkKeys = new Set();
   if (ind.class_links) {
     for (const cl of ind.class_links) {
-      const lk = JSON.stringify([cl.folio_label, cl.folio_iri]);
+      const lk = isReviewSet() ? cl.candidate_id : JSON.stringify([cl.folio_label, cl.folio_iri]);
       if (!seenLinkKeys.has(lk)) {
         seenLinkKeys.add(lk);
         uniqueLinks.push(cl);
@@ -8711,16 +8728,16 @@ function showIndividualTooltip(event, el) {
 /** Load an individual's class (OWL Class) into the right detail panel. */
 function _loadIndividualClassDetail(classLink, id) {
   if (classLink?.folio_iri) {
-    return loadConceptDetail(classLink.folio_iri, classLink.annotation_id || null, { layer: 'individuals', id, classLink });
+    const reviewLink = isReviewSet() ? { layer: 'individuals', id, classLink } : null;
+    return loadConceptDetail(classLink.folio_iri, classLink.annotation_id || null, reviewLink);
   }
   if (isReviewSet()) resetDetailPanel();
 }
 
-function showPropertyTooltip(event, el) {
+function showPropertyTooltip(event, el, propId = el.dataset.propId, scroll = true) {
   const tooltip = document.getElementById('tooltip');
-  const propId = el.dataset.propId;
   const prop = _propertyDataById[propId];
-  if (!prop || !selectReviewQueueTag(el, prop, 'properties')) return;
+  if (!prop || !selectReviewQueueTag(el, prop, 'properties', scroll)) return;
 
   const label = prop.folio_label || prop.property_text || '';
   const iri = prop.folio_iri || '';
@@ -8763,6 +8780,10 @@ function showPropertyTooltip(event, el) {
   tooltip.innerHTML = `
     <div style="font-size:14px;font-weight:700;color:var(--text);margin-bottom:2px">${escapeHtml(label)}</div>
     <div class="tooltip-branch" style="color:var(--property-underline);background:rgba(156,39,176,0.12)">Property</div>
+    ${isReviewSet() ? `<div>${reviewVerdictLabel(prop)}</div>${reviewTagPicker(
+      spanIds(el.dataset.propIds), propId, 'Property tag', _propertyDataById,
+      tag => tag.folio_label || tag.property_text,
+    )}` : ''}
     <div class="tooltip-main-row">
       <span class="tooltip-conf-num ${confTier}">${confPct.toFixed(0)}%</span>
     </div>
@@ -8773,6 +8794,10 @@ function showPropertyTooltip(event, el) {
     ${examplesLine}
     ${iri ? `<div style="font-size:9px;color:var(--text-dim);margin-top:4px;word-break:break-all;white-space:normal">${escapeHtml(iri)}</div>` : ''}
   `;
+  tooltip.querySelector('select')?.addEventListener('change', event => {
+    showPropertyTooltip(null, el, event.target.value, false);
+    tooltip.querySelector('select')?.focus();
+  });
   tooltip.classList.add('visible');
 
   _positionTooltip(tooltip, el);
@@ -8819,17 +8844,23 @@ function reviewCandidates(tag, layer) {
 
 function reviewPrecondition(tag, layer = 'annotations') {
   const primary = reviewCandidates(tag, layer)[0];
-  if (!primary && layer !== 'individuals') return null;
+  const candidateId = reviewCandidateId(tag, primary, 0);
+  if (!candidateId) return null;
   return {
     layer,
     review_revision: tag.review_revision ?? 0,
-    expected_primary: primary ? {
-      folio_iri: primary.folio_iri ?? null,
-      folio_label: primary.folio_label ?? null,
+    expected_primary: {
+      candidate_id: candidateId,
+      folio_iri: primary?.folio_iri ?? null,
+      folio_label: primary?.folio_label ?? null,
       concept_text: layer === 'individuals' ? tag.mention_text : primary.concept_text,
-      ...(layer === 'individuals' ? { annotation_id: primary.annotation_id ?? null } : {}),
-    } : null,
+      ...(layer === 'individuals' ? { annotation_id: primary?.annotation_id ?? null } : {}),
+    },
   };
+}
+
+function reviewCandidateId(tag, candidate, index) {
+  return candidate?.candidate_id ?? tag.review_null_candidate_ids?.[index];
 }
 
 function reviewEvidence(candidate) {
@@ -8846,13 +8877,16 @@ function reviewTagActions(annotation, { layer = 'annotations', inQueue = false, 
       <div class="tooltip-alt-card-header">
         <span class="tooltip-alt-card-label">${escapeHtml(label)}</span>
         ${writable ? `<button type="button" class="${inQueue ? 'secondary small' : 'tooltip-alt-promote-btn'}" data-review-action="promote"
-          data-review-index="${index + 1}" aria-label="Swap to ${escapeAttr(label)}">Swap</button>` : ''}
+          data-review-candidate-id="${escapeAttr(reviewCandidateId(annotation, concept, index + 1))}"
+          aria-label="Swap to ${escapeAttr(label)}">Swap</button>` : ''}
       </div>
       ${concept?.folio_definition ? `<div>${escapeHtml(concept.folio_definition)}</div>` : ''}
       ${reviewEvidence(concept)}
     </div>`;
   }).join('');
-  return `<div data-review-tag="${escapeAttr(annotation.id)}" data-review-layer="${layer}">
+  const primaryId = reviewCandidateId(annotation, reviewCandidates(annotation, layer)[0], 0);
+  return `<div data-review-tag="${escapeAttr(annotation.id)}" data-review-layer="${layer}"
+    data-review-primary-id="${escapeAttr(primaryId)}">
     ${writable ? `<div class="tooltip-remove-row${inQueue ? ' review-queue-actions' : ''}">
       <button type="button" class="${inQueue ? 'primary small' : 'tooltip-dismiss-btn'}" data-review-action="confirm">Confirm</button>
       <button type="button" class="${inQueue ? 'secondary small' : 'tooltip-dismiss-btn'}"
@@ -8869,6 +8903,19 @@ const reviewVerdictLabels = {
   rejected: 'Rejected',
   swapped: 'Swapped',
 };
+
+function reviewVerdictLabel(tag) {
+  return reviewVerdictLabels[tag.reviewer_verdict || 'unreviewed'];
+}
+
+function reviewTagPicker(ids, selected, label, tagsById, tagLabel) {
+  if (ids.length < 2) return '';
+  return `<select aria-label="${label}">${ids.map(id => {
+    const tag = tagsById[id];
+    return `<option value="${escapeAttr(id)}"${id === selected ? ' selected' : ''}>
+      ${escapeHtml(tagLabel(tag))} · ${reviewVerdictLabel(tag)}</option>`;
+  }).join('')}</select>`;
+}
 let reviewQueueJobId = null;
 let reviewQueueSelection = null;
 function isReviewTag(ref, layer, id) {
@@ -8898,8 +8945,8 @@ function markReviewQueueSelection() {
   if (!isReviewSet()) return;
   const { layer, id } = reviewQueueSelection || {};
   document.querySelectorAll('#annotatedText :is(.annotation-span, .property-span, .individual-span)').forEach(span => {
-    const { annIds, propId, indIds } = span.dataset;
-    const selected = layer === 'properties' ? propId === id
+    const { annIds, propId, propIds, indIds } = span.dataset;
+    const selected = layer === 'properties' ? propId === id || spanIds(propIds).includes(id)
       : spanIds(layer === 'individuals' ? indIds : annIds).includes(id);
     span.classList.toggle('review-queue-tag', selected);
   });
@@ -9006,8 +9053,8 @@ document.getElementById('reviewLayerFilter').addEventListener('change', event =>
 function reviewTagClick(event, annotation, layer, fromQueue = false) {
   const action = event.target.closest('button[data-review-action]');
   if (!action) return;
-  const { reviewAction, reviewIndex } = action.dataset;
-  saveTagReview(annotation, reviewAction, Number(reviewIndex), layer, fromQueue);
+  const { reviewAction, reviewCandidateId } = action.dataset;
+  saveTagReview(annotation, reviewAction, reviewCandidateId, layer, fromQueue);
 }
 
 function showReviewTagPopover(el, id = el.dataset.annId, scroll = true, alternativesOpen = false) {
@@ -9021,10 +9068,7 @@ function showReviewTagPopover(el, id = el.dataset.annId, scroll = true, alternat
   const tooltip = document.getElementById('tooltip');
   _tooltipTrigger = el;
   const ids = spanIds(el.dataset.annIds);
-  const picker = ids.length > 1 ? `<select aria-label="Class tag">
-    ${ids.map(tagId => `<option value="${escapeAttr(tagId)}"${tagId === id ? ' selected' : ''}>
-      ${escapeHtml(reviewConceptLabel(_annotationDataById[tagId].concepts[0]))}</option>`).join('')}
-    </select>` : '';
+  const picker = reviewTagPicker(ids, id, 'Class tag', _annotationDataById, tag => reviewConceptLabel(tag.concepts[0]));
   tooltip.innerHTML = `
     <button type="button" class="tooltip-dismiss-icon" onclick="closeTagPopover()" aria-label="Close">&times;</button>
     <div class="tooltip-label">${escapeHtml(reviewConceptLabel(concept))}</div>
@@ -9062,39 +9106,26 @@ document.getElementById('reviewQueueAccess').addEventListener('click', () => {
   input.focus();
 });
 
-function saveTagReview(displayed, action, index, layer = 'annotations', fromQueue = false) {
+function saveTagReview(displayed, action, candidateId, layer = 'annotations', fromQueue = false) {
   if (!displayed || !isReviewSet() || !canWriteCurrentJob()) return;
   const expected = reviewPrecondition(displayed, layer);
   if (!expected) return;
-  const endpoint = action === 'promote' && layer !== 'annotations' ? 'swap' : action;
-  const candidate = action === 'promote' ? JSON.stringify(reviewCandidates(displayed, layer)[index]) : undefined;
+  const endpoint = action === 'promote' ? 'swap' : action;
   return enqueueReviewWrite(currentJob, displayed.id, expected, {
     path: `/${layer}/${encodeURIComponent(displayed.id)}/${endpoint}`,
-    payload: action === 'promote' ? { concept_index: index } : {},
+    payload: action === 'promote' ? { candidate_id: candidateId } : {},
     fromQueue,
-    sameAlternate: latest => action !== 'promote' || JSON.stringify(reviewCandidates(latest, layer)[index]) === candidate,
   });
 }
 
-function enqueueReviewWrite(job, id, expected, { path, payload, fromQueue, feedback = false, sameAlternate = () => true }) {
+function enqueueReviewWrite(job, id, expected, { path, payload, fromQueue, feedback = false }) {
   const { layer } = expected;
   const key = JSON.stringify([layer, id]);
   if (!reviewWrites.has(job)) reviewWrites.set(job, new Map());
   const writes = reviewWrites.get(job);
-  if (!writes.has(key)) writes.set(key, { tail: Promise.resolve(), revisions: new Set(), latest: null });
-  const queue = writes.get(key);
-
-  const write = queue.tail.then(async () => {
+  const write = (writes.get(key) || Promise.resolve()).then(async () => {
     if (currentJob !== job) return;
     setReviewQueueNotice();
-    // Advance a displayed precondition only across our own successful writes
-    // and only while the primary and any chosen alternate still match.
-    const latest = queue.latest && reviewPrecondition(queue.latest, layer);
-    const body = latest && queue.revisions.has(expected.review_revision)
-      && JSON.stringify(latest.expected_primary) === JSON.stringify(expected.expected_primary)
-      && sameAlternate(queue.latest) ? latest : expected;
-    if (body === expected) queue.revisions.clear();
-    queue.latest = null;
     try {
       await window.__annotationAccessBootstrap;
       if (currentJob !== job) return;
@@ -9102,7 +9133,7 @@ function enqueueReviewWrite(job, id, expected, { path, payload, fromQueue, feedb
       const response = await fetch(jobUrl + path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...payload, ...body }),
+        body: JSON.stringify({ ...payload, ...expected }),
       });
       if (currentJob !== job) return;
       if (response.status === 403) {
@@ -9112,9 +9143,6 @@ function enqueueReviewWrite(job, id, expected, { path, payload, fromQueue, feedb
       } else if (response.ok) {
         const { annotation } = await response.json();
         if (currentJob !== job || !annotation) return;
-        queue.latest = annotation;
-        queue.revisions.add(expected.review_revision);
-        queue.revisions.add(annotation.review_revision ?? 0);
         updateReviewedTag(job, annotation, { layer, fromQueue, feedback });
       } else {
         throw new Error();
@@ -9123,9 +9151,9 @@ function enqueueReviewWrite(job, id, expected, { path, payload, fromQueue, feedb
       if (currentJob === job) setReviewQueueNotice(feedback ? 'Feedback update failed' : 'Review update failed');
     }
   });
-  queue.tail = write;
+  writes.set(key, write);
   return write.finally(() => {
-    if (queue.tail === write) writes.delete(key);
+    if (writes.get(key) === write) writes.delete(key);
   });
 }
 
@@ -9150,24 +9178,14 @@ async function refreshReviewedTagConflict(job, id, layer = 'annotations', fromQu
   }
 }
 
-function refreshedSwapIndex(previousConcepts, freshConcepts, index) {
-  const iri = previousConcepts[index]?.folio_iri;
-  if (!iri) return -1;
-  const matches = candidate => candidate?.folio_iri === iri;
-  if (previousConcepts.filter(matches).length !== 1 || freshConcepts.filter(matches).length !== 1) return -1;
-  return freshConcepts.findIndex(matches);
-}
-
-function restoreReviewControlFocus(container, previous, fallback, before, after, layer) {
+function restoreReviewControlFocus(container, previous, fallback, after, layer) {
   const control = ['select', 'summary', '.tooltip-dismiss-icon'].find(selector => previous.matches(selector));
   const action = previous.dataset.reviewAction;
   let target;
   if (action === 'promote') {
     const actions = container.querySelector('[data-review-tag]');
     if (isReviewTag(reviewControlTag(actions), layer, after.id) && isReviewTag(reviewControlTag(previous), layer, after.id)) {
-      const index = refreshedSwapIndex(before ? reviewCandidates(before, layer) : [],
-        reviewCandidates(after, layer), Number(previous.dataset.reviewIndex));
-      if (index > 0) target = actions.querySelector(`button[data-review-index="${index}"]`);
+      target = actions.querySelector(`button[data-review-candidate-id="${CSS.escape(previous.dataset.reviewCandidateId)}"]`);
       if (!target) {
         if (!actions.querySelector('summary')) {
           actions.insertAdjacentHTML('beforeend', '<details><summary>Alternatives</summary><p>No alternatives available.</p></details>');
@@ -9176,7 +9194,10 @@ function restoreReviewControlFocus(container, previous, fallback, before, after,
       }
     }
   } else if (action) {
-    target = container.querySelector(`button[data-review-action="${action}"]`);
+    const previousPrimary = previous.closest('[data-review-tag]')?.dataset.reviewPrimaryId;
+    if (previousPrimary === reviewCandidateId(after, reviewCandidates(after, layer)[0], 0)) {
+      target = container.querySelector(`button[data-review-action="${action}"]`);
+    }
   } else if (control) {
     target = container.querySelector(control);
   }
@@ -9188,12 +9209,15 @@ function updateReviewedTag(job, annotation, { layer, fromQueue, conflict = false
   const before = job.result[layer].find(tag => tag.id === id);
   const focused = document.activeElement;
   const detailNotes = document.getElementById('detailNotes');
+  const previousDetailCandidateId = _currentDetailCandidateId;
   const detailFocus = detailNotes.contains(focused)
     && (focused.dataset.feedbackRating ? `[data-feedback-rating="${focused.dataset.feedbackRating}"]`
       : focused.id === 'detailFeedbackNote' ? '#detailFeedbackNote' : null);
   const restoreDetailFocus = () => {
     if (detailFocus && (document.activeElement === focused || document.activeElement === document.body)) {
-      (detailNotes.querySelector(detailFocus) || detailNotes.querySelector('#detailConceptNote'))?.focus({ preventScroll: true });
+      const sameCandidate = _currentDetailCandidateId === previousDetailCandidateId;
+      const target = (sameCandidate && detailNotes.querySelector(detailFocus)) || detailNotes.querySelector('#detailConceptNote');
+      target?.focus({ preventScroll: true });
     }
   };
 
@@ -9206,7 +9230,7 @@ function updateReviewedTag(job, annotation, { layer, fromQueue, conflict = false
     // A blur save may finish between pointer down and click on a verdict.
     // Keep that button mounted and advance the revision on its displayed tag.
     Object.assign(before, { feedback: annotation.feedback, review_revision: annotation.review_revision });
-    if (_currentDetailAnnId === id && _currentDetailIriHash === before.concepts[0]?.folio_iri) {
+    if (_currentDetailAnnId === id && _currentDetailCandidateId === before.concepts[0]?.candidate_id) {
       renderDetailNotes(_currentDetailIriHash, id);
       restoreDetailFocus();
     }
@@ -9249,7 +9273,7 @@ function updateReviewedTag(job, annotation, { layer, fromQueue, conflict = false
   if (reopen && span) {
     showReviewTagPopover(span, id, false, alternativesOpen);
   } else if (layer === 'annotations' && _currentDetailAnnId === id) {
-    if (_currentDetailIndividual || _currentDetailIriHash !== before.concepts[0]?.folio_iri) {
+    if (_currentDetailCandidateId !== before.concepts[0]?.candidate_id) {
       renderDetailNotes(_currentDetailIriHash, id);
       restoreDetailFocus();
     } else {
@@ -9266,12 +9290,12 @@ function updateReviewedTag(job, annotation, { layer, fromQueue, conflict = false
     if (reopen && span) {
       const fallback = tooltip.querySelector('summary') || tooltip.querySelector('select')
         || tooltip.querySelector('.tooltip-dismiss-icon');
-      restoreReviewControlFocus(tooltip, focused, fallback, before, annotation, layer);
+      restoreReviewControlFocus(tooltip, focused, fallback, annotation, layer);
     } else {
       span?.focus({ preventScroll: true });
     }
   } else if (conflict && queueHadFocus) {
-    restoreReviewControlFocus(queue, focused, document.getElementById('reviewQueueSelection'), before, annotation, layer);
+    restoreReviewControlFocus(queue, focused, document.getElementById('reviewQueueSelection'), annotation, layer);
   }
 }
 
@@ -9742,6 +9766,7 @@ function _showIndividualMultiOverlay(tooltip, el, indIds) {
       <div class="multi-pill" style="border-color:${color};cursor:pointer" data-pill-idx="${i}">
         <div class="multi-pill-label">${escapeHtml(iName)}</div>
         <div class="multi-pill-branch" style="color:${color};background:${color}18">${typeBadge}</div>
+        ${isReviewSet() ? `<div class="status-chip">${reviewVerdictLabel(iData)}</div>` : ''}
         ${classHtml}
         <div class="multi-pill-conf ${iConfTier}">${iConf.toFixed(0)}%</div>
       </div>`;
@@ -10419,10 +10444,6 @@ function toggleAlternatives(annId) {
 }
 
 async function promoteConcept(annId, conceptIndex) {
-  if (isReviewSet()) {
-    await saveTagReview(_annotationDataById[annId], 'promote', conceptIndex);
-    return;
-  }
   if (!annId || !currentJobId) return;
   const annData = _annotationDataById[annId];
   if (!annData) return;
@@ -10670,6 +10691,7 @@ function conceptEndpoint(ident, suffix = '', query = '') {
 let _currentDetailIriHash = null;
 let _currentDetailAnnId = null;
 let _currentDetailIndividual = null;
+let _currentDetailCandidateId = null;
 let _graphDirection = 'TB';
 let _graphShowDescendants = false;
 let _graphData = null;
@@ -10739,6 +10761,7 @@ function resetDetailPanel() {
   _currentDetailIriHash = null;
   _currentDetailAnnId = null;
   _currentDetailIndividual = null;
+  _currentDetailCandidateId = null;
 }
 
 // Build a detail object from the baked concept fields carried on the annotation, for
@@ -10801,9 +10824,13 @@ async function loadConceptDetail(iriHash, annId, individual = null) {
   if ((annId || null) !== _currentDetailAnnId) _showAltsInHierarchy = false;
   _currentDetailAnnId = annId || null;
   _currentDetailIndividual = individual;
+  const primary = _annotationDataById[annId]?.concepts?.[0];
+  const candidateId = isReviewSet() && !individual && primary?.folio_iri === iriHash ? primary.candidate_id : null;
+  _currentDetailCandidateId = candidateId;
   const job = currentJob;
   const stillDisplayed = () => currentJob === job && _currentDetailIriHash === iriHash
-    && _currentDetailAnnId === (annId || null) && _currentDetailIndividual === individual;
+    && _currentDetailAnnId === (annId || null) && _currentDetailIndividual === individual
+    && _currentDetailCandidateId === candidateId;
 
   try {
     let detail = _conceptDetailCache[iriHash];
@@ -10840,7 +10867,7 @@ async function loadConceptDetail(iriHash, annId, individual = null) {
     // Endpoint hydration failed (Canon concepts 404 — see fallbackDetailFromBaked).
     // Render the baked concept fields so the panel stays useful (label/definition/
     // examples/synonyms/branch), just without the endpoint-only ancestry + DAG.
-    const link = individual?.classLink;
+    const link = isReviewSet() ? individual?.classLink : null;
     const fallback = link ? {
       iri: link.folio_iri, label: link.folio_label, definition: link.folio_definition, branch: link.branch,
     } : fallbackDetailFromBaked(annId, iriHash);
@@ -10956,12 +10983,11 @@ function renderAncestryTree(detail) {
 
   container.innerHTML = html;
   if (annData) container.onclick = event => {
-    const swap = event.target.closest('[data-hierarchy-promote]');
+    const swap = event.target.closest('[data-hierarchy-promote], [data-hierarchy-candidate-id]');
     if (!swap) return;
     event.stopPropagation();
-    const index = Number(swap.dataset.hierarchyPromote);
-    if (isReviewSet()) saveTagReview(annData, 'promote', index);
-    else promoteConcept(annData.id, index);
+    if (isReviewSet()) saveTagReview(annData, 'promote', swap.dataset.hierarchyCandidateId);
+    else promoteConcept(annData.id, Number(swap.dataset.hierarchyPromote));
   };
 }
 
@@ -11205,7 +11231,8 @@ function buildMergedTree(primaryDetail, annData) {
           // Avoid duplicate concept entries at same leaf
           const isDupe = node.concepts.some(c => c.conceptIndex === conceptIndex && c.isPrimary === isPrimary);
           if (!isDupe) {
-            node.concepts.push({ isPrimary, conceptIndex, confidence, branchColor });
+            const candidateId = annData.concepts[conceptIndex]?.candidate_id;
+            node.concepts.push({ isPrimary, conceptIndex, candidateId, confidence, branchColor });
           }
         }
         currentChildren = node.children;
@@ -11311,7 +11338,9 @@ function renderConceptLeaf(node, concept) {
   } else {
     // Alternative: hollow bullet, muted, outline badge, hover-reveal promote icon
     const writable = canWriteCurrentJob();
-    const promote = writable ? ` data-hierarchy-promote="${concept.conceptIndex}" title="Click to promote to primary"` : '';
+    const target = isReviewSet() ? `data-hierarchy-candidate-id="${escapeAttr(concept.candidateId)}"`
+      : `data-hierarchy-promote="${concept.conceptIndex}"`;
+    const promote = writable ? ` ${target} title="Click to promote to primary"` : '';
     html += `<div class="ancestry-node alt-node"${promote}>`;
     html += `<span class="ancestry-toggle-spacer"></span>`;
     html += `<span class="ancestry-bullet-char" style="color:${concept.branchColor}">\u25CB</span>`;
@@ -12172,15 +12201,10 @@ function renderDetailNotes(iriHash, annId) {
   const review = isReviewSet();
   const job = currentJob;
   const tag = _annotationDataById[annId];
-  const expected = review && tag && tag.concepts[0]?.folio_iri === iriHash ? reviewPrecondition(tag) : null;
-  const feedback = tag?.feedback?.[0];
-  const ratedPrimary = feedback?.review_primary;
-  const matchesFeedback = ratedPrimary
-    ? expected && ratedPrimary.folio_iri === expected.expected_primary.folio_iri
-      && ratedPrimary.folio_label === expected.expected_primary.folio_label
-      && ratedPrimary.concept_text === expected.expected_primary.concept_text
-    : !tag?.lineage?.some(event => event.action === 'user_promotion');
-  const reviewFeedback = expected && matchesFeedback ? feedback : null;
+  const expected = review && _currentDetailCandidateId && tag?.concepts[0]?.candidate_id === _currentDetailCandidateId
+    && tag.concepts[0].folio_iri === iriHash
+    ? reviewPrecondition(tag) : null;
+  const reviewFeedback = expected && tag.feedback?.find(item => item.review_primary?.candidate_id === _currentDetailCandidateId);
   const feedbackNote = review ? (reviewFeedback?.comment || '') : (_noteCache[annId] || '');
   const writable = canWriteCurrentJob();
 
@@ -13560,12 +13584,15 @@ function renderPropertiesTab(properties) {
   list.querySelectorAll('.prop-card').forEach(card => {
     card.addEventListener('click', () => {
       const propId = card.dataset.propId;
-      const el = document.querySelector(`.property-span[data-prop-id="${CSS.escape(propId)}"]`);
+      const el = document.querySelector(`.property-span[data-prop-id="${CSS.escape(propId)}"]`)
+        || [...document.querySelectorAll('.property-span[data-prop-ids]')]
+          .find(span => spanIds(span.dataset.propIds).includes(propId));
       if (el) {
         switchTab(document.querySelector('.tab[data-tab="annotated"]'), 'annotated');
         el.scrollIntoView({ behavior: 'smooth', block: 'center' });
         el.style.outline = '2px solid var(--property-underline)';
         setTimeout(() => { el.style.outline = ''; }, 2000);
+        if (isReviewSet()) showPropertyTooltip(null, el, propId, false);
       }
     });
   });

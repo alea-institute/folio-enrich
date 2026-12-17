@@ -49,6 +49,7 @@ def _check_score(value, field: str) -> None:
 
 def validate_seed_fields(record: dict) -> None:
     """Check explicit IDs and normalize external fields, including raw metadata."""
+    record.pop("review_candidates_initialized", None)
     seen_ids: set[str] = set()
 
     def visit(value, path: tuple, collection: str = "") -> None:
@@ -65,7 +66,7 @@ def validate_seed_fields(record: dict) -> None:
         tag = len(path) == 3 and path[0] == "result" and collection in _TAG_COLLECTIONS
         candidate = (len(path) == 5 and path[0] == "result" and path[1] in _TAG_COLLECTIONS
                      and collection in _CONCEPT_COLLECTIONS)
-        # Candidates have no ID field, but external producers may supply one.
+        # External producers may supply a legacy id, separate from the server's candidate_id.
         if tag or (candidate and "id" in value):
             tag_id = value.get("id")
             _check_id(tag_id, f"{field}.id")
@@ -76,6 +77,10 @@ def validate_seed_fields(record: dict) -> None:
         if tag:
             value.pop("review_original_candidates", None)
             value.pop("review_original_concepts", None)
+            value.pop("review_null_candidate_ids", None)
+            value.pop("review_original_null_candidate_ids", None)
+        if tag or candidate or collection == "class_links":
+            value.pop("candidate_id", None)
 
         for key, item in list(value.items()):
             location = f"{field}.{key}" if field else key

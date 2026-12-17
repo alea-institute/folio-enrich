@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from app.config import settings
 from app.models.job import Job, JobStatus
+from app.services.review_candidates import initialize_review_candidates
 from app.services.review_set_validation import validate_seed_fields
 from app.storage.job_store import JobStore
 
@@ -36,6 +37,7 @@ async def seed_review_sets(store: JobStore) -> list[dict[str, str]]:
             record = payload["cache"]["job"]
             if not isinstance(record, dict) or not record.get("id"):
                 raise ValueError("cache.job.id: required")
+            original = deepcopy(record)
             validate_seed_fields(record)
             job = Job.model_validate(record)
             title = payload.get("title") or job.review_set or path.stem.replace("_", " ")
@@ -45,14 +47,8 @@ async def seed_review_sets(store: JobStore) -> list[dict[str, str]]:
             job.review_set_source = path.name
             job.status = JobStatus.COMPLETED
             job.post_job = None
-            snapshot = job.model_dump(mode="python")
-            for tag, data in zip(job.result.annotations, snapshot["result"]["annotations"]):
-                data["review_original_candidates"] = deepcopy(tag.concepts or [None])
-            for tag, data in zip(job.result.properties, snapshot["result"]["properties"]):
-                data["review_original_candidates"] = deepcopy([tag.primary_candidate, *(tag.alternates or [])])
-            for tag, data in zip(job.result.individuals, snapshot["result"]["individuals"]):
-                data["review_original_candidates"] = deepcopy([tag.primary_class_link, *(tag.alternates or [])])
-            job = Job.model_validate_json(Job.model_validate(snapshot).model_dump_json())
+            initialize_review_candidates(job, original.get("result", {}))
+            job = Job.model_validate_json(job.model_dump_json())
             if not await store.save_if_absent(job):
                 existing = await store.update(job.id, lambda saved: _claim_legacy_source(saved, job))
                 if (existing is None or not existing.review_set or existing.review_set_source != path.name

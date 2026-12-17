@@ -12,6 +12,7 @@ from app.api.review_access import (
     advance_review_revision,
     check_review_precondition,
     require_review_job_write,
+    review_swap_index,
 )
 from app.api.routes.enrich import (
     apply_class_review,
@@ -23,6 +24,7 @@ from app.api.routes.feedback import JobFeedbackRequest, save_job_feedback
 from app.config import settings
 from app.models.annotation import Annotation, Individual, PropertyAnnotation, PropertyCandidate
 from app.models.job import Job
+from app.services.review_candidates import candidate_id_at
 
 
 router = APIRouter(tags=["review sets"])
@@ -58,12 +60,18 @@ async def confirm_review_annotation(
     return await apply_class_review(job_id, annotation_id, "confirm", req)
 
 
+@router.post("/enrich/{job_id}/annotations/{annotation_id}/swap")
+async def swap_review_annotation(
+    job_id: UUID, annotation_id: str, request: Request, req: ReviewPrecondition | None = None,
+) -> dict:
+    job = await load_job_for_write(job_id, request)
+    if not job.review_set:
+        raise HTTPException(status_code=404, detail="Review set not found")
+    return await apply_class_review(job_id, annotation_id, "promote", req)
+
+
 Layer = Literal["properties", "individuals"]
 Action = Literal["confirm", "reject", "restore", "swap"]
-
-
-class LayerReviewRequest(ReviewPrecondition):
-    concept_index: int | None = None
 
 
 def _swap_candidate(tag: PropertyAnnotation | Individual, index: int) -> tuple[str | None, str | None]:
@@ -79,11 +87,18 @@ def _swap_candidate(tag: PropertyAnnotation | Individual, index: int) -> tuple[s
         tag.alternates[index] = old_primary
         tag.class_links[:int(old_primary is not None)] = [chosen] if chosen is not None else []
         tag.review_no_primary_class = chosen is None and bool(tag.class_links)
+        slot = index + 1
+        null_ids = tag.review_null_candidate_ids
+        old_null, chosen_null = null_ids.pop(0, None), null_ids.pop(slot, None)
+        if old_null is not None:
+            null_ids[slot] = old_null
+        if chosen_null is not None:
+            null_ids[0] = chosen_null
     return (chosen.folio_iri if chosen else None, old_primary.folio_iri if old_primary else None)
 
 
 def _layer_review_endpoint(layer: Layer, action: Action):
-    async def apply(job_id: UUID, tag_id: str, request: Request, req: LayerReviewRequest | None = None) -> dict:
+    async def apply(job_id: UUID, tag_id: str, request: Request, req: ReviewPrecondition | None = None) -> dict:
         response = {}
 
         def mutate(job: Job) -> bool:
@@ -113,12 +128,10 @@ def _layer_review_endpoint(layer: Layer, action: Action):
                 response["status"] = "rejected"
             else:
                 if action == "swap":
-                    index = req.concept_index
+                    index = review_swap_index(tag, req.candidate_id)
                     if index == 0:
                         response["status"] = "already_primary"
                         return False
-                    if index is None or not 1 <= index <= len(tag.alternates or []):
-                        raise HTTPException(status_code=400, detail="Invalid concept_index")
                     promoted, demoted = _swap_candidate(tag, index - 1)
                     tag.reviewer_verdict = "swapped"
                     response.update(status="promoted", promoted_iri=promoted, demoted_iri=demoted)
@@ -173,9 +186,9 @@ async def export_review(job_id: UUID) -> JSONResponse:
         layer: str,
         iri: str | None,
         label: str | None,
-        original: dict,
+        original: dict | None,
     ) -> dict:
-        return {
+        result = {
             **identity,
             "tag_id": tag.id,
             "span": {"start": tag.span.start, "end": tag.span.end, "text": tag.span.text},
@@ -184,17 +197,28 @@ async def export_review(job_id: UUID) -> JSONResponse:
             "final_concept_label": label,
             "reviewer_verdict": tag.reviewer_verdict,
             "original_record": original,
+            **({"original_unrecoverable": True} if original is None else {}),
         }
-
-    def original_record(tag: Annotation | PropertyAnnotation | Individual) -> dict:
         if job.review_set:
-            candidates = tag.review_original_candidates or ()
+            result["final_candidate_id"] = (
+                None if isinstance(tag, Annotation) and not tag.concepts else candidate_id_at(tag, 0)
+            )
+        return result
+
+    def original_record(tag: Annotation | PropertyAnnotation | Individual) -> dict | None:
+        if job.review_set:
+            candidates = tag.review_original_candidates
+            if candidates is None:
+                return None
         elif isinstance(tag, Annotation):
             candidates = tag.review_original_concepts or tag.concepts
         else:
             return tag.model_dump(mode="json", exclude={"reviewer_verdict"})
         records = [candidate.model_dump(mode="json") if candidate is not None else None for candidate in candidates]
-        return {"primary": records[0] if records else None, "backups": records[1:]}
+        original = {"primary": records[0] if records else None, "backups": records[1:]}
+        if job.review_set and isinstance(tag, Individual) and tag.review_original_null_candidate_ids:
+            original["null_candidate_ids"] = tag.review_original_null_candidate_ids
+        return original
 
     tags = []
     for tag in job.result.annotations:
@@ -217,6 +241,8 @@ async def export_review(job_id: UUID) -> JSONResponse:
         ))
     tags.sort(key=lambda tag: tag["span"]["start"])
     return JSONResponse(
-        {**identity, "tags": tags},
+        {**identity, "tags": tags, **({
+            "original_unrecoverable_count": sum(tag.get("original_unrecoverable", False) for tag in tags),
+        } if job.review_set else {})},
         headers={"Content-Disposition": f'attachment; filename="review-{job.id}.json"'},
     )

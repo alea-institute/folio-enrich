@@ -24,6 +24,7 @@ class FeedbackEntry(BaseModel):
     # System lineage snapshot — captured at feedback time
     lineage: list[dict] = Field(default_factory=list)
     created_at: str = ""
+    candidate_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class InsightsSummary(BaseModel):

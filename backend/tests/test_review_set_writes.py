@@ -52,12 +52,26 @@ def layer_precondition(tag, layer):
         "layer": layer,
         "review_revision": tag.get("review_revision", 0),
         "expected_primary": {
-            "folio_iri": primary["folio_iri"],
-            "folio_label": primary["folio_label"],
+            "candidate_id": primary["candidate_id"] if primary is not None else tag["review_null_candidate_ids"]["0"],
+            "folio_iri": primary["folio_iri"] if primary is not None else None,
+            "folio_label": primary["folio_label"] if primary is not None else None,
             "concept_text": tag[surface_field],
-            **({"annotation_id": primary["annotation_id"]} if layer == "individuals" else {}),
-        } if primary is not None else None,
+            **({"annotation_id": (primary or {}).get("annotation_id")} if layer == "individuals" else {}),
+        },
     }
+
+
+
+def swap_target(tag, layer, index=1):
+    if layer == "annotations":
+        return tag["concepts"][index]["candidate_id"]
+    if index:
+        candidate = tag["alternates"][index - 1]
+    elif layer == "properties":
+        candidate = tag
+    else:
+        candidate = None if tag.get("review_no_primary_class") else next(iter(tag["class_links"]), None)
+    return candidate["candidate_id"] if candidate is not None else tag["review_null_candidate_ids"][str(index)]
 
 
 async def test_nested_property_swap_preserves_class_and_exports_original_candidates(seeded_reviews, client):
@@ -69,7 +83,7 @@ async def test_nested_property_swap_preserves_class_and_exports_original_candida
     assert original_class["span"]["end"] == original["span"]["end"]
     response = await client.post(
         f"{JOB_URL}/properties/claim-property/swap",
-        json={**layer_precondition(original, "properties"), "concept_index": 1},
+        json={**layer_precondition(original, "properties"), "candidate_id": swap_target(original, "properties")},
     )
     assert response.status_code == 200, response.text
     swapped = await get_layer_tag(client, "properties")
@@ -108,7 +122,7 @@ async def test_individual_reject_restore_and_swap_export(seeded_reviews, client)
     assert restored_tag.get("reviewer_verdict", "unreviewed") == "unreviewed"
     assert restored_tag == original
     displayed = await get_layer_tag(client, layer)
-    swapped = await client.post(f"{route}/swap", json={**layer_precondition(displayed, layer), "concept_index": 1})
+    swapped = await client.post(f"{route}/swap", json={**layer_precondition(displayed, layer), "candidate_id": swap_target(displayed, layer)})
     assert swapped.status_code == 200, swapped.text
     updated = await get_layer_tag(client, layer)
     assert updated["class_links"][0]["folio_label"] == "Public Official"
@@ -126,14 +140,14 @@ async def test_layer_verdict_requires_access_and_current_primary_and_revision(
 ):
     route = f"{JOB_URL}/{layer}/{LAYER_TAGS[layer]}"
     original = await get_layer_tag(client, layer)
-    stale = {**layer_precondition(original, layer), "concept_index": 1}
+    stale = {**layer_precondition(original, layer), "candidate_id": swap_target(original, layer)}
     monkeypatch.setattr(settings, "annotation_token", "synthetic-review-access")
     assert (await client.post(f"{route}/{action}", json=stale)).status_code == 403
     headers = {"X-Annotation-Token": "synthetic-review-access"}
     first = "reject" if action == "restore" else "confirm"
     assert (await client.post(f"{route}/{first}", json=stale, headers=headers)).status_code == 200
     current = await get_layer_tag(client, layer)
-    valid = {**layer_precondition(current, layer), "concept_index": 1}
+    valid = {**layer_precondition(current, layer), "candidate_id": swap_target(current, layer)}
     invalid_primary = {**valid, "expected_primary": {**valid["expected_primary"], "folio_label": "Other"}}
     before = (seeded_reviews.base_dir / f"{JOB_ID}.json").read_bytes()
     for payload in (None, stale, invalid_primary):
@@ -155,8 +169,10 @@ async def test_review_set_write_requires_scoped_access(action, enabled, seeded_r
     payload = {
         "confirm": review_precondition(tag),
         "reject": review_precondition(tag),
-        "promote": {**review_precondition(tag), "concept_index": 1},
-        "cascade-promote": {"old_iri": iri, "new_iri": next_iri, "expected_tags": {"force": review_precondition(tag)}},
+        "promote": {**review_precondition(tag), "concept_index": 1, "candidate_id": swap_target(tag, "annotations")},
+        "cascade-promote": {"old_iri": iri, "new_iri": next_iri, "expected_tags": {"force": {
+            **review_precondition(tag), "candidate_id": swap_target(tag, "annotations"),
+        }}},
         "bulk-reject": {"folio_iri": iri, "expected_tags": {"force": review_precondition(tag)}},
         "feedback": {"job_id": JOB_ID, "annotation_id": "force", "rating": "up", **review_precondition(tag)},
         "post-job": {"review_before_continuing": True},
@@ -289,7 +305,7 @@ async def test_switch_preserves_confirmed_verdict_across_disable_and_reenable(se
 async def test_stale_verdict_cannot_apply_to_swapped_primary(action, seeded_reviews, client):
     displayed = await get_tag(client)
     expected = review_precondition(displayed)
-    swap = await client.post(f"{JOB_URL}/annotations/force/promote", json={**expected, "concept_index": 1})
+    swap = await client.post(f"{JOB_URL}/annotations/force/promote", json={**expected, "concept_index": 1, "candidate_id": swap_target(displayed, "annotations")})
     assert swap.status_code == 200
     stale = await client.post(f"{JOB_URL}/annotations/force/{action}", json=expected)
     assert stale.status_code == 409, stale.text
@@ -305,15 +321,15 @@ async def test_stale_swap_with_iri_less_backup_is_rejected(seeded_reviews, clien
     await seeded_reviews.save(job)
     displayed = await get_tag(client)
     expected = review_precondition(displayed)
-    current = await client.post(f"{JOB_URL}/annotations/force/promote", json={**expected, "concept_index": 2})
+    current = await client.post(f"{JOB_URL}/annotations/force/promote", json={**expected, "concept_index": 2, "candidate_id": swap_target(displayed, "annotations", 2)})
     assert current.status_code == 200
     stale = await client.post(f"{JOB_URL}/annotations/force/promote", json={
-        **expected, "concept_index": 1, "expected_iri": None,
+        **expected, "concept_index": 1, "candidate_id": swap_target(displayed, "annotations"), "expected_iri": None,
     })
     assert stale.status_code == 409, stale.text
     assert (await get_tag(client))["concepts"][0]["folio_label"] == "Police Misconduct"
     fresh = await client.post(f"{JOB_URL}/annotations/force/promote", json={
-        **review_precondition(await get_tag(client)), "concept_index": 1,
+        **review_precondition(await get_tag(client)), "concept_index": 1, "candidate_id": swap_target(displayed, "annotations"),
     })
     assert fresh.status_code == 200
     assert fresh.json()["annotation"]["concepts"][0]["folio_iri"] is None
@@ -362,6 +378,8 @@ async def test_multi_tag_review_writes_invalidate_displayed_revision(action, see
         route = f"{JOB_URL}/cascade-promote"
         payload = {"old_iri": iri, "new_iri": displayed["concepts"][1]["folio_iri"]}
     payload["expected_tags"] = {"force": review_precondition(displayed)}
+    if action == "cascade-promote":
+        payload["expected_tags"]["force"]["candidate_id"] = swap_target(displayed, "annotations")
     response = await client.post(route, json=payload)
     assert response.status_code == 200
     assert response.json()["updated_count"] == 1
@@ -387,10 +405,15 @@ async def test_stale_batch_writes_change_no_tags(action, seeded_reviews, client)
         route, payload = f"{JOB_URL}/cascade-promote", {
             "old_iri": iri, "new_iri": force["concepts"][1]["folio_iri"],
         }
+    if action == "cascade-promote":
+        for tag in (force, peer):
+            stale[tag["id"]]["candidate_id"] = swap_target(tag, "annotations")
     assert (await client.post(f"{JOB_URL}/annotations/force/confirm", json=stale["force"])).status_code == 200
     path = seeded_reviews.base_dir / f"{JOB_ID}.json"
     before = path.read_bytes()
     current_force = review_precondition(await get_tag(client))
+    if action == "cascade-promote":
+        current_force["candidate_id"] = stale["force"]["candidate_id"]
     for expected in (None, stale, {"peer": stale["peer"]}, {**stale, "force": {
         **current_force, "expected_primary": {**current_force["expected_primary"], "concept_text": "Other"},
     }}):
@@ -407,8 +430,11 @@ async def test_restore_refuses_missing_and_stale_displayed_primary(seeded_review
     url = f"{JOB_URL}/annotations/force"
     first = review_precondition(await get_tag(client))
     assert (await client.post(f"{url}/reject", json=first)).status_code == 200
-    dismissed = review_precondition(await get_tag(client))
-    assert (await client.post(f"{url}/promote", json={**dismissed, "concept_index": 1})).status_code == 200
+    displayed = await get_tag(client)
+    dismissed = review_precondition(displayed)
+    assert (await client.post(f"{url}/promote", json={
+        **dismissed, "concept_index": 1, "candidate_id": swap_target(displayed, "annotations"),
+    })).status_code == 200
     assert (await client.post(f"{url}/reject", json=review_precondition(await get_tag(client)))).status_code == 200
     current = await get_tag(client)
     expected = review_precondition(current)
@@ -482,6 +508,7 @@ async def test_disabled_review_routes_match_unknown_routes_for_schema_and_method
         "/enrich/{job_id}/review-export": f"{JOB_URL}/review-export",
         "/enrich/{job_id}/feedback": f"{JOB_URL}/feedback",
         "/enrich/{job_id}/annotations/{annotation_id}/confirm": f"{JOB_URL}/annotations/force/confirm",
+        "/enrich/{job_id}/annotations/{annotation_id}/swap": f"{JOB_URL}/annotations/force/swap",
     }
     for layer, tag_id in LAYER_TAGS.items():
         for action in ("confirm", "reject", "restore", "swap"):
@@ -502,6 +529,22 @@ async def test_disabled_review_routes_match_unknown_routes_for_schema_and_method
                 assert "Allow" not in response.headers and "Location" not in response.headers
                 if method != "HEAD":
                     assert response.json() == {"detail": "Not Found"}
+    for origin in ("http://localhost:3000", "https://different.example"):
+        for method, extra in (
+            ("GET", {}),
+            ("POST", {}),
+            ("OPTIONS", {"Access-Control-Request-Method": "POST",
+                         "Access-Control-Request-Headers": "Content-Type, X-Annotation-Token"}),
+        ):
+            headers = {"Origin": origin, **extra}
+            unknown = await client.request(method, "/unknown-review-route", headers=headers)
+            assert unknown.status_code == (200 if method == "OPTIONS" else 404)
+            assert "access-control-allow-origin" in unknown.headers
+            for route in review_paths.values():
+                response = await client.request(method, route, headers=headers)
+                assert (response.status_code, response.content, dict(response.headers)) == (
+                    unknown.status_code, unknown.content, dict(unknown.headers),
+                )
     assert path.read_bytes() == before
     assert await feedback._feedback_store.list_all() == []
     monkeypatch.setattr(settings, "review_sets_enabled", True)
@@ -770,3 +813,43 @@ async def test_review_revision_stops_at_js_safe_integer_without_side_effects(tar
     assert response.status_code == 409
     assert (seeded_reviews.base_dir / f"{JOB_ID}.json").read_bytes() == stored
     assert await feedback._feedback_store.list_all() == feedback_before
+
+
+async def test_review_feedback_tracks_same_surface_candidates_separately(seeded_reviews, client):
+    def copy_primary(job):
+        tag = next(item for item in job.result.annotations if item.id == "force")
+        alternate = tag.concepts[1]
+        tag.concepts[1] = tag.concepts[0].model_copy(update={
+            "candidate_id": alternate.candidate_id, "reason": alternate.reason, "sources": alternate.sources,
+        })
+        return True
+
+    await seeded_reviews.update(UUID(JOB_ID), copy_primary)
+    primary = await get_tag(client)
+
+    async def rate(displayed, comment):
+        return await client.post(f"{JOB_URL}/feedback", json={
+            "annotation_id": "force", "rating": "up", "comment": comment, **review_precondition(displayed),
+        })
+
+    first = await rate(primary, "Primary note")
+    assert first.status_code == 201
+    rated = first.json()["annotation"]
+    swapped = await client.post(f"{JOB_URL}/annotations/force/swap", json={
+        **review_precondition(rated), "candidate_id": swap_target(primary, "annotations"),
+    })
+    assert swapped.status_code == 200
+    alternate = swapped.json()["annotation"]
+    wrong = {**rated, "review_revision": alternate["review_revision"]}
+    assert (await rate(wrong, "Stale candidate")).status_code == 409
+    second = await rate(alternate, "Alternate note")
+    assert second.status_code == 201
+    assert first.json()["id"] != second.json()["id"]
+    expected = {
+        primary["concepts"][0]["candidate_id"]: "Primary note",
+        alternate["concepts"][0]["candidate_id"]: "Alternate note",
+    }
+    assert {item["review_primary"]["candidate_id"]: item["comment"]
+            for item in second.json()["annotation"]["feedback"]} == expected
+    entries = await feedback._feedback_store.list_all()
+    assert {entry.candidate_id: entry.comment for entry in entries} == expected
