@@ -255,9 +255,15 @@ async def load_job_or_404(job_id: UUID) -> Job:
 
 async def load_job_for_write(job_id: UUID, request: Request) -> Job:
     job = await load_job_or_404(job_id)
-    if job.review_set:
+    if _uses_review_set_writes(job):
         require_annotation_request(request)
     return job
+
+
+def _uses_review_set_writes(job: Job) -> bool:
+    from app.config import settings
+
+    return settings.review_sets_enabled and bool(job.review_set)
 
 
 @router.get("/{job_id}")
@@ -439,7 +445,7 @@ async def _apply_class_review(
 async def promote_concept(job_id: UUID, annotation_id: str, req: PromoteRequest, request: Request) -> dict:
     """Promote a backup concept to primary (index 0)."""
     job = await load_job_for_write(job_id, request)
-    if job.review_set:
+    if _uses_review_set_writes(job):
         return await _apply_class_review(
             job_id, annotation_id, "promote", await _displayed_review_precondition(request),
             index=req.concept_index,
@@ -470,6 +476,7 @@ async def cascade_promote(job_id: UUID, req: CascadePromoteRequest, request: Req
 
     def mutate(job: Job) -> bool:
         nonlocal updated
+        review_set = _uses_review_set_writes(job)
         for ann in job.result.annotations:
             if not ann.concepts or ann.concepts[0].folio_iri != req.old_iri:
                 continue
@@ -477,8 +484,8 @@ async def cascade_promote(job_id: UUID, req: CascadePromoteRequest, request: Req
                 continue
             for index, candidate in enumerate(ann.concepts[1:], start=1):
                 if candidate.folio_iri == req.new_iri:
-                    _promote_class_tag(ann, index, review_set=bool(job.review_set), cascade=True)
-                    if job.review_set:
+                    _promote_class_tag(ann, index, review_set=review_set, cascade=True)
+                    if review_set:
                         ann.review_revision += 1
                     updated += 1
                     break
@@ -500,7 +507,7 @@ async def confirm_review_annotation(
 ) -> dict:
     """Confirm the displayed concept of an imported review tag."""
     job = await load_job_for_write(job_id, request)
-    if not job.review_set:
+    if not _uses_review_set_writes(job):
         raise HTTPException(status_code=404, detail="Review set not found")
     return await _apply_class_review(job_id, annotation_id, "confirm", req)
 
@@ -513,7 +520,7 @@ async def reject_annotation(
     from app.api.routes.feedback import upsert_feedback_for_annotation
 
     job = await load_job_for_write(job_id, request)
-    if job.review_set:
+    if _uses_review_set_writes(job):
         return await _apply_class_review(
             job_id, annotation_id, "reject", await _displayed_review_precondition(request),
         )
@@ -549,7 +556,7 @@ async def restore_annotation(job_id: UUID, annotation_id: str, request: Request)
     from app.api.routes.feedback import remove_feedback_for_annotation
 
     job = await load_job_for_write(job_id, request)
-    if job.review_set:
+    if _uses_review_set_writes(job):
         return await _apply_class_review(
             job_id, annotation_id, "restore", await _displayed_review_precondition(request),
         )
@@ -569,23 +576,24 @@ async def bulk_reject_annotations(job_id: UUID, req: BulkRejectRequest, request:
     from app.api.routes.feedback import upsert_feedback_for_annotation
 
     job = await load_job_for_write(job_id, request)
+    review_set = _uses_review_set_writes(job)
     now = datetime.now(timezone.utc).isoformat()
     rejected_ids = []
 
     def dismiss(job: Job) -> bool:
         for ann in job.result.annotations:
-            if ann.state == "rejected" and (not job.review_set or ann.reviewer_verdict == "rejected"):
+            if ann.state == "rejected" and (not review_set or ann.reviewer_verdict == "rejected"):
                 continue
             if not ann.concepts or ann.concepts[0].folio_iri != req.folio_iri:
                 continue
             _dismiss_annotation(ann, now, bulk=True)
-            if job.review_set:
+            if review_set:
                 ann.reviewer_verdict = "rejected"
                 ann.review_revision += 1
             rejected_ids.append(ann.id)
         return bool(rejected_ids)
 
-    if job.review_set:
+    if review_set:
         if await _job_store.update(job_id, dismiss) is None:
             raise HTTPException(status_code=404, detail="Job not found")
     elif dismiss(job):

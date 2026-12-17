@@ -12,6 +12,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from app.api.auth import require_admin_fail_closed, require_annotation_request
+from app.config import settings
 from app.models.annotation import FeedbackItem
 from app.models.feedback import FeedbackEntry, InsightsSummary
 from app.models.job import Job
@@ -113,7 +114,8 @@ async def submit_feedback(req: FeedbackRequest, request: Request) -> dict:
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    if job.review_set:
+    review_set = settings.review_sets_enabled and bool(job.review_set)
+    if review_set:
         require_annotation_request(request)
 
     annotation = None
@@ -131,7 +133,7 @@ async def submit_feedback(req: FeedbackRequest, request: Request) -> dict:
         stage=req.stage,
         comment=req.comment,
     )
-    if job.review_set:
+    if review_set:
         def update_feedback(current: Job) -> bool:
             for tag in current.result.annotations:
                 if tag.id == req.annotation_id:

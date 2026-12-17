@@ -27,21 +27,40 @@ def review_precondition(annotation):
 
 
 @asynccontextmanager
-async def _review_server(monkeypatch, store):
+async def _review_server(monkeypatch, store, *, enabled=True):
     from app.services import demo_seed
 
     monkeypatch.setattr(enrich, "_job_store", store)
     monkeypatch.setattr(main.app_settings, "jobs_dir", store.base_dir)
-    monkeypatch.setattr(demo_seed, "seed_demo_jobs", AsyncMock())
+    if enabled:
+        monkeypatch.setenv("FOLIO_ENRICH_REVIEW_SETS_ENABLED", "true")
+    else:
+        monkeypatch.delenv("FOLIO_ENRICH_REVIEW_SETS_ENABLED", raising=False)
+    monkeypatch.setattr(main.app_settings, "review_sets_enabled", type(main.app_settings)().review_sets_enabled)
+    seed_demos = AsyncMock()
+    monkeypatch.setattr(demo_seed, "seed_demo_jobs", seed_demos)
     for name in ("_manage_ollama", "_index_folio_embeddings", "_warm_pipeline_caches_in_background",
                  "_stop_ollama", "_periodic_owl_update_check"):
         monkeypatch.setattr(main, name, AsyncMock())
     async with main.app.router.lifespan_context(main.app):
-        yield
+        yield seed_demos
+
+
+async def test_review_sets_default_off_skips_seeding_and_leaves_demo_startup(tmp_path, monkeypatch, client):
+    store = JobStore(tmp_path)
+    async with _review_server(monkeypatch, store, enabled=False) as seed_demos:
+        catalog = await client.get("/review-sets")
+        assert catalog.status_code == 200
+        assert catalog.json() == []
+        assert catalog.headers["X-Review-Sets-Enabled"] == "false"
+        assert await store.load(UUID(JOB_ID)) is None
+        assert (await client.get(JOB_URL)).status_code == 404
+        seed_demos.assert_awaited_once()
 
 
 async def test_review_set_list_promotion_and_restart(tmp_path, monkeypatch, client):
     async with _review_server(monkeypatch, JobStore(tmp_path)):
+        assert (await client.get("/review-sets")).headers["X-Review-Sets-Enabled"] == "true"
         assert (await client.get("/review-sets")).json() == [
             {"job_id": JOB_ID, "title": "Excessive force excerpt (synthetic)"}
         ]

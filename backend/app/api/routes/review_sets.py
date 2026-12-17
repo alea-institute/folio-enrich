@@ -1,21 +1,27 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
 from app.api.routes.enrich import load_job_or_404
+from app.config import settings
 from app.models.annotation import Annotation, Individual, PropertyAnnotation
 
 router = APIRouter(tags=["review sets"])
 
 
 @router.get("/review-sets")
-async def list_review_sets(request: Request) -> list[dict[str, str]]:
+async def list_review_sets(request: Request, response: Response) -> list[dict[str, str]]:
+    response.headers["X-Review-Sets-Enabled"] = "true" if settings.review_sets_enabled else "false"
+    if not settings.review_sets_enabled:
+        return []
     return getattr(request.app.state, "review_sets", [])
 
 
 @router.get("/enrich/{job_id}/review-export")
 async def export_review(job_id: UUID) -> JSONResponse:
+    if not settings.review_sets_enabled:
+        raise HTTPException(status_code=404, detail="Not Found")
     job = await load_job_or_404(job_id)
     identity = {
         "job_id": str(job.id),

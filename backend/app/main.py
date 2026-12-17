@@ -211,11 +211,12 @@ async def lifespan(app: FastAPI):
         logger.warning("Demo job seeding failed (exports in demo mode may 404)", exc_info=True)
 
     app.state.review_sets = []
-    try:
-        from app.services.review_sets import seed_review_sets
-        app.state.review_sets = await seed_review_sets(enrich.get_job_store())
-    except Exception:
-        logger.warning("Review set seeding failed", exc_info=True)
+    if app_settings.review_sets_enabled:
+        try:
+            from app.services.review_sets import seed_review_sets
+            app.state.review_sets = await seed_review_sets(enrich.get_job_store())
+        except Exception:
+            logger.warning("Review set seeding failed", exc_info=True)
 
     # Reconcile jobs orphaned by the previous process: their pipeline tasks
     # died with that process but their files are still non-terminal, so they
@@ -272,6 +273,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Review-Sets-Enabled"],
 )
 
 # Error handlers

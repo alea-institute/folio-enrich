@@ -3,7 +3,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from app.api.routes import enrich, feedback
+from app.api.routes import enrich, export, feedback
 from app.config import settings
 from app.storage.feedback_store import FeedbackStore
 from tests.test_review_sets import JOB_ID, JOB_URL, review_precondition
@@ -14,8 +14,10 @@ async def seeded_reviews(monkeypatch, job_store, tmp_path):
     from app.services.review_sets import seed_review_sets
 
     monkeypatch.setattr(enrich, "_job_store", job_store)
+    monkeypatch.setattr(export, "_job_store", job_store)
     monkeypatch.setattr(feedback, "_job_store", job_store)
     monkeypatch.setattr(feedback, "_feedback_store", FeedbackStore(tmp_path / "feedback"))
+    monkeypatch.setattr(settings, "review_sets_enabled", True)
     for name in ("annotation_token", "admin_token", "cf_access_team_domain"):
         monkeypatch.setattr(settings, name, "")
     await seed_review_sets(job_store)
@@ -181,6 +183,7 @@ async def test_restore_refuses_missing_and_stale_displayed_primary(seeded_review
     assert (await client.post(f"{url}/restore", json=expected)).status_code == 200
 
 
+@pytest.mark.parametrize(("enabled", "marked"), [(True, False), (False, False), (False, True)])
 @pytest.mark.parametrize(("action", "kwargs", "status"), [
     ("promote", {"json": {"concept_index": "1", "expected_primary": "ignored", "review_revision": []}}, 200),
     ("promote", {"json": {"concept_index": 0, "other": True}}, 200),
@@ -190,10 +193,14 @@ async def test_restore_refuses_missing_and_stale_displayed_primary(seeded_review
     ("reject", {"json": {"expected_primary": "ignored", "review_revision": []}}, 200),
     ("reject", {"content": "not JSON", "headers": {"Content-Type": "application/json"}}, 200),
 ])
-async def test_ordinary_verdict_body_matches_origin_main(action, kwargs, status, seeded_reviews, client):
+async def test_ordinary_verdict_body_matches_origin_main(action, kwargs, status, seeded_reviews, client,
+                                                         monkeypatch, enabled, marked):
     # Route signatures and responses at origin/main (0b87d1a2).
-    ordinary = (await seeded_reviews.load(UUID(JOB_ID))).model_copy(update={"id": uuid4(), "review_set": None})
+    job = await seeded_reviews.load(UUID(JOB_ID))
+    ordinary = job.model_copy(update={"id": uuid4(), "review_set": job.review_set if marked else None})
     await seeded_reviews.save(ordinary)
+    monkeypatch.setattr(settings, "review_sets_enabled", enabled)
+    monkeypatch.setattr(settings, "annotation_token", "synthetic-review-access")
     response = await client.post(f"/enrich/{ordinary.id}/annotations/force/{action}", **kwargs)
     assert response.status_code == status, response.text
     if status == 200:
@@ -201,6 +208,22 @@ async def test_ordinary_verdict_body_matches_origin_main(action, kwargs, status,
             "promote": "promoted", "reject": "rejected",
         }[action]
         assert response.json()["status"] == expected
+        saved = await seeded_reviews.load(ordinary.id)
+        assert next(tag for tag in saved.result.annotations if tag.id == "force").review_revision == 0
+
+
+@pytest.mark.parametrize("marked", [False, True])
+async def test_review_only_routes_unavailable_when_disabled(marked, seeded_reviews, client, monkeypatch):
+    job = await seeded_reviews.load(UUID(JOB_ID))
+    if not marked:
+        job.review_set = None
+        await seeded_reviews.save(job)
+    monkeypatch.setattr(settings, "review_sets_enabled", False)
+    monkeypatch.setattr(settings, "annotation_token", "synthetic-review-access")
+    assert (await client.get(JOB_URL)).status_code == 200
+    assert (await client.get(f"{JOB_URL}/export")).status_code == 200
+    assert (await client.get(f"{JOB_URL}/review-export")).status_code == 404
+    assert (await client.post(f"{JOB_URL}/annotations/force/confirm")).status_code == 404
 
 
 async def test_review_post_job_read_and_startup_do_not_persist_interrupted_push(seeded_reviews, client, monkeypatch):
@@ -236,6 +259,7 @@ def _concurrent_review_process(base_dir, action, payload, entering, read_started
     from app.main import app
     from app.storage.job_store import JobStore
 
+    settings.review_sets_enabled = True
     for setting in ("annotation_token", "admin_token", "cf_access_team_domain"):
         setattr(settings, setting, "")
     store = JobStore(base_dir)

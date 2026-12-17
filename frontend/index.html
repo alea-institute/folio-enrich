@@ -5562,10 +5562,14 @@ async function tryLoadDemo() {
   return true;
 }
 
+let reviewSetsEnabled = false;
+
 async function loadReviewSets() {
   try {
-    const resp = await fetch(`${API}/review-sets`);
+    const resp = await fetch(`${API}/review-sets`, { cache: 'no-store' });
     if (!resp.ok) return;
+    reviewSetsEnabled = resp.headers.get('X-Review-Sets-Enabled') === 'true';
+    if (!reviewSetsEnabled) return;
     const sets = await resp.json();
     if (!sets.length) return;
     const links = document.getElementById('reviewSetLinks');
@@ -5583,10 +5587,10 @@ async function loadReviewSets() {
 }
 
 function isReviewSet() {
-  return !!currentJob?.review_set && currentJob.id === currentJobId;
+  return reviewSetsEnabled && !!currentJob?.review_set && currentJob.id === currentJobId;
 }
 
-async function tryLoadJob() {
+async function tryLoadJob(reviewSetsReady) {
   const params = new URLSearchParams(window.location.search);
   const jobId = params.get('job');
   if (!jobId) return false;
@@ -5604,6 +5608,7 @@ async function tryLoadJob() {
       showDemoToast('Job is not complete — opening the enrichment workspace instead.');
       return false;
     }
+    if (job.review_set) await reviewSetsReady;
 
     const result = job.result;
     const jobOntology = result.ontology_id || job.input?.ontology;
@@ -5843,8 +5848,8 @@ async function init() {
     });
   });
 
-  const jobLoaded = await tryLoadJob();
-  void loadReviewSets();
+  const reviewSetsReady = loadReviewSets();
+  const jobLoaded = await tryLoadJob(reviewSetsReady);
   const demoLoaded = !jobLoaded && await tryLoadDemo();
   if (!jobLoaded && !demoLoaded && !restoreState()) {
     renderProgressStages('pending');
@@ -5871,7 +5876,7 @@ async function init() {
     applyOntology(params.get('ontology') || 'folio', { push: false, persist: false });
     if (params.has('job')) {
       if (isDemoMode) exitDemoMode({ clearResults: true });
-      void tryLoadJob();
+      void tryLoadJob(reviewSetsReady);
       return;
     }
     const slug = params.get('demo');
@@ -8387,7 +8392,7 @@ function renderAnnotatedText(text, annotations, individuals, properties) {
     let html = segText;
     if (prop) html = _buildPropertySpan(prop, html);
     if (ind) html = _buildIndividualSpan(ind, html, coveringInds);
-    if (ann) html = _buildAnnotationSpan(ann, html, ind || prop ? true : false, coveringAnns);
+    if (ann) html = _buildAnnotationSpan(ann, html, ind || prop ? true : false, coveringAnns, reviewSet ? `${segStart}:${segEnd}` : '');
     pieces.push(html);
   }
 
@@ -8459,7 +8464,7 @@ function _countConfirmingStages(ann) {
   return stages.size;
 }
 
-function _buildAnnotationSpan(ann, innerHtml, rawInner, allCoveringAnns) {
+function _buildAnnotationSpan(ann, innerHtml, rawInner, allCoveringAnns, segment) {
   const c = ann.concepts[0];
   const branch = (c.branches && c.branches.length > 0) ? c.branches[0] : (c.branch || '');
   const state = ann.state || c.state || 'confirmed';
@@ -8482,6 +8487,7 @@ function _buildAnnotationSpan(ann, innerHtml, rawInner, allCoveringAnns) {
     `data-alt-count="${altCount}"`,
     `data-source-count="${_countConfirmingStages(ann)}"`,
   ].join(' ');
+  const segmentAttr = segment ? ` data-ann-segment="${segment}"` : '';
   let confStyle = '';
   if (state !== 'rejected') {
     const confVal = typeof c.confidence === 'number' ? (c.confidence > 1 ? c.confidence / 100 : c.confidence) : 1;
@@ -8512,7 +8518,7 @@ function _buildAnnotationSpan(ann, innerHtml, rawInner, allCoveringAnns) {
   const regionAttrs = regions.length ? ` data-region="${escapeAttr(regionConcept.region)}" data-drifted="${!!regionConcept.drifted}" data-region-glyph="${regionGlyph(regionConcept)}" aria-label="${escapeAttr(regions.join('; ') + ': ' + (c.folio_label || c.concept_text || ''))}"` : '';
   const labelAttr = regions.length ? '' : ` aria-label="${escapeAttr(c.folio_label || c.concept_text || 'Concept tag')}"`;
   const extraCls = multiCount >= 2 ? ' multi-branch' : '';
-  return `<span class="annotation-span${extraCls}" tabindex="0" role="button" aria-haspopup="dialog" ${dataAttrs}${regionAttrs}${labelAttr}${confStyle ? ` style="${confStyle}"` : ''}>${innerHtml}</span>`;
+  return `<span class="annotation-span${extraCls}" tabindex="0" role="button" aria-haspopup="dialog" ${dataAttrs}${segmentAttr}${regionAttrs}${labelAttr}${confStyle ? ` style="${confStyle}"` : ''}>${innerHtml}</span>`;
 }
 
 function _buildPropertySpan(prop, innerHtml) {
@@ -8735,9 +8741,10 @@ function spanIds(value) {
   return value ? JSON.parse(value) : [];
 }
 
-function annotationSpanForId(id) {
-  return [...document.querySelectorAll('#annotatedText .annotation-span')]
-    .find(span => spanIds(span.dataset.annIds).includes(id));
+function annotationSpanForId(id, segment) {
+  const spans = [...document.querySelectorAll('#annotatedText .annotation-span')]
+    .filter(span => spanIds(span.dataset.annIds).includes(id));
+  return (segment && spans.find(span => span.dataset.annSegment === segment)) || spans[0];
 }
 
 function navigateToAnnotation(annId) {
@@ -9007,18 +9014,45 @@ async function saveClassReview(displayed, action, index, fromQueue = false) {
   }
 }
 
-function restoreReviewControlFocus(container, previous, fallback) {
+function refreshedSwapIndex(previousConcepts, freshConcepts, index) {
+  const selected = previousConcepts[index];
+  if (!selected) return -1;
+  const matches = selected.folio_iri
+    ? candidate => candidate.folio_iri === selected.folio_iri
+    : candidate => !candidate.folio_iri && reviewConceptLabel(candidate) === reviewConceptLabel(selected);
+  if (previousConcepts.filter(matches).length !== 1 || freshConcepts.filter(matches).length !== 1) return -1;
+  const freshIndex = freshConcepts.findIndex(matches);
+  if (!selected.folio_iri && freshIndex !== index) return -1;
+  return freshIndex;
+}
+
+function restoreReviewControlFocus(container, previous, fallback, before, after) {
   const control = ['select', 'summary', '.tooltip-dismiss-icon'].find(selector => previous.matches(selector));
   const action = previous.dataset.reviewAction;
-  const button = action && [...container.querySelectorAll('button[data-review-action]')].find(candidate =>
-    candidate.dataset.reviewAction === action && candidate.getAttribute('aria-label') === previous.getAttribute('aria-label')
-  );
-  (button || (control && container.querySelector(control)) || fallback)
-    ?.focus({ preventScroll: true });
+  let target;
+  if (action === 'promote') {
+    const actions = container.querySelector('[data-review-tag]');
+    if (actions?.dataset.reviewTag === after.id && previous.closest('[data-review-tag]')?.dataset.reviewTag === after.id) {
+      const index = refreshedSwapIndex(before?.concepts ?? [], after.concepts, Number(previous.dataset.reviewIndex));
+      if (index > 0) target = actions.querySelector(`button[data-review-index="${index}"]`);
+      if (!target) {
+        if (!actions.querySelector('summary')) {
+          actions.insertAdjacentHTML('beforeend', '<details><summary>Alternatives</summary><p>No alternatives available.</p></details>');
+        }
+        target = actions.querySelector('summary');
+      }
+    }
+  } else if (action) {
+    target = container.querySelector(`button[data-review-action="${action}"]`);
+  } else if (control) {
+    target = container.querySelector(control);
+  }
+  (target || fallback)?.focus({ preventScroll: true });
 }
 
 function updateReviewedTag(job, annotation, { fromQueue, conflict = false }) {
   const id = annotation.id;
+  const before = accumulatedAnnotations.find(tag => tag.id === id);
   accumulatedAnnotations = accumulatedAnnotations.map(item => item.id === id ? annotation : item);
   job.result.annotations = accumulatedAnnotations;
   delete _dismissedCache[id];
@@ -9027,6 +9061,7 @@ function updateReviewedTag(job, annotation, { fromQueue, conflict = false }) {
   const reopen = conflict && tooltip.querySelector('[data-review-tag]')?.dataset.reviewTag === id
     && tooltip.classList.contains('visible');
   const alternativesOpen = reopen && tooltip.querySelector('details')?.open;
+  const segment = reopen ? _tooltipTrigger?.dataset.annSegment : undefined;
   const queue = document.getElementById('reviewQueueCurrent');
   const focused = document.activeElement;
   const popoverHadFocus = tooltip.contains(focused);
@@ -9043,7 +9078,7 @@ function updateReviewedTag(job, annotation, { fromQueue, conflict = false }) {
   _rerenderAnnotatedTextNow();
   renderReviewQueue(fromQueue && !conflict);
   renderConceptsList(accumulatedAnnotations, accumulatedIndividuals);
-  const span = annotationSpanForId(id);
+  const span = annotationSpanForId(id, segment);
   if (reopen && span) showReviewTagPopover(span, id, false, alternativesOpen);
   else if (_currentDetailAnnId === id) {
     const iri = annotation.concepts[0]?.folio_iri;
@@ -9054,12 +9089,12 @@ function updateReviewedTag(job, annotation, { fromQueue, conflict = false }) {
     if (reopen && span) {
       const fallback = tooltip.querySelector('summary') || tooltip.querySelector('select')
         || tooltip.querySelector('.tooltip-dismiss-icon');
-      restoreReviewControlFocus(tooltip, focused, fallback);
+      restoreReviewControlFocus(tooltip, focused, fallback, before, annotation);
     } else {
       span?.focus({ preventScroll: true });
     }
   } else if (conflict && queueHadFocus) {
-    restoreReviewControlFocus(queue, focused, document.getElementById('reviewQueueSelection'));
+    restoreReviewControlFocus(queue, focused, document.getElementById('reviewQueueSelection'), before, annotation);
   }
 }
 

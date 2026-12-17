@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     host: str = "0.0.0.0"
     port: int = 8000
     cors_origins: list[str] = ["*"]
+    review_sets_enabled: bool = False
 
     # Chunking
     max_chunk_chars: int = 3000
