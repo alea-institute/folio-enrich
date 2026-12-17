@@ -42,6 +42,7 @@ class FeedbackItem(BaseModel):
 
     review_primary: CandidateIdentity | None = Field(default=None, exclude_if=lambda value: value is None)
     review_revision: ReviewRevision | None = Field(default=None, exclude_if=lambda value: value is None)
+    note_version: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
 
 
 class Span(BaseModel):

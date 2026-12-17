@@ -16,6 +16,7 @@ from app.api.review_access import (
     ReviewPrecondition,
     advance_review_revision,
     check_review_precondition,
+    commit_review_operation,
     displayed_review_precondition,
     require_review_job_write,
     require_review_sets_on,
@@ -71,7 +72,7 @@ async def upsert_feedback_for_annotation(
 
 def _upsert_feedback(
     job_id: str, annotation: Annotation, rating: str, stage: str | None, comment: str,
-    *, review_snapshot: ReviewPrecondition | None = None,
+    *, review_snapshot: ReviewPrecondition | None = None, projection: list[FeedbackEntry] | None = None,
 ) -> str:
     now = datetime.now(timezone.utc).isoformat()
     concept = annotation.concepts[0] if annotation.concepts else None
@@ -110,7 +111,10 @@ def _upsert_feedback(
         entry.folio_iri = concept.folio_iri if concept else None
         entry.folio_label = concept.folio_label if concept else None
         entry.lineage = [event.model_dump() for event in annotation.lineage]
-    _feedback_store.save_entry(entry)
+    if projection is None:
+        _feedback_store.save_entry(entry)
+    else:
+        projection.append(entry)
 
     # Also update inline feedback on the annotation
     item = FeedbackItem(
@@ -121,6 +125,9 @@ def _upsert_feedback(
         created_at=now,
         review_primary=identity,
         review_revision=review_snapshot.review_revision if review_snapshot else None,
+        note_version=(prior.note_version if prior else 0) + int(
+            review_snapshot is not None and comment != (prior.comment if prior else "")
+        ),
     )
     others = [old for old in annotation.feedback if old is not prior and old.id != item.id] if identity else []
     annotation.feedback = [item, *others]
@@ -133,7 +140,10 @@ def _candidate_feedback(tag: Annotation, candidate_id: str | None) -> FeedbackIt
                  if item.review_primary and item.review_primary.candidate_id == candidate_id), None)
 
 
-def _save_candidate_note(job_id: str, tag: Annotation, identity: CandidateIdentity | None, comment: str) -> str:
+def _save_candidate_note(
+    job_id: str, tag: Annotation, identity: CandidateIdentity | None, comment: str,
+    projection: list[FeedbackEntry],
+) -> str:
     candidate_id = identity.candidate_id if identity else None
     concept = next((c for c in tag.concepts if candidate_id and c.candidate_id == candidate_id), None)
     if concept is None:
@@ -143,6 +153,7 @@ def _save_candidate_note(job_id: str, tag: Annotation, identity: CandidateIdenti
         item = FeedbackItem(rating="note", review_primary=CandidateIdentity.model_validate(concept, from_attributes=True))
         tag.feedback.insert(0, item)
     item.comment = comment
+    item.note_version += 1
     if item.rating in VALID_RATINGS:
         entry = _feedback_store.find_entry(job_id, tag.id, candidate_id) or FeedbackEntry(
             id=str(uuid4()), job_id=job_id, annotation_id=tag.id, rating=item.rating, stage=item.stage,
@@ -151,7 +162,7 @@ def _save_candidate_note(job_id: str, tag: Annotation, identity: CandidateIdenti
             lineage=[event.model_dump() for event in tag.lineage],
         )
         entry.comment = comment
-        _feedback_store.save_entry(entry)
+        projection.append(entry)
         item.id = entry.id
     return item.id
 
@@ -189,29 +200,37 @@ async def save_job_feedback(
     if job.review_set:
         if expected is None:
             expected = await displayed_review_precondition(request)
-        response = {}
+        projection: list[FeedbackEntry] = []
 
-        def update_feedback(current: Job) -> bool:
+        def update_feedback(current: Job) -> dict:
             require_review_job_write(current, request)
             if expected is not None and expected.layer not in (None, "annotations"):
                 raise review_conflict()
             tag = _feedback_annotation(current, req.annotation_id)
+            identity = expected.expected_primary if expected else None
+            item = _candidate_feedback(tag, identity.candidate_id) if identity else None
+            if note_only or "comment" in req.model_fields_set:
+                if expected is None or expected.note_version != (item.note_version if item else 0):
+                    raise HTTPException(status_code=409, detail="This note changed. Review the current note and try again.")
             if note_only:
-                entry_id = _save_candidate_note(str(job_id), tag, expected.expected_primary if expected else None, req.comment)
+                entry_id = _save_candidate_note(str(job_id), tag, identity, req.comment, projection)
             else:
                 check_review_precondition(tag, expected)
                 advance_review_revision(tag)
-                item = _candidate_feedback(tag, expected.expected_primary.candidate_id)
                 comment = item.comment if item and "comment" not in req.model_fields_set else req.comment
                 entry_id = _upsert_feedback(
-                    str(job_id), tag, req.rating, req.stage, comment, review_snapshot=expected,
+                    str(job_id), tag, req.rating, req.stage, comment, review_snapshot=expected, projection=projection,
                 )
-            response.update(id=entry_id, status="saved", annotation=tag)
-            return True
+            return {"id": entry_id, "status": "saved", "annotation": tag}
 
-        if await store.update(job_id, update_feedback) is None:
-            raise HTTPException(status_code=404, detail="Job not found")
-        return response
+        def project_feedback() -> None:
+            for entry in projection:
+                _feedback_store.save_entry(entry)
+
+        return await commit_review_operation(
+            store, job_id, expected and expected.operation_id, request, update_feedback,
+            after_commit=project_feedback,
+        )
 
     if legacy_job_id is None:
         raise HTTPException(status_code=404, detail="Review set not found")

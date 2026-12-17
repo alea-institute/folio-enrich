@@ -15,6 +15,8 @@ from app.api.review_access import (
     ReviewCapability,
     ReviewPrecondition,
     advance_review_revision,
+    commit_review_operation,
+    request_operation_id,
     check_review_precondition,
     displayed_review_precondition,
     require_review_job_write,
@@ -24,7 +26,7 @@ from app.api.review_access import (
 )
 from app.models.annotation import Annotation, StageEvent
 from app.models.document import DocumentInput
-from app.models.job import Job, JobStatus
+from app.models.job import Job, JobStatus, ReviewOperation
 from app.pipeline.orchestrator import PipelineOrchestrator, TaskLLMs
 from app.services import insights_client
 from app.services.ingestion.registry import detect_format, ingest
@@ -271,6 +273,8 @@ async def load_job_for_write(job_id: UUID, request: Request) -> Job:
 
 
 class JobResponse(Job):
+    review_operations: dict[str, ReviewOperation] = Field(exclude=True)
+    retired_review_operations: dict[str, ReviewOperation] = Field(exclude=True)
     review_capability: ReviewCapability | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
@@ -400,17 +404,17 @@ async def apply_class_review(
     annotation_id: str,
     action: Literal["confirm", "reject", "promote", "restore"],
     expected: ReviewPrecondition | None,
+    request: Request,
 ) -> dict:
-    result = {}
-
-    def mutate(job: Job) -> bool:
+    def mutate(job: Job) -> dict:
         ann = _annotation_or_404(job, annotation_id)
         check_review_precondition(ann, expected)
+        result = {"annotation": ann}
         if action == "promote":
             index = review_swap_index(ann, expected.candidate_id)
             if index == 0:
                 result.update(status="already_primary", annotation=ann)
-                return False
+                return result
             _promote_class_tag(ann, index, review_set=True)
             result.update(
                 status="promoted", annotation_id=annotation_id,
@@ -423,25 +427,24 @@ async def apply_class_review(
         elif action == "reject":
             if ann.state == "rejected" and ann.reviewer_verdict == "rejected":
                 result.update(status="already_rejected", annotation=ann)
-                return False
+                return result
             _dismiss_annotation(ann, datetime.now(timezone.utc).isoformat())
             ann.reviewer_verdict = "rejected"
             result["status"] = "rejected"
         else:
             if ann.state != "rejected":
                 result.update(status="not_rejected", current_state=ann.state)
-                return False
+                return result
             _restore_annotation(ann, preserve_feedback=True)
             if ann.reviewer_verdict == "rejected":
                 ann.reviewer_verdict = "unreviewed"
             result.update(status="restored", annotation_id=annotation_id)
         advance_review_revision(ann)
-        result["annotation"] = ann
-        return True
+        return result
 
-    if await _job_store.update(job_id, mutate) is None:
-        raise HTTPException(status_code=404, detail="Job not found")
-    return result
+    return await commit_review_operation(
+        _job_store, job_id, expected and expected.operation_id, request, mutate,
+    )
 
 
 @router.post("/{job_id}/annotations/{annotation_id}/promote")
@@ -450,7 +453,7 @@ async def promote_concept(job_id: UUID, annotation_id: str, req: PromoteRequest,
     job = await load_job_for_write(job_id, request)
     if job.review_set:
         return await apply_class_review(
-            job_id, annotation_id, "promote", await displayed_review_precondition(request),
+            job_id, annotation_id, "promote", await displayed_review_precondition(request), request,
         )
 
     ann = _annotation_or_404(job, annotation_id)
@@ -476,6 +479,7 @@ async def cascade_promote(job_id: UUID, req: CascadePromoteRequest, request: Req
     expected = await displayed_batch_preconditions(request) if job.review_set else {}
     id_filter = set(req.annotation_ids) if req.annotation_ids is not None else None
     updated = 0
+    revisions = {}
 
     def mutate(job: Job) -> bool:
         nonlocal updated
@@ -500,9 +504,18 @@ async def cascade_promote(job_id: UUID, req: CascadePromoteRequest, request: Req
             _promote_class_tag(ann, index, review_set=bool(job.review_set), cascade=True)
             if job.review_set:
                 advance_review_revision(ann)
+                revisions[ann.id] = ann.review_revision
             updated += 1
         return updated > 0
 
+    def apply_change(current: Job) -> dict:
+        mutate(current)
+        return {"status": "cascade_complete", "updated_count": updated, "tag_review_revisions": revisions}
+
+    if job.review_set:
+        return await commit_review_operation(
+            _job_store, job_id, await request_operation_id(request), request, apply_change,
+        )
     if await _job_store.update(job_id, mutate) is None:
         raise HTTPException(status_code=404, detail="Job not found")
     return {"status": "cascade_complete", "updated_count": updated}
@@ -523,7 +536,7 @@ async def reject_annotation(
     job = await load_job_for_write(job_id, request)
     if job.review_set:
         return await apply_class_review(
-            job_id, annotation_id, "reject", await displayed_review_precondition(request),
+            job_id, annotation_id, "reject", await displayed_review_precondition(request), request,
         )
 
     ann = _annotation_or_404(job, annotation_id)
@@ -559,7 +572,7 @@ async def restore_annotation(job_id: UUID, annotation_id: str, request: Request)
     job = await load_job_for_write(job_id, request)
     if job.review_set:
         return await apply_class_review(
-            job_id, annotation_id, "restore", await displayed_review_precondition(request),
+            job_id, annotation_id, "restore", await displayed_review_precondition(request), request,
         )
 
     ann = _annotation_or_404(job, annotation_id)
@@ -581,6 +594,7 @@ async def bulk_reject_annotations(job_id: UUID, req: BulkRejectRequest, request:
     expected = await displayed_batch_preconditions(request) if review_set else {}
     now = datetime.now(timezone.utc).isoformat()
     rejected_ids = []
+    revisions = {}
 
     def dismiss(job: Job) -> bool:
         require_review_job_write(job, request)
@@ -598,13 +612,22 @@ async def bulk_reject_annotations(job_id: UUID, req: BulkRejectRequest, request:
             if review_set:
                 ann.reviewer_verdict = "rejected"
                 advance_review_revision(ann)
+                revisions[ann.id] = ann.review_revision
             rejected_ids.append(ann.id)
         return bool(rejected_ids)
 
     if review_set:
-        if await _job_store.update(job_id, dismiss) is None:
-            raise HTTPException(status_code=404, detail="Job not found")
-    elif dismiss(job):
+        def apply_change(current: Job) -> dict:
+            dismiss(current)
+            return {
+                "status": "bulk_rejected", "updated_count": len(rejected_ids),
+                "rejected_ids": rejected_ids, "tag_review_revisions": revisions,
+            }
+
+        return await commit_review_operation(
+            _job_store, job_id, await request_operation_id(request), request, apply_change,
+        )
+    if dismiss(job):
         rejected = set(rejected_ids)
         for ann in job.result.annotations:
             if ann.id in rejected:
@@ -665,10 +688,35 @@ async def get_post_job(job_id: UUID, request: Request) -> dict:
     return _post_job_payload(job, request)
 
 
+async def _review_set_post_job_write(job_id: UUID, request: Request, prepare) -> dict:
+    store = get_job_store()
+    push_due = False
+
+    def mutate(current: Job) -> dict:
+        nonlocal push_due
+        try:
+            state, push_due = prepare(current)
+        except post_job_flow.PostJobError as exc:
+            raise _post_job_http_error(exc) from exc
+        if state is not None:
+            state.revision += 1
+            current.post_job = state
+        return _post_job_payload(current, request)
+
+    result = await commit_review_operation(store, job_id, await request_operation_id(request), request, mutate)
+    if push_due:
+        post_job_flow.schedule_push(store, job_id)
+    return result
+
+
 @router.patch("/{job_id}/post-job")
 async def override_post_job(job_id: UUID, req: PostJobOverride, request: Request) -> dict:
     """Change this job's review / push choice (before, at or after completion)."""
-    await load_job_for_write(job_id, request)
+    job = await load_job_for_write(job_id, request)
+    if job.review_set:
+        return await _review_set_post_job_write(job_id, request, lambda current: post_job_flow.prepare_override(
+            current, req.review_before_continuing, req.push_to_insights, push_allowed=push_permitted(request),
+        ))
     try:
         job = await post_job_flow.apply_override(
             get_job_store(), job_id, req.review_before_continuing, req.push_to_insights,
@@ -681,7 +729,9 @@ async def override_post_job(job_id: UUID, req: PostJobOverride, request: Request
 
 @router.post("/{job_id}/review/complete")
 async def complete_job_review(job_id: UUID, request: Request) -> dict:
-    await load_job_for_write(job_id, request)
+    job = await load_job_for_write(job_id, request)
+    if job.review_set:
+        return await _review_set_post_job_write(job_id, request, post_job_flow.prepare_completion)
     try:
         job = await post_job_flow.complete_review(get_job_store(), job_id)
     except post_job_flow.PostJobError as exc:
@@ -695,8 +745,10 @@ async def retry_job_push(job_id: UUID, request: Request) -> dict:
 
     To request a push for the first time, PATCH post-job with push_to_insights.
     """
-    await load_job_for_write(job_id, request)
+    job = await load_job_for_write(job_id, request)
     _require_push_access(request)
+    if job.review_set:
+        return await _review_set_post_job_write(job_id, request, post_job_flow.prepare_queued_retry)
     try:
         job = await post_job_flow.retry_push(get_job_store(), job_id)
     except post_job_flow.PostJobError as exc:

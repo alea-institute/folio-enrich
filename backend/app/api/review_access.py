@@ -1,4 +1,5 @@
 from typing import Literal
+from uuid import UUID
 
 from fastapi import HTTPException, Request
 from pydantic import BaseModel
@@ -10,9 +11,12 @@ from app.models.annotation import (
 )
 from app.models.job import Job
 from app.services.review_candidates import candidate_id_at, candidates
+from app.storage.job_store import JobStore
 
 
 class ReviewPrecondition(BaseModel):
+    operation_id: UUID | None = None
+    note_version: int | None = None
     layer: Literal["annotations", "properties", "individuals"] | None = None
     review_revision: ReviewRevision | None = None
     expected_primary: CandidateIdentity | None = None
@@ -119,3 +123,41 @@ def review_capability(job: Job, request: Request) -> ReviewCapability | None:
         else:
             can_write = True
     return ReviewCapability(enabled=enabled, can_write=can_write)
+
+
+def authorize_review_operation(job: Job, request: Request) -> None:
+    if not job.review_set:
+        raise HTTPException(status_code=404, detail="Review set not found")
+    require_review_job_write(job, request)
+
+
+async def request_operation_id(request: Request) -> UUID | None:
+    try:
+        return UUID(str((await request.json()).get("operation_id")))
+    except (ValueError, AttributeError):
+        return None
+
+
+async def commit_review_operation(
+    store: JobStore, job_id: UUID, operation_id: UUID | None, request: Request, mutate, *, after_commit=None,
+) -> dict:
+    if operation_id is None:
+        job = await store.load(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        authorize_review_operation(job, request)
+        raise HTTPException(status_code=422, detail="A review operation ID is required.")
+    operation = await store.settle_review_operation(
+        job_id, operation_id, lambda job: authorize_review_operation(job, request), mutate,
+        after_commit=after_commit,
+    )
+    if operation is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if operation.outcome == "cancelled":
+        raise HTTPException(status_code=409, detail="This review operation was cancelled.")
+    return operation.result
+
+
+def require_displayed_review_revision(job: Job, revision: str | None) -> None:
+    if job.review_set and revision != str(job.review_export_revision):
+        raise HTTPException(status_code=409, detail="This review set changed. Refresh it before exporting.")

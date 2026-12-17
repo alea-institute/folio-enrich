@@ -6,6 +6,7 @@ import io
 import json
 
 from openpyxl import Workbook
+from openpyxl.cell import Cell
 from openpyxl.styles import Font, PatternFill
 
 from app.models.annotation import UNION_CONCEPT_FIELDS
@@ -22,7 +23,15 @@ def _hex_to_rgb(hex_color: str) -> str:
 
 def _append_row(ws, row: list) -> None:
     """Append a data row, dropping characters openpyxl refuses to store."""
-    ws.append([clean_cell(v) for v in row])
+    cells = []
+    for value in row:
+        value = clean_cell(value)
+        if isinstance(value, str):
+            cell = Cell(ws, value=value)
+            cell.data_type = "s"
+            value = cell
+        cells.append(value)
+    ws.append(cells)
 
 
 def _confidence_fill(confidence: float) -> PatternFill | None:

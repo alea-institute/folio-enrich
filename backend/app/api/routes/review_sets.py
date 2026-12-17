@@ -10,6 +10,9 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from app.api.review_access import (
     ReviewPrecondition,
     advance_review_revision,
+    authorize_review_operation,
+    commit_review_operation,
+    require_displayed_review_revision,
     check_review_precondition,
     require_review_candidates,
     require_review_job_write,
@@ -58,7 +61,7 @@ async def confirm_review_annotation(
     job = await load_job_for_write(job_id, request)
     if not job.review_set:
         raise HTTPException(status_code=404, detail="Review set not found")
-    return await apply_class_review(job_id, annotation_id, "confirm", req)
+    return await apply_class_review(job_id, annotation_id, "confirm", req, request)
 
 
 @router.post("/enrich/{job_id}/annotations/{annotation_id}/swap")
@@ -68,7 +71,7 @@ async def swap_review_annotation(
     job = await load_job_for_write(job_id, request)
     if not job.review_set:
         raise HTTPException(status_code=404, detail="Review set not found")
-    return await apply_class_review(job_id, annotation_id, "promote", req)
+    return await apply_class_review(job_id, annotation_id, "promote", req, request)
 
 
 Layer = Literal["properties", "individuals"]
@@ -100,9 +103,7 @@ def _swap_candidate(tag: PropertyAnnotation | Individual, index: int) -> tuple[s
 
 def _layer_review_endpoint(layer: Layer, action: Action):
     async def apply(job_id: UUID, tag_id: str, request: Request, req: ReviewPrecondition | None = None) -> dict:
-        response = {}
-
-        def mutate(job: Job) -> bool:
+        def mutate(job: Job) -> dict:
             if not job.review_set or not settings.review_sets_enabled:
                 raise HTTPException(status_code=404, detail="Not Found")
             require_review_job_write(job, request)
@@ -110,11 +111,11 @@ def _layer_review_endpoint(layer: Layer, action: Action):
             if tag is None:
                 raise HTTPException(status_code=404, detail="Tag not found")
             check_review_precondition(tag, req)
-            response["annotation"] = tag
+            response = {"annotation": tag}
             if action == "restore":
                 if tag.state != "rejected":
                     response.update(status="not_rejected", current_state=tag.state)
-                    return False
+                    return response
                 tag.state = tag.review_state_before_reject if tag.reviewer_verdict == "rejected" else "confirmed"
                 tag.review_state_before_reject = None
                 if tag.reviewer_verdict == "rejected":
@@ -123,7 +124,7 @@ def _layer_review_endpoint(layer: Layer, action: Action):
             elif action == "reject":
                 if tag.state == "rejected" and tag.reviewer_verdict == "rejected":
                     response["status"] = "already_rejected"
-                    return False
+                    return response
                 tag.review_state_before_reject = tag.state
                 tag.state = tag.reviewer_verdict = "rejected"
                 response["status"] = "rejected"
@@ -132,7 +133,7 @@ def _layer_review_endpoint(layer: Layer, action: Action):
                     index = review_swap_index(tag, req.candidate_id)
                     if index == 0:
                         response["status"] = "already_primary"
-                        return False
+                        return response
                     promoted, demoted = _swap_candidate(tag, index - 1)
                     tag.reviewer_verdict = "swapped"
                     response.update(status="promoted", promoted_iri=promoted, demoted_iri=demoted)
@@ -142,11 +143,11 @@ def _layer_review_endpoint(layer: Layer, action: Action):
                 tag.review_state_before_reject = None
             advance_review_revision(tag)
             response["annotation_id"] = tag.id
-            return True
+            return response
 
-        if await get_job_store().update(job_id, mutate) is None:
-            raise HTTPException(status_code=404, detail="Job not found")
-        return response
+        return await commit_review_operation(
+            get_job_store(), job_id, req and req.operation_id, request, mutate,
+        )
 
     return apply
 
@@ -171,10 +172,21 @@ async def submit_review_feedback(job_id: UUID, request: Request, req: ReviewFeed
     return await save_job_feedback(job_id, req, request, get_job_store(), expected=req, note_only=req.note_only)
 
 
+@router.post("/enrich/{job_id}/review-operations/{op_id}/cancel")
+async def cancel_review_operation(job_id: UUID, op_id: UUID, request: Request) -> dict:
+    operation = await get_job_store().settle_review_operation(
+        job_id, op_id, lambda job: authorize_review_operation(job, request),
+    )
+    if operation is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return operation.model_dump(exclude_none=True)
+
+
 @router.get("/enrich/{job_id}/review-export")
-async def export_review(job_id: UUID) -> JSONResponse:
+async def export_review(job_id: UUID, revision: str | None = None) -> JSONResponse:
     job = await load_job_or_404(job_id)
     require_review_candidates(job)
+    require_displayed_review_revision(job, revision)
     identity = {
         "job_id": str(job.id),
         "document_id": str(
@@ -199,11 +211,12 @@ async def export_review(job_id: UUID) -> JSONResponse:
             "final_concept_iri": iri,
             "final_concept_label": label,
             "reviewer_verdict": tag.reviewer_verdict,
-            "review_revision": tag.review_revision,
             "original_record": original,
-            **({"original_unrecoverable": True} if original is None else {}),
         }
         if job.review_set:
+            result["review_revision"] = tag.review_revision
+            if original is None:
+                result["original_unrecoverable"] = True
             result["final_candidate_id"] = (
                 None if isinstance(tag, Annotation) and not tag.concepts else candidate_id_at(tag, 0)
             )
@@ -247,11 +260,11 @@ async def export_review(job_id: UUID) -> JSONResponse:
     tags.sort(key=lambda tag: tag["span"]["start"])
     payload = {
         **identity,
-        "job_content": job.result.metadata.get("review_source"),
-        "exported_revision": job.review_export_revision,
         "tags": tags,
     }
     if job.review_set:
+        payload["job_content"] = job.result.metadata.get("review_source")
+        payload["exported_revision"] = job.review_export_revision
         payload["original_unrecoverable_count"] = sum(tag.get("original_unrecoverable", False) for tag in tags)
     return JSONResponse(
         payload,

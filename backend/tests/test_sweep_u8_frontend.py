@@ -33,7 +33,8 @@ def test_insights_rating_icons_are_interpolated_not_literal(html):
 
 
 def test_extracted_upload_is_submitted_as_plain_text(html):
-    submit = _function_body(html, "submitEnrichment")
+    assert "runReviewTransition(submitEnrichmentForTransition)" in _function_body(html, "submitEnrichment")
+    submit = _function_body(html, "submitEnrichmentForTransition")
     assert "needsServerExtraction(uploadedFilename)" in submit
     assert "body.format = 'plain_text'" in submit
     assert "plain_text" in (INDEX.parents[1] / "backend" / "app" / "models" / "document.py").read_text()
@@ -55,7 +56,7 @@ def test_dropped_legacy_doc_goes_to_extraction(html):
 
 
 def test_leaving_demo_clears_results_and_header(html):
-    assert "if (isDemoMode) exitDemoMode({ clearResults: true });" in _function_body(html, "submitEnrichment")
+    assert "if (isDemoMode) exitDemoMode({ clearResults: true });" in _function_body(html, "submitEnrichmentForTransition")
     assert "exitDemoMode({ clearResults: true })" in _function_body(html, "toggleDemoMode")
     clear = _function_body(html, "clearResultsOnly")
     assert "hideDocTypeBanner();" in clear
@@ -87,7 +88,8 @@ def test_result_tabs_are_an_accessible_wrapping_tablist(html):
     css = html[html.index("  .tabs {"): html.index("  .tab {")]
     assert "flex-wrap: wrap" in css
     assert "::-webkit-scrollbar { width: 5px; height: 5px; }" in html
-    assert "setAttribute('aria-selected', 'true')" in _function_body(html, "switchTab")
+    assert "if (!reviewBusy()) activateTab(tabEl, name)" in _function_body(html, "switchTab")
+    assert "setAttribute('aria-selected', 'true')" in _function_body(html, "activateTab")
     assert "e.key === 'Enter' || e.key === ' '" in html[html.index('.tabs[role="tablist"]\')'):]
 
 

@@ -17,7 +17,7 @@ from uuid import UUID
 from weakref import WeakValueDictionary
 
 from app.config import settings
-from app.models.job import Job
+from app.models.job import Job, ReviewOperation
 
 logger = logging.getLogger(__name__)
 
@@ -180,6 +180,51 @@ class JobStore:
                 self._merge_post_job(job)
                 _write_job_atomically(path, job.model_dump_json(indent=2))
             return job
+
+    async def settle_review_operation(
+        self, job_id: UUID, operation_id: UUID, authorize: Callable[[Job], None],
+        mutate: Callable[[Job], dict] | None = None,
+        *, after_commit: Callable[[], None] | None = None,
+    ) -> ReviewOperation | None:
+        """Atomically cancel a request or persist its response alongside the mutation."""
+        path = self._job_path(job_id)
+        with _job_lock(path):
+            job = self._read_job(path)
+            if job is None:
+                return None
+            authorize(job)
+            key = str(operation_id)
+            existing = job.review_operations.get(key) or job.retired_review_operations.get(key)
+            if existing is not None:
+                return existing
+
+            if mutate is None:
+                operation = ReviewOperation(outcome="cancelled")
+            else:
+                result = mutate(job)
+                job.review_export_revision += 1
+                result["review_export_revision"] = job.review_export_revision
+                annotation = result.get("annotation")
+                if annotation is not None:
+                    result["tag_review_revision"] = annotation.review_revision
+                    result["annotation"] = annotation.model_dump(mode="json")
+                operation = ReviewOperation(outcome="committed", result=result)
+
+            job.review_operations[key] = operation
+            if len(job.review_operations) > 200:
+                oldest = next(iter(job.review_operations))
+                retired = job.review_operations.pop(oldest)
+                if retired.result is not None:
+                    retired.result = {
+                        key: retired.result[key]
+                        for key in ("review_export_revision", "tag_review_revision", "tag_review_revisions")
+                        if key in retired.result
+                    }
+                job.retired_review_operations[oldest] = retired
+            _write_job_atomically(path, job.model_dump_json(indent=2))
+            if after_commit is not None:
+                after_commit()
+            return operation
 
     async def list_jobs(self) -> list[Job]:
         jobs = []

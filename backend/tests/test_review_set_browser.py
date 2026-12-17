@@ -24,6 +24,7 @@ FRONTEND = BACKEND.parent / "frontend"
     "detailNavigation", "propertyCardPicker", "reviewReimport", "unratedNoteDraft",
     "classExportTiming", "propertyExportTiming", "individualExportTiming", "staleOrdinaryControls",
     "rapidDoubleClick", "networkFailure", "timeoutSaved", "timeoutUnsaved", "recoveryFailure", "reloadDuringWrite",
+    "cancelWinsAcrossPages", "staleExportAcrossPages", "transitionAndToggleGate",
 ])
 def test_review_set_browser(scenario):
     node = shutil.which("node")

@@ -4,7 +4,7 @@ import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock
-from uuid import UUID
+from uuid import UUID, uuid4
 import pytest
 
 from app import main
@@ -19,9 +19,22 @@ JOB_URL = f"/enrich/{JOB_ID}"
 pytestmark = pytest.mark.usefixtures("review_seed_dir")
 
 
+def review_operation(payload=None):
+    return {"operation_id": str(uuid4()), **(payload or {})}
+
+
+async def get_review_export(client, route):
+    job = (await client.get(JOB_URL)).json()
+    revision = job.get("review_export_revision", 0)
+    return await client.get(route + ("&" if "?" in route else "?") + f"revision={revision}")
+
+
 def review_precondition(annotation):
     primary = annotation["concepts"][0]
+    feedback = next((item for item in annotation.get("feedback", [])
+                     if item.get("review_primary", {}).get("candidate_id") == primary.get("candidate_id")), {})
     return {
+        "note_version": feedback.get("note_version", 0),
         "review_revision": annotation.get("review_revision", 0),
         "expected_primary": {key: primary.get(key) for key in ("candidate_id", "folio_iri", "folio_label", "concept_text")},
     }
@@ -76,7 +89,7 @@ async def test_review_set_list_promotion_and_restart(tmp_path, monkeypatch, clie
         assert force["concepts"][1]["reason"] == "Captures the rights violation at a broader level."
         assert force["concepts"][1]["sources"] == ["Model A"]
         response = await client.post(
-            f"{JOB_URL}/annotations/force/promote", json={**review_precondition(force), "concept_index": 1, "candidate_id": force["concepts"][1]["candidate_id"]},
+            f"{JOB_URL}/annotations/force/promote", json=review_operation({**review_precondition(force), "concept_index": 1, "candidate_id": force["concepts"][1]["candidate_id"]}),
         )
         assert response.status_code == 200
         assert response.json()["annotation"]["concepts"][0]["folio_label"] == "Civil Rights Claim"
@@ -155,7 +168,7 @@ async def test_startup_skips_invalid_and_excessively_nested_review_sets(tmp_path
     async with _review_server(monkeypatch, JobStore(tmp_path / "jobs")):
         assert (await client.get("/review-sets")).json()[0]["job_id"] == JOB_ID
         assert (await client.get(JOB_URL)).status_code == 200
-        assert (await client.get(f"{JOB_URL}/review-export")).status_code == 200
+        assert (await get_review_export(client, f"{JOB_URL}/review-export")).status_code == 200
     assert "a-malformed.json" in caplog.text
     assert "b-nested.json" in caplog.text
 

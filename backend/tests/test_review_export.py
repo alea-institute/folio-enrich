@@ -14,7 +14,7 @@ from app.api.routes import enrich, export
 from app.config import settings
 from app.services.review_sets import seed_review_sets
 from app.storage.feedback_store import FeedbackStore
-from tests.test_review_sets import JOB_ID, JOB_URL, SET, review_precondition
+from tests.test_review_sets import JOB_ID, JOB_URL, SET, get_review_export, review_operation, review_precondition
 from tests.test_review_set_writes import layer_precondition, swap_target
 
 
@@ -78,7 +78,7 @@ async def test_job_source_survives_review_note_and_post_job_writes(client, job_s
         on_disk = job_path.read_text(encoding="utf-8")
         assert_binding(json.loads(on_disk)["result"]["metadata"]["review_source"])
         assert stored_binding_bytes(on_disk) == initial_bytes
-        assert_binding((await client.get(f"{JOB_URL}/review-export")).json()["job_content"])
+        assert_binding((await get_review_export(client, f"{JOB_URL}/review-export")).json()["job_content"])
         return job
 
     job = await read_job()
@@ -88,23 +88,23 @@ async def test_job_source_survives_review_note_and_post_job_writes(client, job_s
             expected = review_precondition(tag) if layer == "annotations" else layer_precondition(tag, layer)
             if action == "swap":
                 expected["candidate_id"] = swap_target(tag, layer)
-            response = await client.post(f"{JOB_URL}/{layer}/{tag_id}/{action}", json=expected)
+            response = await client.post(f"{JOB_URL}/{layer}/{tag_id}/{action}", json=review_operation(expected))
             assert response.status_code == 200, response.text
             job = await read_job()
 
     force = next(tag for tag in job["result"]["annotations"] if tag["id"] == "force")
     feedback = {"annotation_id": "force", "rating": "up", **review_precondition(force)}
-    rated = await client.post(f"{JOB_URL}/feedback", json=feedback)
+    rated = await client.post(f"{JOB_URL}/feedback", json=review_operation(feedback))
     assert rated.status_code == 201, rated.text
     await read_job()
-    before_note = (await client.get(f"{JOB_URL}/review-export")).json()
-    note = await client.post(f"{JOB_URL}/feedback", json={**feedback, "note_only": True, "comment": "Review note"})
+    before_note = (await get_review_export(client, f"{JOB_URL}/review-export")).json()
+    note = await client.post(f"{JOB_URL}/feedback", json=review_operation({**feedback, "note_only": True, "comment": "Review note"}))
     assert note.status_code == 201, note.text
     await read_job()
-    after_note = (await client.get(f"{JOB_URL}/review-export")).json()
+    after_note = (await get_review_export(client, f"{JOB_URL}/review-export")).json()
     assert after_note["tags"] == before_note["tags"]
     assert after_note["exported_revision"] == before_note["exported_revision"] + 1
-    override = await client.patch(f"{JOB_URL}/post-job", json={"review_before_continuing": True})
+    override = await client.patch(f"{JOB_URL}/post-job", json=review_operation({"review_before_continuing": True}))
     assert override.status_code == 200, override.text
     await read_job()
 
@@ -119,7 +119,7 @@ async def test_empty_export_includes_job_content(client, job_store, review_sourc
         result["metadata"].pop("review_source")
     path.write_text(json.dumps(payload))
     assert await seed_review_sets(job_store)
-    exported = await client.get(f"{JOB_URL}/review-export")
+    exported = await get_review_export(client, f"{JOB_URL}/review-export")
     assert exported.status_code == 200
     assert exported.json()["tags"] == []
     assert exported.json()["job_content"] == (REVIEW_SOURCE if present else None)
@@ -182,7 +182,7 @@ async def test_job_source_accepts_8192_serialized_utf8_bytes(client, job_store, 
     payload["cache"]["job"]["result"]["metadata"]["review_source"] = binding
     path.write_text(json.dumps(payload), encoding="utf-8")
     assert await seed_review_sets(job_store)
-    exported = await client.get(f"{JOB_URL}/review-export")
+    exported = await get_review_export(client, f"{JOB_URL}/review-export")
     assert exported.status_code == 200
     assert exported.json()["job_content"] == binding
 
@@ -203,16 +203,16 @@ async def test_review_export_revision_tracks_committed_verdicts(
 
     write_started = asyncio.Event()
     release_write = asyncio.Event()
-    update = job_store.update
+    update = job_store.settle_review_operation
     armed = False
 
-    async def hold_update(*args):
+    async def hold_update(*args, **kwargs):
         if armed:
             write_started.set()
             await release_write.wait()
-        return await update(*args)
+        return await update(*args, **kwargs)
 
-    monkeypatch.setattr(job_store, "update", hold_update)
+    monkeypatch.setattr(job_store, "settle_review_operation", hold_update)
     monkeypatch.setattr(export, "_job_store", job_store)
     repo = Path(__file__).resolve().parents[2]
     process = await asyncio.create_subprocess_exec(
@@ -256,15 +256,15 @@ async def test_review_export_revision_tracks_committed_verdicts(
             await process.wait()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    after = (await client.get(f"{JOB_URL}/review-export")).json()
+    after = (await get_review_export(client, f"{JOB_URL}/review-export")).json()
     tag = next(tag for tag in (await client.get(JOB_URL)).json()["result"][layer] if tag["id"] == tag_id)
     expected = review_precondition(tag) if layer == "annotations" else layer_precondition(tag, layer)
     expected["review_revision"] -= 1
-    stale = await client.post(f"{JOB_URL}/{layer}/{tag_id}/confirm", json=expected)
+    stale = await client.post(f"{JOB_URL}/{layer}/{tag_id}/confirm", json=review_operation(expected))
     assert stale.status_code == 409
     assert after["exported_revision"] == 2
-    assert (await client.get(f"{JOB_URL}/review-export")).json() == after
-    with_dismissed = (await client.get(f"{JOB_URL}/export?format=json&include_dismissed=true")).json()
+    assert (await get_review_export(client, f"{JOB_URL}/review-export")).json() == after
+    with_dismissed = (await get_review_export(client, f"{JOB_URL}/export?format=json&include_dismissed=true")).json()
     assert any(row.get("id") == tag_id or (
         layer == "annotations" and row["span"]["text"] == tag["span"]["text"]
     ) for row in with_dismissed[layer])
@@ -277,7 +277,7 @@ async def test_review_export_keeps_verdicts_and_original_candidates(client, job_
     await seed_review_sets(job_store)
 
     route = f"{JOB_URL}/review-export"
-    initial = await client.get(route)
+    initial = await get_review_export(client, route)
     assert initial.status_code == 200
     assert all(tag["reviewer_verdict"] == "unreviewed" for tag in initial.json()["tags"])
     assert initial.headers["content-disposition"] == f'attachment; filename="review-{JOB_ID}.json"'
@@ -297,20 +297,20 @@ async def test_review_export_keeps_verdicts_and_original_candidates(client, job_
             payload["candidate_id"] = swap_target(annotation, "annotations", index)
         if index == 2:
             second_swap = payload
-        response = await client.post(f"{JOB_URL}/annotations/{tag}/{action}", json=payload)
+        response = await client.post(f"{JOB_URL}/annotations/{tag}/{action}", json=review_operation(payload))
         assert response.status_code == 200, response.text
 
     # A retry from a stale view must still keep the promoted concept.
-    retry = await client.post(f"{JOB_URL}/annotations/force/promote", json=second_swap)
+    retry = await client.post(f"{JOB_URL}/annotations/force/promote", json=review_operation(second_swap))
     assert retry.status_code == 409
     current = next(ann for ann in (await client.get(JOB_URL)).json()["result"]["annotations"] if ann["id"] == "force")
     same_primary = await client.post(
-        f"{JOB_URL}/annotations/force/promote", json={**review_precondition(current), "concept_index": 0, "candidate_id": swap_target(current, "annotations", 0)},
+        f"{JOB_URL}/annotations/force/promote", json=review_operation({**review_precondition(current), "concept_index": 0, "candidate_id": swap_target(current, "annotations", 0)}),
     )
     assert same_primary.status_code == 200
     assert same_primary.json()["status"] == "already_primary"
 
-    result = (await client.get(route)).json()
+    result = (await get_review_export(client, route)).json()
     assert result["job_id"] == result["document_id"] == JOB_ID
     rows = {tag["tag_id"]: tag for tag in result["tags"]}
     assert result["original_unrecoverable_count"] == 0
@@ -340,7 +340,7 @@ async def test_review_export_keeps_verdicts_and_original_candidates(client, job_
     assert rows["claim-property"]["layer"] == "property"
     assert rows["vale"]["layer"] == "individual"
 
-    existing = await client.get(f"{JOB_URL}/export")
+    existing = await get_review_export(client, f"{JOB_URL}/export")
     assert existing.status_code == 200
     assert "Documentary Evidence" not in existing.text
 
@@ -364,7 +364,7 @@ async def test_import_owns_original_export_bytes_through_review_writes(
     assert await seed_review_sets(job_store)
 
     async def original_bytes():
-        exported = await client.get(f"{JOB_URL}/review-export")
+        exported = await get_review_export(client, f"{JOB_URL}/review-export")
         assert exported.status_code == 200
         rows = exported.json()["tags"]
         # Extract the original JSON value as emitted on the wire for this tag.
@@ -388,7 +388,7 @@ async def test_import_owns_original_export_bytes_through_review_writes(
         job = (await client.get(JOB_URL)).json()
         displayed = next(tag for tag in job["result"][layer] if tag["id"] == tag_id)
         expected = review_precondition(displayed) if layer == "annotations" else layer_precondition(displayed, layer)
-        request = await client.post(f"{JOB_URL}/{layer}/{tag_id}/{action}", json={**expected, "candidate_id": swap_target(displayed, layer)})
+        request = await client.post(f"{JOB_URL}/{layer}/{tag_id}/{action}", json=review_operation({**expected, "candidate_id": swap_target(displayed, layer)}))
         assert request.status_code == 200, request.text
         assert await original_bytes() == original
 
@@ -478,7 +478,7 @@ async def test_typed_candidates_round_trip_without_changing_tag_identity(
 
     async def swap(current):
         expected = review_precondition(current) if layer == "annotations" else layer_precondition(current, layer)
-        reply = await client.post(swap_route, json={**expected, "candidate_id": swap_target(current, layer)})
+        reply = await client.post(swap_route, json=review_operation({**expected, "candidate_id": swap_target(current, layer)}))
         assert reply.status_code == 200, reply.text
         return reply.json()["annotation"]
 
@@ -523,7 +523,7 @@ async def test_typed_candidates_round_trip_without_changing_tag_identity(
         assert [event["action"] for event in restored["lineage"][-2:]] == ["user_promotion"] * 2
     else:
         assert restored["lineage"] == original["lineage"]
-    exported = (await client.get(f"{JOB_URL}/review-export")).json()
+    exported = (await get_review_export(client, f"{JOB_URL}/review-export")).json()
     row = next(row for row in exported["tags"] if row["tag_id"] == tag_id)
     assert row["original_record"]["primary"] == primary
     assert row["original_record"]["backups"][0] == alternate
@@ -587,9 +587,9 @@ print(job.model_dump_json())
         rejected = await client.post(f"{JOB_URL}/annotations/force/reject")
         assert rejected.status_code == 409
         assert rejected.json()["detail"] == ("Re-import this review set" if enabled else "Review sets are turned off")
-        exported = await client.get(f"{JOB_URL}/review-export")
+        exported = await get_review_export(client, f"{JOB_URL}/review-export")
         assert exported.status_code == (409 if enabled else 404)
-        regular_export = await client.get(f"{JOB_URL}/export?format=json")
+        regular_export = await get_review_export(client, f"{JOB_URL}/export?format=json")
         assert regular_export.status_code == 409
         assert regular_export.json()["detail"] == "Re-import this review set"
         if enabled:
@@ -598,7 +598,7 @@ print(job.model_dump_json())
                 denied = await client.post(f"{JOB_URL}/{layer}/{tag_id}/confirm")
                 assert denied.status_code == 409
                 assert denied.json()["detail"] == "Re-import this review set"
-            denied = await client.post(f"{JOB_URL}/feedback", json={"annotation_id": "force", "rating": "up"})
+            denied = await client.post(f"{JOB_URL}/feedback", json=review_operation({"annotation_id": "force", "rating": "up"}))
             assert denied.status_code == 409
             assert denied.json()["detail"] == "Re-import this review set"
         assert disk.read_bytes() == stored
@@ -617,13 +617,13 @@ async def test_individual_iri_only_class_exports_null_label(client, job_store, m
     await job_store.update(UUID(JOB_ID), remove_label)
     tag = await get_layer_tag(client, "individuals")
     route = f"{JOB_URL}/individuals/{tag['id']}"
-    swapped = await client.post(f"{route}/swap", json={
+    swapped = await client.post(f"{route}/swap", json=review_operation({
         **layer_precondition(tag, "individuals"), "candidate_id": swap_target(tag, "individuals"),
-    })
+    }))
     assert swapped.status_code == 200
-    confirmed = await client.post(f"{route}/confirm", json=layer_precondition(swapped.json()["annotation"], "individuals"))
+    confirmed = await client.post(f"{route}/confirm", json=review_operation(layer_precondition(swapped.json()["annotation"], "individuals")))
     assert confirmed.status_code == 200
-    exported = await client.get(f"{JOB_URL}/review-export")
+    exported = await get_review_export(client, f"{JOB_URL}/review-export")
     assert exported.status_code == 200
     row = next(row for row in exported.json()["tags"] if row["tag_id"] == tag["id"])
     assert row["reviewer_verdict"] == "confirmed"
@@ -682,20 +682,20 @@ async def test_import_distinguishes_identical_candidates_and_binds_writes_to_ids
 
     route = f"{JOB_URL}/{layer}/{tag_id}"
     displayed = precondition(original)
-    assert (await client.post(f"{route}/swap", json=displayed)).status_code == 400
-    swapped = await client.post(f"{route}/swap", json={**displayed, "candidate_id": ids[1]})
+    assert (await client.post(f"{route}/swap", json=review_operation(displayed))).status_code == 400
+    swapped = await client.post(f"{route}/swap", json=review_operation({**displayed, "candidate_id": ids[1]}))
     assert swapped.status_code == 200, swapped.text
     updated = swapped.json()["annotation"]
     assert [swap_target(updated, layer, index) for index in (0, 1)] == ids[::-1]
     after = precondition(updated)
     same_revision_wrong_candidate = {**displayed, "review_revision": after["review_revision"]}
     assert after["expected_primary"] == {**displayed["expected_primary"], "candidate_id": ids[1]}
-    rows = (await client.get(f"{JOB_URL}/review-export")).json()["tags"]
+    rows = (await get_review_export(client, f"{JOB_URL}/review-export")).json()["tags"]
     exported = next(row for row in rows if row["tag_id"] == tag_id)
     assert exported["final_candidate_id"] == ids[1]
     assert exported["original_record"]["primary"]["candidate_id"] == ids[0]
     for stale in (displayed, same_revision_wrong_candidate):
-        verdict = await client.post(f"{route}/reject", json=stale)
+        verdict = await client.post(f"{route}/reject", json=review_operation(stale))
         assert verdict.status_code == 409
         assert tag_from((await client.get(JOB_URL)).json()) == updated
 
