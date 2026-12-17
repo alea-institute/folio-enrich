@@ -1255,6 +1255,46 @@ async def test_neo4j_escapes_node_ids_and_relationship_references(seeded_reviews
     assert any(row[1:3] == ["'=node-id", "CONTAINS_CONCEPT"] for row in rows)
 
 
+@pytest.mark.parametrize("review_set", [True, False])
+async def test_neo4j_iri_less_concepts_keep_distinct_node_ids(seeded_reviews, client, review_set):
+    job = await seeded_reviews.load(UUID(JOB_ID))
+    first, second, linked = job.result.annotations[:3]
+    for annotation, label in ((first, "=1+1"), (second, "'=1+1")):
+        concept = annotation.concepts[0]
+        concept.folio_iri = None
+        concept.folio_label = None
+        concept.concept_text = label
+        annotation.concepts = [concept]
+    linked.concepts[0].folio_iri = "concept_1"
+    if not review_set:
+        job.id = uuid4()
+        job.review_set = None
+    await seeded_reviews.save(job)
+    response = await client.get(f"/enrich/{job.id}/export", params={"format": "neo4j", "revision": 0})
+    assert response.status_code == 200, response.text
+    rows = list(csv.reader(io.StringIO(response.text)))
+    node_ids = [row[0] for row in rows if row[1:3] == ["'=1+1", ""] and row[4] == "Concept"]
+    assert len(node_ids) == len(set(node_ids)) == 2
+    assert "'=1+1" not in node_ids
+    assert "concept_1" not in node_ids
+    links = {tuple(row[4:6]): row[1] for row in rows if row[2:3] == ["CONTAINS_CONCEPT"]}
+    assert [links[str(tag.span.start), str(tag.span.end)] for tag in (first, second)] == node_ids
+
+
+async def test_review_brat_download_is_plain_text_standoff(seeded_reviews, client):
+    job = await seeded_reviews.load(UUID(JOB_ID))
+    prop = job.result.properties[0]
+    prop.property_text = prop.span.text = "=1+1"
+    prop.span.end = prop.span.start + len(prop.span.text)
+    prop.folio_label = None
+    await seeded_reviews.save(job)
+    response = await get_review_export(client, f"{JOB_URL}/export?format=brat")
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "text/plain; charset=utf-8"
+    assert response.headers["content-disposition"].endswith('.ann"')
+    assert f"\tPROPERTY {prop.span.start} {prop.span.end}\t=1+1".encode() in response.content
+
+
 async def test_ordinary_excel_bytes_match_legacy_inference(seeded_reviews, client, monkeypatch):
     from openpyxl.writer import excel as workbook_writer
 

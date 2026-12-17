@@ -45,8 +45,13 @@ async def export_job(
         )
 
     content = exporter.export(job)
+    headers = {}
+    if job.review_set:
+        headers["X-Review-Export-Revision"] = str(job.review_export_revision)
+        if format == "brat":
+            headers["Content-Disposition"] = f'attachment; filename="folio-enrich-{str(job.id)[:8]}-brat.ann"'
     return Response(
         content=content if isinstance(content, bytes) else content.encode(),
         media_type=exporter.content_type,
-        headers={"X-Review-Export-Revision": str(job.review_export_revision)} if job.review_set else None,
+        headers=headers,
     )

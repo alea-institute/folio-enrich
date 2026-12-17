@@ -1906,8 +1906,9 @@
   }
   .review-dialog { background: var(--surface); color: var(--text); border: 1px solid var(--text-dim); }
   .review-dialog::backdrop { background: rgba(0,0,0,0.45); }
-  #reviewExportLink[hidden] { display: none; }
-  #reviewExportLink[aria-disabled="true"] { opacity: 0.65; cursor: not-allowed; }
+  #reviewExportButton[hidden] { display: none; }
+  #reviewExportButton[aria-disabled="true"] { opacity: 0.65; cursor: not-allowed; }
+  #reviewExportCancel { align-self: flex-start; margin: 6px 12px; }
   #reviewSets .secondary, #reviewQueue .secondary { border-color: var(--text-dim); }
   #reviewQueue .secondary:disabled { opacity: 0.5; cursor: not-allowed; }
   #reviewQueue .primary:hover { background: var(--accent); border-color: var(--text); }
@@ -4176,6 +4177,7 @@
       <div class="tab" data-tab="export" role="tab" id="tabbtn-export" aria-controls="tab-export" aria-selected="false" tabindex="-1" onclick="switchTab(this, 'export')">Export</div>
       <div class="tab" data-tab="insights" role="tab" id="tabbtn-insights" aria-controls="tab-insights" aria-selected="false" tabindex="-1" onclick="switchTab(this, 'insights'); loadInsights()">Insights</div>
     </div>
+    <button id="reviewExportCancel" type="button" class="secondary small" hidden>Cancel export</button>
     <div class="panel-body" id="resultBody">
       <details id="overlapPanel" class="overlap-panel" hidden open>
         <summary id="overlapSummary">Document overlap</summary>
@@ -4213,7 +4215,7 @@
               <span id="reviewQueueProgress" role="status"></span>
               <progress id="reviewQueueProgressBar" value="0" aria-hidden="true"></progress>
             </div>
-            <a id="reviewExportLink" class="button secondary small" role="link">Export verdicts</a>
+            <button id="reviewExportButton" type="button" class="secondary small">Export verdicts</button>
           </div>
           <div class="review-queue-nav">
             <select id="reviewLayerFilter" aria-label="Tag layer"></select>
@@ -4697,12 +4699,12 @@ function runReviewTransition(transition, entering = false) {
   return (async () => {
     reviewTransition = true;
     abortReviewExports();
-    renderReviewExportLink();
+    renderReviewExportControls();
     try {
       return await transition();
     } finally {
       reviewTransition = false;
-      if (isReviewSet()) renderReviewExportLink();
+      if (isReviewSet()) renderReviewExportControls();
     }
   })();
 }
@@ -9260,7 +9262,7 @@ function renderReviewQueue(focus = false) {
   const progressBar = document.getElementById('reviewQueueProgressBar');
   progressBar.max = tags.length || 1;
   progressBar.value = reviewed;
-  renderReviewExportLink();
+  renderReviewExportControls();
   document.getElementById('reviewPrevious').disabled = index < 1;
   document.getElementById('reviewNext').disabled = index < 0 || index >= tags.length - 1;
   const host = document.getElementById('reviewQueueCurrent');
@@ -9352,18 +9354,22 @@ function setReviewQueueNotice(message = '', needsAccess = false) {
   document.getElementById('reviewQueueMessage').textContent = message;
 }
 
-function renderReviewExportLink() {
-  const link = document.getElementById('reviewExportLink');
-  link.hidden = currentJob?.reimport_required === true;
-  link.setAttribute('aria-disabled', String(link.hidden || reviewBusy()));
-  if (link.hidden || reviewBusy() || !isReviewSet()) link.removeAttribute('href');
-  else link.href = `${API}/enrich/${encodeURIComponent(currentJobId)}/review-export?revision=${currentJob.review_export_revision ?? 0}`;
+function renderReviewExportControls() {
+  const button = document.getElementById('reviewExportButton');
+  button.hidden = currentJob?.reimport_required === true;
+  button.setAttribute('aria-disabled', String(button.hidden || reviewBusy() || !isReviewSet()));
+  document.getElementById('reviewExportCancel').hidden = reviewExports === null;
 }
 
-document.getElementById('reviewExportLink').addEventListener('click', event => {
-  event.preventDefault();
-  if (reviewBusy() || !event.currentTarget.href) return;
-  downloadExport(event.currentTarget.href, `review-${currentJobId}.json`, true);
+function exportReviewVerdicts() {
+  if (!isReviewSet() || !currentJob.review_capability.enabled) return;
+  return downloadExport(`${API}/enrich/${encodeURIComponent(currentJobId)}/review-export`,
+    `review-${currentJobId}.json`, true);
+}
+
+document.getElementById('reviewExportButton').addEventListener('click', exportReviewVerdicts);
+document.getElementById('reviewExportCancel').addEventListener('click', () => {
+  reviewExports?.abort('Export cancelled');
 });
 
 const REVIEW_ACCESS_REQUIRED = 'Annotation access is required to save review changes.';
@@ -9426,7 +9432,7 @@ function openReviewSave() {
   document.getElementById('reviewSaveStatus').textContent = 'Saving…';
   document.getElementById('reviewReload').hidden = true;
   reviewSaveDialog.showModal();
-  renderReviewExportLink();
+  renderReviewExportControls();
   markReviewControlsDisabled();
   reviewControlObserver.observe(document.body, { childList: true, subtree: true });
 }
@@ -9440,7 +9446,7 @@ function closeReviewSave() {
     delete control.dataset.reviewAriaDisabled;
   });
   reviewSaveDialog.close();
-  renderReviewExportLink();
+  renderReviewExportControls();
 }
 
 function reviewConnectionLost() {
@@ -9465,8 +9471,8 @@ function settlementNotice(settlement) {
   return settlement.outcome === 'committed' ? 'Your change was saved.' : 'Your change was not saved.';
 }
 
-async function fetchReviewSnapshot(jobId) {
-  const response = await fetch(`${API}/enrich/${encodeURIComponent(jobId)}`, reviewRequest({ cache: 'no-store' }));
+async function fetchReviewSnapshot(jobId, signal = AbortSignal.timeout(REVIEW_REQUEST_TIMEOUT_MS)) {
+  const response = await fetch(`${API}/enrich/${encodeURIComponent(jobId)}`, { cache: 'no-store', signal });
   if (!response.ok) throw new Error();
   const latest = await response.json();
   if (latest.id !== jobId || latest.status !== 'completed' || !latest.review_capability?.is_review_set
@@ -9502,7 +9508,7 @@ async function retryReviewSnapshot() {
   reviewSnapshotRecovery = null;
   setReviewQueueNotice(recovery.message);
   await recovery.apply(latest);
-  renderReviewExportLink();
+  renderReviewExportControls();
 }
 
 document.getElementById('reviewRefresh').addEventListener('click', retryReviewSnapshot);
@@ -9581,7 +9587,7 @@ async function writeReviewOperation(job, { path, method = 'POST', payload, id, l
       if (annotation) updateReviewedTag(job, annotation, layer, false);
       if (onPostJob) onPostJob(result);
     }
-    renderReviewExportLink();
+    renderReviewExportControls();
     renderExportButtons();
     if (message) setReviewQueueNotice(message, message === REVIEW_ACCESS_REQUIRED);
     else if (result && id && path !== '/feedback') setReviewQueueNotice();
@@ -15577,8 +15583,9 @@ function renderExportButtons() {
     return;
   }
 
+  const buttonType = isReviewSet() ? ' type="button"' : '';
   container.innerHTML = EXPORT_FORMATS.map(f =>
-    `<button class="secondary export-btn" onclick="exportFormat('${f.name}', '${f.ext}')">
+    `<button${buttonType} class="secondary export-btn" onclick="exportFormat('${f.name}', '${f.ext}')">
       ${f.label}<span class="ext">${f.ext}</span>
     </button>`
   ).join('');
@@ -15593,6 +15600,8 @@ function exportFormat(format, ext) {
     `folio-enrich-${currentJobId.slice(0,8)}${suffix}${ext}`);
 }
 
+const REVIEW_EXPORT_TIMEOUT_MS = 30000;
+
 async function downloadExport(path, filename, verdict = false) {
   if (reviewBusy() || currentJob?.reimport_required) return;
   const job = isReviewSet() ? currentJob : null;
@@ -15601,21 +15610,36 @@ async function downloadExport(path, filename, verdict = false) {
   const signal = controller?.signal;
   const stillDisplayed = () => !job || (currentJobId === jobId && isReviewSet()
     && !signal.aborted && !reviewSaveDialog.open);
-  const discarded = () => setReviewQueueNotice('Export discarded. The review changed.');
+  const discardedMessage = 'Export discarded. The review changed.';
+  const discarded = () => {
+    if (!signal.aborted) setReviewQueueNotice(discardedMessage);
+  };
+  let deadline;
+  const release = () => {
+    if (!controller || reviewExports !== controller) return;
+    clearTimeout(deadline);
+    reviewExports = null;
+    renderReviewExportControls();
+  };
   if (job) {
     const url = new URL(path, location.href);
     url.searchParams.set('revision', job.review_export_revision ?? 0);
     path = url.href;
     reviewExports = controller;
-    renderReviewExportLink();
+    deadline = setTimeout(() => controller.abort('Export timed out'), REVIEW_EXPORT_TIMEOUT_MS);
+    signal.addEventListener('abort', () => {
+      release();
+      setReviewQueueNotice(typeof signal.reason === 'string' ? signal.reason : discardedMessage);
+    }, { once: true });
+    renderReviewExportControls();
   }
   try {
-    const r = await fetch(path, job ? { signal, cache: 'no-store' } : { signal });
+    const r = job ? await fetch(path, { signal, cache: 'no-store' }) : await fetch(path);
     if (!stillDisplayed()) return discarded();
     if (job && r.status === 409) {
-      const latest = await fetchReviewSnapshot(job.id);
+      const latest = await fetchReviewSnapshot(job.id, signal);
       if (!stillDisplayed() || latest.review_export_revision < currentJob.review_export_revision) return discarded();
-      reviewExports = null;
+      release();
       applyReviewSnapshot(job, latest);
       setReviewQueueNotice('This review set changed. The page was refreshed. Download again to export the displayed revision.');
       return;
@@ -15637,7 +15661,6 @@ async function downloadExport(path, filename, verdict = false) {
       }
       // There are no awaits between the last snapshot check and creating the file.
       if (!stillDisplayed() || revision !== String(currentJob.review_export_revision ?? 0)) return discarded();
-      reviewExports = null;
     }
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -15651,10 +15674,7 @@ async function downloadExport(path, filename, verdict = false) {
     if (stillDisplayed()) alert(`Export failed: ${e.message}`);
     else discarded();
   } finally {
-    if (controller) {
-      if (reviewExports === controller) reviewExports = null;
-      renderReviewExportLink();
-    }
+    release();
   }
 }
 

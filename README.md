@@ -424,6 +424,8 @@ All export formats except `propositions` and `propositions-ndjson` include annot
 | `propositions` | `application/json` | Shared-schema `PropositionDocumentRecord` (folio-propositions schema v4) for folio-insights |
 | `propositions-ndjson` | `application/x-ndjson` | The same record streamed: a `header` line, then one `proposition` line each |
 
+BRAT exports are UTF-8 standoff annotation data (`.ann`) for use with annotation tools.
+
 ### Proposition identity and folio-insights export
 
 Each proposition carries two identities:
