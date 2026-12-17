@@ -127,6 +127,19 @@ def _upsert_feedback(
     return entry.id
 
 
+def _save_candidate_note(job_id: str, tag: Annotation, candidate_id: str | None, comment: str) -> str:
+    if candidate_id is None or not any(c.candidate_id == candidate_id for c in tag.concepts):
+        raise review_conflict()
+    entry = _feedback_store.find_entry(job_id, tag.id, candidate_id)
+    item = next((item for item in tag.feedback
+                 if item.review_primary and item.review_primary.candidate_id == candidate_id), None)
+    if entry is None or item is None:
+        raise review_conflict()
+    entry.comment = item.comment = comment
+    _feedback_store.save_entry(entry)
+    return entry.id
+
+
 async def remove_feedback_for_annotation(job_id: str, annotation_id: str) -> None:
     """Delete the feedback entry for an annotation (used on restore)."""
     existing = await _feedback_store.find_by_annotation(job_id, annotation_id)
@@ -141,7 +154,7 @@ async def submit_feedback(req: FeedbackRequest, request: Request) -> dict:
 
 async def save_job_feedback(
     job_id: UUID | str, req: JobFeedbackRequest | FeedbackRequest, request: Request, store: JobStore,
-    *, expected: ReviewPrecondition | None = None,
+    *, expected: ReviewPrecondition | None = None, note_only: bool = False,
 ) -> dict:
     if req.rating not in VALID_RATINGS:
         raise HTTPException(status_code=422, detail=f"rating must be one of {VALID_RATINGS}")
@@ -167,11 +180,15 @@ async def save_job_feedback(
             if expected is not None and expected.layer not in (None, "annotations"):
                 raise review_conflict()
             tag = _feedback_annotation(current, req.annotation_id)
-            check_review_precondition(tag, expected)
-            advance_review_revision(tag)
-            entry_id = _upsert_feedback(
-                str(job_id), tag, req.rating, req.stage, req.comment, review_snapshot=expected,
-            )
+            if note_only:
+                candidate_id = expected.expected_primary.candidate_id if expected and expected.expected_primary else None
+                entry_id = _save_candidate_note(str(job_id), tag, candidate_id, req.comment)
+            else:
+                check_review_precondition(tag, expected)
+                advance_review_revision(tag)
+                entry_id = _upsert_feedback(
+                    str(job_id), tag, req.rating, req.stage, req.comment, review_snapshot=expected,
+                )
             response.update(id=entry_id, status="saved", annotation=tag)
             return True
 

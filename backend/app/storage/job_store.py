@@ -18,7 +18,6 @@ from weakref import WeakValueDictionary
 
 from app.config import settings
 from app.models.job import Job
-from app.services.review_candidates import initialize_review_candidates
 
 logger = logging.getLogger(__name__)
 
@@ -168,21 +167,16 @@ class JobStore:
         return Job.model_validate_json(data)
 
     async def load(self, job_id: UUID) -> Job | None:
-        job = self._read_job(self._job_path(job_id))
-        if job is not None and job.review_set and not job.review_candidates_initialized:
-            return await self.update(job_id, lambda _: False)
-        return job
+        return self._read_job(self._job_path(job_id))
 
     async def update(self, job_id: UUID, mutate: Callable[[Job], bool]) -> Job | None:
         """Read and update the current job under the same lock as save."""
         path = self._job_path(job_id)
         with _job_lock(path):
             job = self._read_job(path)
-            if job is not None:
-                upgraded = initialize_review_candidates(job)
-                if mutate(job) or upgraded:
-                    self._merge_post_job(job)
-                    _write_job_atomically(path, job.model_dump_json(indent=2))
+            if job is not None and mutate(job):
+                self._merge_post_job(job)
+                _write_job_atomically(path, job.model_dump_json(indent=2))
             return job
 
     async def list_jobs(self) -> list[Job]:

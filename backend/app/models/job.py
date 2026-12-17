@@ -123,7 +123,13 @@ class Job(BaseModel):
         for key in ("post_job", "review_set", "review_set_source"):
             if getattr(self, key) is None:
                 data.pop(key, None)
+        if self.reimport_required:
+            data["reimport_required"] = True
         return data
+
+    @property
+    def reimport_required(self) -> bool:
+        return bool(self.review_set and not self.review_candidates_initialized)
 
     @property
     def ontology(self) -> str:

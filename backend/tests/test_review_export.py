@@ -1,4 +1,9 @@
+import io
 import json
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
 
 import pytest
 from uuid import UUID
@@ -275,56 +280,96 @@ async def test_typed_candidates_round_trip_without_changing_tag_identity(
         assert row["final_concept_label"] == "No class"
 
 
-async def test_merged_main_job_recovers_class_provenance_once_and_flags_missing_originals(
+async def test_origin_main_review_requires_reimport_without_changing_disk(
     client, job_store, monkeypatch, tmp_path,
 ):
-    monkeypatch.setattr(settings, "review_sets_enabled", True)
-    monkeypatch.setattr(settings, "review_sets_dir", tmp_path)
     monkeypatch.setattr(enrich, "_job_store", job_store)
+    monkeypatch.setattr(settings, "review_sets_dir", tmp_path)
     payload = json.loads(SET.read_text())
-    stored = payload["cache"]["job"]
     (tmp_path / SET.name).write_text(json.dumps(payload))
-    stored.update(review_set=payload["title"], review_set_source=SET.name)
-    force = next(tag for tag in stored["result"]["annotations"] if tag["id"] == "force")
-    initial = force["concepts"]
-    force["review_original_concepts"] = initial
-    force["concepts"] = [{**initial[1], "state": "confirmed"}, {**initial[0], "state": "backup"}, initial[2]]
-    force.update(
-        state="confirmed", reviewer_verdict="swapped", review_revision=1,
-        lineage=[{"stage": "user", "action": "user_promotion", "detail": "Promoted 'Civil Rights Claim'"}],
+    # Use the actual pre-candidate-ID origin/main model, pinned for repeatability.
+    archive = subprocess.check_output(
+        ["git", "archive", "2116502684e3138d9a4a8f0b4acf43f4759bc31a", "backend/app/models"],
+        cwd=Path(__file__).resolve().parents[2],
     )
+    with tarfile.open(fileobj=io.BytesIO(archive)) as models:
+        models.extractall(tmp_path, filter="data")
+    stored = subprocess.check_output([sys.executable, "-c", """
+import json
+import sys
+from app.models.job import Job
+
+seed = json.load(sys.stdin)
+job = Job.model_validate(seed["cache"]["job"])
+job.review_set = seed["title"]
+force = next(tag for tag in job.result.annotations if tag.id == "force")
+primary = force.concepts[0].model_copy(update={"state": "preliminary"})
+backup = primary.model_copy(update={"state": "backup"})
+force.review_original_concepts = [primary, backup]
+force.concepts = [backup.model_copy(update={"state": "confirmed"}), primary.model_copy(update={"state": "backup"})]
+force.state = "confirmed"
+force.reviewer_verdict = "swapped"
+force.review_revision = 1
+print(job.model_dump_json())
+"""], input=json.dumps(payload).encode(), cwd=tmp_path / "backend")
     disk = job_store.base_dir / f"{JOB_ID}.json"
-    disk.write_text(json.dumps(stored))  # Merged main wrote the class-only provenance field.
-    job = (await client.get(JOB_URL)).json()
-    current = next(tag for tag in job["result"]["annotations"] if tag["id"] == "force")
-    assert current["concepts"][0]["folio_label"] == "Civil Rights Claim"
-    assert current["review_revision"] == 1
-    assert current["reviewer_verdict"] == "swapped"
-    assert (await client.post(f"{JOB_URL}/annotations/force/confirm", json=review_precondition(current))).status_code == 200
+    disk.write_bytes(stored)
 
-    response = await client.get(f"{JOB_URL}/review-export")
-    assert response.status_code == 200
-    exported = response.json()
-    rows = {row["tag_id"]: row for row in exported["tags"]}
-    assert exported["original_unrecoverable_count"] == 2
-    original = rows["force"]["original_record"]
-    assert original["primary"]["folio_label"] == "Excessive Force Claim"
-    assert original["primary"]["state"] == initial[0]["state"]
-    assert original["backups"][0]["reason"] == initial[1]["reason"]
-    assert original["backups"][0]["candidate_id"] == current["concepts"][0]["candidate_id"]
-    assert rows["force"]["reviewer_verdict"] == "confirmed"
-    assert rows["force"]["final_concept_label"] == "Civil Rights Claim"
-    assert "original_unrecoverable" not in rows["force"]
-    for name in ("claim-property", "vale"):
-        assert rows[name]["original_unrecoverable"] is True
-        assert rows[name]["original_record"] is None
+    for enabled in (False, True):
+        monkeypatch.setattr(settings, "review_sets_enabled", enabled)
+        if enabled:
+            assert await seed_review_sets(job_store) == [{"job_id": JOB_ID, "title": payload["title"]}]
+        response = await client.get(JOB_URL)
+        assert response.status_code == 200
+        job = response.json()
+        assert job["reimport_required"] is True
+        assert job["review_capability"]["can_write"] is False
+        force = next(tag for tag in job["result"]["annotations"] if tag["id"] == "force")
+        assert force["review_revision"] == 1
+        assert force["reviewer_verdict"] == "swapped"
+        assert "candidate_id" not in force["concepts"][0]
+        rejected = await client.post(f"{JOB_URL}/annotations/force/reject")
+        assert rejected.status_code == 409
+        assert rejected.json()["detail"] == ("Re-import this review set" if enabled else "Review sets are turned off")
+        exported = await client.get(f"{JOB_URL}/review-export")
+        assert exported.status_code == (409 if enabled else 404)
+        if enabled:
+            assert exported.json()["detail"] == "Re-import this review set"
+            for layer, tag_id in (("annotations", "force"), ("properties", "claim-property"), ("individuals", "vale")):
+                denied = await client.post(f"{JOB_URL}/{layer}/{tag_id}/confirm")
+                assert denied.status_code == 409
+                assert denied.json()["detail"] == "Re-import this review set"
+            denied = await client.post(f"{JOB_URL}/feedback", json={"annotation_id": "force", "rating": "up"})
+            assert denied.status_code == 409
+            assert denied.json()["detail"] == "Re-import this review set"
+        assert disk.read_bytes() == stored
 
-    persisted = disk.read_bytes()
-    assert json.loads(persisted)["review_candidates_initialized"] is True
-    assert await seed_review_sets(job_store) == [{"job_id": JOB_ID, "title": payload["title"]}]
-    assert await job_store.load(UUID(JOB_ID)) is not None
-    assert disk.read_bytes() == persisted
-    assert (await client.get(f"{JOB_URL}/review-export")).content == response.content
+
+async def test_individual_iri_only_class_exports_null_label(client, job_store, monkeypatch, review_seed_dir):
+    from tests.test_review_set_writes import get_layer_tag
+
+    def remove_label(job):
+        job.result.individuals[0].alternates[0].folio_label = None
+        return True
+
+    monkeypatch.setattr(settings, "review_sets_enabled", True)
+    monkeypatch.setattr(enrich, "_job_store", job_store)
+    await seed_review_sets(job_store)
+    await job_store.update(UUID(JOB_ID), remove_label)
+    tag = await get_layer_tag(client, "individuals")
+    route = f"{JOB_URL}/individuals/{tag['id']}"
+    swapped = await client.post(f"{route}/swap", json={
+        **layer_precondition(tag, "individuals"), "candidate_id": swap_target(tag, "individuals"),
+    })
+    assert swapped.status_code == 200
+    confirmed = await client.post(f"{route}/confirm", json=layer_precondition(swapped.json()["annotation"], "individuals"))
+    assert confirmed.status_code == 200
+    exported = await client.get(f"{JOB_URL}/review-export")
+    assert exported.status_code == 200
+    row = next(row for row in exported.json()["tags"] if row["tag_id"] == tag["id"])
+    assert row["reviewer_verdict"] == "confirmed"
+    assert row["final_concept_iri"] == tag["alternates"][0]["folio_iri"]
+    assert row["final_concept_label"] is None
 
 
 @pytest.mark.parametrize("layer,tag_id", [

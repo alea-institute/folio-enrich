@@ -94,9 +94,15 @@ def require_review_sets_on() -> None:
         raise HTTPException(status_code=409, detail="Review sets are turned off")
 
 
+def require_review_candidates(job: Job) -> None:
+    if job.reimport_required:
+        raise HTTPException(status_code=409, detail="Re-import this review set")
+
+
 def require_review_job_write(job: Job, request: Request) -> None:
     if job.review_set:
         require_review_sets_on()
+        require_review_candidates(job)
         require_annotation_request(request)
 
 
@@ -105,7 +111,7 @@ def review_capability(job: Job, request: Request) -> ReviewCapability | None:
         return None
     enabled = settings.review_sets_enabled
     can_write = False
-    if enabled:
+    if enabled and not job.reimport_required:
         try:
             require_annotation_request(request, for_same_origin_write=True)
         except HTTPException:

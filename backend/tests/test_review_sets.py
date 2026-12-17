@@ -199,22 +199,6 @@ async def test_seed_uuid_collision_logs_source_without_overwriting(tmp_path, mon
     assert any("b-second.json" in msg and JOB_ID in msg for msg in caplog.messages)
 
 
-async def test_seed_records_legacy_source_without_losing_review_verdict(tmp_path):
-    from app.services.review_sets import seed_review_sets
-
-    payload = json.loads(SET.read_text())
-    legacy = Job.model_validate(payload["cache"]["job"])
-    legacy.review_set = payload["title"]
-    legacy.result.annotations[0].reviewer_verdict = "confirmed"
-    store = JobStore(tmp_path)
-    await store.save(legacy)
-
-    assert await seed_review_sets(store) == [{"job_id": JOB_ID, "title": payload["title"]}]
-    migrated = await store.load(legacy.id)
-    assert migrated.review_set_source == SET.name
-    assert migrated.result.annotations[0].reviewer_verdict == "confirmed"
-
-
 @pytest.mark.parametrize(("field", "value"), [
     ("annotations.0.id", ""),
     ("annotations.0.id", "."),

@@ -387,10 +387,11 @@ def _dismiss_annotation(ann: Annotation, now: str, *, bulk: bool = False) -> Non
     ))
 
 
-def _restore_annotation(ann: Annotation) -> None:
+def _restore_annotation(ann: Annotation, *, preserve_feedback: bool = False) -> None:
     ann.state = "confirmed"
     ann.dismissed_at = None
-    ann.feedback = []
+    if not preserve_feedback:
+        ann.feedback = []
     ann.lineage.append(StageEvent(stage="user", action="user_restored", detail="Restored from dismissed state"))
 
 
@@ -430,7 +431,7 @@ async def apply_class_review(
             if ann.state != "rejected":
                 result.update(status="not_rejected", current_state=ann.state)
                 return False
-            _restore_annotation(ann)
+            _restore_annotation(ann, preserve_feedback=True)
             if ann.reviewer_verdict == "rejected":
                 ann.reviewer_verdict = "unreviewed"
             result.update(status="restored", annotation_id=annotation_id)

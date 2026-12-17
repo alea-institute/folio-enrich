@@ -853,3 +853,43 @@ async def test_review_feedback_tracks_same_surface_candidates_separately(seeded_
             for item in second.json()["annotation"]["feedback"]} == expected
     entries = await feedback._feedback_store.list_all()
     assert {entry.candidate_id: entry.comment for entry in entries} == expected
+
+
+async def test_candidate_note_blur_is_independent_of_verdicts_and_restore_preserves_notes(seeded_reviews, client):
+    route = f"{JOB_URL}/annotations/force"
+    feedback_route = f"{JOB_URL}/feedback"
+
+    async def save_feedback(tag, comment, *, note_only=False, omit_revision=False):
+        expected = review_precondition(tag)
+        if omit_revision:
+            del expected["review_revision"]
+        response = await client.post(feedback_route, json={
+            "annotation_id": "force", "rating": "up", "comment": comment, "note_only": note_only, **expected,
+        })
+        assert response.status_code == 201, response.text
+        return response.json()["annotation"]
+
+    async def verdict(tag, action, **extra):
+        response = await client.post(f"{route}/{action}", json={**review_precondition(tag), **extra})
+        assert response.status_code == 200, response.text
+        return response.json()["annotation"]
+
+    rated = await save_feedback(await get_tag(client), "Original note")
+    edited = await save_feedback(rated, "Blur before confirm", note_only=True, omit_revision=True)
+    assert edited["review_revision"] == rated["review_revision"]
+    confirmed = await verdict(rated, "confirm")
+    assert confirmed["feedback"][0]["comment"] == "Blur before confirm"
+
+    swapped = await verdict(confirmed, "swap", candidate_id=swap_target(confirmed, "annotations"))
+    edited = await save_feedback(rated, "Blur after swap", note_only=True)
+    assert edited["review_revision"] == swapped["review_revision"]
+    old_id = rated["concepts"][0]["candidate_id"]
+    new_id = swapped["concepts"][0]["candidate_id"]
+    assert edited["feedback"][0]["review_primary"]["candidate_id"] == old_id
+    assert edited["concepts"][0]["candidate_id"] == new_id
+
+    alternate = await save_feedback(swapped, "Alternate note")
+    restored = await verdict(await verdict(alternate, "reject"), "restore")
+    expected = {old_id: "Blur after swap", new_id: "Alternate note"}
+    assert {item["review_primary"]["candidate_id"]: item["comment"] for item in restored["feedback"]} == expected
+    assert {entry.candidate_id: entry.comment for entry in await feedback._feedback_store.list_all()} == expected

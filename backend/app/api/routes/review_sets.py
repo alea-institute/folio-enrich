@@ -11,6 +11,7 @@ from app.api.review_access import (
     ReviewPrecondition,
     advance_review_revision,
     check_review_precondition,
+    require_review_candidates,
     require_review_job_write,
     review_swap_index,
 )
@@ -161,17 +162,18 @@ for layer in ("properties", "individuals"):
 
 
 class ReviewFeedbackRequest(JobFeedbackRequest, ReviewPrecondition):
-    pass
+    note_only: bool = False
 
 
 @router.post("/enrich/{job_id}/feedback", status_code=201)
 async def submit_review_feedback(job_id: UUID, request: Request, req: ReviewFeedbackRequest) -> dict:
-    return await save_job_feedback(job_id, req, request, get_job_store(), expected=req)
+    return await save_job_feedback(job_id, req, request, get_job_store(), expected=req, note_only=req.note_only)
 
 
 @router.get("/enrich/{job_id}/review-export")
 async def export_review(job_id: UUID) -> JSONResponse:
     job = await load_job_or_404(job_id)
+    require_review_candidates(job)
     identity = {
         "job_id": str(job.id),
         "document_id": str(
@@ -234,10 +236,11 @@ async def export_review(job_id: UUID) -> JSONResponse:
         ))
     for tag in job.result.individuals:
         link = tag.primary_class_link
+        label = (link.folio_label or None) if link else "No class"
+        if not job.review_set:
+            label = (link.folio_label if link else None) or tag.name
         tags.append(row(
-            tag, "individual", link.folio_iri if link else None,
-            (link.folio_label or tag.name) if link else ("No class" if job.review_set else tag.name),
-            original_record(tag),
+            tag, "individual", link.folio_iri if link else None, label, original_record(tag),
         ))
     tags.sort(key=lambda tag: tag["span"]["start"])
     return JSONResponse(
