@@ -29,11 +29,15 @@ const insights = {
 function expectation(annotation, layer = 'annotations') {
   const primary = layer === 'annotations' ? annotation.concepts[0]
     : layer === 'properties' ? annotation : annotation.class_links[0];
-  const { folio_iri = null, folio_label = null } = primary;
-  const concept_text = primary.concept_text ?? annotation.property_text ?? annotation.mention_text;
   return {
+    layer,
     review_revision: annotation.review_revision ?? 0,
-    expected_primary: { folio_iri, folio_label, concept_text },
+    expected_primary: primary ? {
+      folio_iri: primary.folio_iri ?? null,
+      folio_label: primary.folio_label ?? null,
+      concept_text: primary.concept_text ?? annotation.property_text ?? annotation.mention_text,
+      ...(layer === 'individuals' ? { annotation_id: primary.annotation_id ?? null } : {}),
+    } : null,
   };
 }
 
@@ -52,6 +56,24 @@ async function openFixture(browser, scenario) {
     };
   }
   const force = job.result.annotations.find(tag => tag.id === 'force');
+  if (scenario === 'layerIdentityAndRendering') {
+    const [property] = job.result.properties;
+    property.id = force.id;
+    property.alternates[0].folio_label = 'constructor';
+    const [individual] = job.result.individuals;
+    individual.class_links.push({
+      folio_iri: 'https://example.org/review/secondary', folio_label: 'Secondary class', confidence: 0.99,
+    });
+    individual.alternates[0].confidence = 0.1;
+  }
+  if (scenario === 'unlinkedIndividual') job.result.individuals[0].class_links = [];
+  if (scenario === 'feedbackSnapshots') {
+    const [individual] = job.result.individuals;
+    Object.assign(individual.class_links[0], {
+      annotation_id: force.id, folio_iri: force.concepts[0].folio_iri, folio_label: force.concepts[0].folio_label,
+    });
+    force.feedback = [{ rating: 'up', comment: 'Initial note' }];
+  }
   if (scenario === 'importedStrings') {
     force.id = oddTagId;
     const person = job.result.individuals[0];
@@ -93,6 +115,26 @@ async function openFixture(browser, scenario) {
     }
     if (url.pathname === origin) return json(job);
     if (url.pathname === '/feedback/insights/' + job.id) return json(insights);
+    if (url.pathname === origin + '/feedback') {
+      assert.equal(scenario, 'feedbackSnapshots');
+      assert.equal(route.request().method(), 'POST');
+      const { annotation_id, rating, comment, ...expected } = route.request().postDataJSON();
+      assert.equal(annotation_id, 'force');
+      if (rating === 'down') {
+        assert.deepEqual(expected, expectation(force));
+        force.review_revision = (force.review_revision ?? 0) + 1;
+        force.feedback = [{ rating: 'up', comment: 'Updated elsewhere' }];
+        return route.fulfill({ status: 409, json: { detail: 'This tag changed. Review the current tag and try again.' } });
+      }
+      assert.deepEqual(expected, expectation(force));
+      if (comment === 'Queued note') {
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      force.review_revision = (force.review_revision ?? 0) + 1;
+      force.feedback = [{ rating, comment, review_primary: expected.expected_primary, review_revision: expected.review_revision }];
+      writes.push([annotation_id, 'feedback', expected.review_revision, comment]);
+      return route.fulfill({ status: 201, json: { annotation: force } });
+    }
     if (/^\/(properties|individuals)\//.test(url.pathname.slice(origin.length))) {
       assert.equal(route.request().method(), 'POST');
       const [layer, id, action] = url.pathname.slice(origin.length + 1).split('/');
@@ -104,16 +146,20 @@ async function openFixture(browser, scenario) {
       if (action === 'swap') {
         assert.equal(index, 1);
         const [alternate] = tag.alternates;
-        const { folio_label, folio_iri } = layer === 'properties' ? tag : tag.class_links[0];
-        tag.alternates[0] = { folio_label, folio_iri };
-        if (layer === 'properties') Object.assign(tag, alternate);
-        else tag.class_links[0] = { folio_label: alternate.folio_label, folio_iri: alternate.folio_iri };
+        if (layer === 'properties') {
+          const { folio_label, folio_iri } = tag;
+          tag.alternates[0] = { folio_label, folio_iri };
+          Object.assign(tag, alternate);
+        } else {
+          tag.alternates[0] = tag.class_links[0] ?? null;
+          tag.class_links.splice(0, Number(tag.class_links.length > 0), ...(alternate ? [alternate] : []));
+        }
       }
       tag.review_revision = (tag.review_revision ?? 0) + 1;
       tag.reviewer_verdict = { swap: 'swapped', confirm: 'confirmed', reject: 'rejected', restore: 'unreviewed' }[action];
       if (action === 'restore') delete tag.state;
       else tag.state = action === 'reject' ? 'rejected' : 'confirmed';
-      writes.push([id, action]);
+      writes.push(scenario === 'layerIdentityAndRendering' ? [layer, id, action] : [id, action]);
       return json({ annotation: tag });
     }
     if (url.pathname.startsWith(origin + '/annotations/')) {
@@ -171,7 +217,7 @@ async function openFixture(browser, scenario) {
         return route.fulfill({ status: 409, json: { detail: 'This tag changed. Review the current tag and try again.' } });
       }
       assert.deepEqual(precondition, expectation(annotation));
-      writes.push([id, action]);
+      writes.push(scenario === 'feedbackSnapshots' ? [id, action, precondition.review_revision] : [id, action]);
       if (action === 'promote') {
         assert.ok(index > 0 && index < annotation.concepts.length);
         if (scenario === 'sameLabelConflict') {
@@ -192,6 +238,14 @@ async function openFixture(browser, scenario) {
     if (url.pathname === '/settings/providers') return json({ providers: {}, current: {} });
     if (url.pathname === '/settings/known-models') return json({ models: {} });
     if (url.pathname === '/concepts/batch') return json({});
+    if (['layerIdentityAndRendering', 'feedbackSnapshots'].includes(scenario) && url.pathname === '/concepts/_') {
+      const iri = url.searchParams.get('iri');
+      const candidates = [
+        ...force.concepts, ...job.result.individuals[0].class_links, ...job.result.individuals[0].alternates,
+      ];
+      const candidate = candidates.find(value => value?.folio_iri === iri);
+      if (candidate) return json({ iri, label: candidate.folio_label, definition: 'Detail for ' + candidate.folio_label });
+    }
     return route.fulfill({ status: 404, json: {} });
   });
   return { page, errors, writes, job, releaseCatalog };
@@ -566,15 +620,97 @@ async function reviewAccess(page, writes) {
   await page.locator('#propositionAnnotationTokenInput:focus').waitFor();
 }
 
+async function layerIdentityAndRendering(page, writes) {
+  await page.goto(base + '/?job=' + fixture.cache.job.id);
+  const queue = page.locator('#reviewQueue');
+  const selection = queue.locator('#reviewQueueSelection');
+  const property = page.locator('#annotatedText .property-span[data-prop-id="force"]');
+  const person = page.locator('#annotatedText .individual-span[data-ind-id="vale"]');
+  await property.click();
+  await page.locator('#tooltip').getByText('Claims', { exact: true }).waitFor();
+  await selection.getByText('Property', { exact: true }).waitFor();
+  await property.and(page.locator('.review-queue-tag')).waitFor();
+  assert.equal(await page.locator('#annotatedText .annotation-span[data-ann-id="force"].review-queue-tag').count(), 0);
+  await queue.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await selection.getByText('Individual', { exact: true }).waitFor();
+  assert.deepEqual(writes, [['properties', 'force', 'confirm']]);
+  await queue.getByRole('button', { name: 'Next tag' }).click();
+  await selection.getByText('Documentary Evidence', { exact: true }).waitFor();
+
+  const filter = queue.getByRole('combobox', { name: 'Tag layer' });
+  await filter.selectOption('properties');
+  await queue.getByRole('button', { name: 'Swap to constructor' }).click();
+  await selection.getByText('constructor', { exact: true }).waitFor();
+  assert.equal(await page.locator('#propertiesList .prop-text').textContent(), 'constructor');
+  await queue.getByRole('button', { name: 'Reject', exact: true }).click();
+  await property.and(page.locator('[data-state="rejected"]')).waitFor();
+  assert.match(await property.evaluate(el => getComputedStyle(el).textDecorationLine), /line-through/);
+
+  await filter.selectOption('individuals');
+  await queue.getByRole('button', { name: 'Swap to Public Official' }).click();
+  await selection.getByText('Public Official', { exact: true }).waitFor();
+  await person.click();
+  await page.locator('#tooltip .multi-pill').first().getByText('Public Official', { exact: true }).waitFor();
+  await page.locator('#detailInfo').getByText('Detail for Public Official', { exact: true }).waitFor();
+  await queue.getByRole('button', { name: 'Reject', exact: true }).click();
+  await person.and(page.locator('[data-state="rejected"]')).waitFor();
+  assert.match(await person.evaluate(el => getComputedStyle(el).textDecorationLine), /line-through/);
+}
+
+async function unlinkedIndividual(page, writes) {
+  await page.goto(base + '/?job=' + fixture.cache.job.id);
+  const queue = page.locator('#reviewQueue');
+  await queue.getByRole('combobox', { name: 'Tag layer' }).selectOption('individuals');
+  const selection = queue.locator('#reviewQueueSelection');
+  await selection.getByText('No class', { exact: true }).waitFor();
+  await queue.getByRole('button', { name: 'Swap to Public Official' }).click();
+  await selection.getByText('Public Official', { exact: true }).waitFor();
+  await queue.getByRole('button', { name: 'Swap to No class' }).click();
+  await selection.getByText('No class', { exact: true }).waitFor();
+  assert.deepEqual(writes, [['vale', 'swap'], ['vale', 'swap']]);
+}
+
+async function feedbackSnapshots(page, writes) {
+  await page.goto(base + '/?job=' + fixture.cache.job.id);
+  const queue = page.locator('#reviewQueue');
+  const notes = page.locator('#detailNotes');
+  const classSpan = page.locator('#annotatedText .annotation-span[data-ann-id="force"]').first();
+  await classSpan.click();
+  const down = notes.getByRole('button', { name: 'Thumbs down' });
+  await down.focus();
+  await page.keyboard.press('Enter');
+  await queue.getByRole('alert').getByText(/This tag changed/).waitFor();
+  await notes.locator('[data-feedback-rating="down"]:focus').waitFor();
+
+  await notes.locator('#detailFeedbackNote').fill('Queued note');
+  await queue.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await queue.getByRole('status').filter({ hasText: '1 of 6 reviewed' }).waitFor();
+  assert.deepEqual(writes, [['force', 'feedback', 1, 'Queued note'], ['force', 'confirm', 2]]);
+
+  await classSpan.click();
+  await queue.getByRole('button', { name: 'Swap to Civil Rights Claim' }).click();
+  await classSpan.and(page.locator('[data-label="Civil Rights Claim"]')).waitFor();
+  await notes.getByRole('button', { name: 'Thumbs up', pressed: false }).waitFor();
+  assert.equal(await notes.locator('#detailFeedbackNote').inputValue(), '');
+  await page.locator('#annotatedText .individual-span[data-ind-id="vale"]').click();
+  await page.locator('#detailInfo').getByText('Detail for Excessive Force Claim', { exact: true }).waitFor();
+  assert.equal(await notes.getByRole('button', { name: 'Thumbs up' }).count(), 0);
+  assert.equal(await notes.locator('#detailFeedbackNote').count(), 0);
+  assert.deepEqual(writes, [
+    ['force', 'feedback', 1, 'Queued note'], ['force', 'confirm', 2], ['force', 'promote', 3],
+  ]);
+}
+
 const scenarios = {
   reviewSet, legacyDemo, reviewDisabled, ordinaryJob, keyboardReview, keyboardLayerReview, importedStrings, reviewConflict,
   popoverConflict, sameLabelConflict, missingSwapConflict: sameLabelConflict,
   ambiguousSwapConflict: sameLabelConflict, iriLessSwapConflict: sameLabelConflict,
   reviewAccess, reviewReadOnly, insightsLineage,
   catalogFailed: directJobWithoutCatalog, catalogPending: directJobWithoutCatalog,
+  layerIdentityAndRendering, unlinkedIndividual, feedbackSnapshots,
 };
 
-function checkLayerQueueSetup(html, job) {
+function checkLayerQueueSetup(html, job, scenario) {
   const nodes = new Map();
   const rendered = vm.createContext({
     currentJob: job,
@@ -596,17 +732,34 @@ function checkLayerQueueSetup(html, job) {
           addEventListener(_event, handler) { this.change = handler; },
           focus: () => {},
           querySelector: () => null,
+          querySelectorAll: () => [],
+          scrollIntoView() {},
+          closest() { return this; },
+          getBoundingClientRect: () => ({ top: 0, bottom: 10 }),
         });
         return nodes.get(id);
       },
     },
   });
-  const code = html.slice(html.indexOf('function reviewConceptLabel('), html.indexOf('function showReviewTagPopover('));
+  const code = html.slice(html.indexOf('function primaryIndividualClass('), html.indexOf('function showReviewTagPopover('));
   vm.runInContext(code + '\nrenderReviewQueue();', rendered);
   const filter = nodes.get('reviewLayerFilter');
   assert.equal(filter.innerHTML, '<option value="all">All (6)</option><option value="annotations">Class (4)</option>'
     + '<option value="properties">Property (1)</option><option value="individuals">Individual (1)</option>');
   const host = nodes.get('reviewQueueCurrent');
+  if (scenario === 'layerIdentityAndRendering') {
+    vm.runInContext('selectReviewQueueTag(null, accumulatedProperties[0], "properties", false)', rendered);
+    assert.match(host.innerHTML, /chip-label">Claims/);
+    assert.match(host.innerHTML, /data-review-tag="force" data-review-layer="properties"/);
+    vm.runInContext('stepReviewQueue(1)', rendered);
+    assert.match(host.innerHTML, /chip-label">Police Officer/);
+    const propertiesCode = html.slice(html.indexOf('function renderPropertiesTab('), html.indexOf('let PROPOSITION_TYPES'));
+    vm.runInContext(propertiesCode + `
+      renderPropertiesTab([{ ...accumulatedProperties[0], folio_label: 'constructor' }]);
+    `, rendered);
+    assert.match(nodes.get('propertiesList').innerHTML, /prop-text">constructor/);
+    return;
+  }
   const selectNext = () => vm.runInContext('stepReviewQueue(1)', rendered);
   for (const label of ['Excessive Force Claim', 'Claims', 'Police Officer', 'Documentary Evidence', 'Complaint', 'Witness']) {
     assert.ok(host.innerHTML.includes('chip-label">' + label + '</strong>'), label);
@@ -622,6 +775,52 @@ function checkLayerQueueSetup(html, job) {
   filter.change({ target: { value: 'individuals' } });
   assert.match(host.innerHTML, /Police Officer/);
   assert.equal(nodes.get('reviewQueueProgress').textContent, '0 of 1 reviewed');
+}
+
+async function checkFeedbackSetup(html, job, request, writes) {
+  const displayed = structuredClone(job);
+  const tag = displayed.result.annotations.find(tag => tag.id === 'force');
+  const button = { dataset: { feedbackRating: 'up' }, addEventListener(event, handler) { this[event] = handler; } };
+  const note = { value: 'Queued note', addEventListener(event, handler) { this[event] = handler; } };
+  const notes = {
+    querySelectorAll() { return this.innerHTML.includes('data-feedback-rating') ? [button] : []; },
+  };
+  const rendered = vm.createContext({
+    currentJob: displayed, displayed: tag, API: base, window: {},
+    _annotationDataById: { force: tag }, _noteCache: {},
+    isReviewSet: () => true, canWriteCurrentJob: () => true,
+    setReviewQueueNotice: () => {}, updateReviewedTag: () => {},
+    localStorage: { getItem: () => '' },
+    escapeHtml: String, escapeAttr: String,
+    fetch: async (url, { method, body }) => {
+      const reply = await request(new URL(url).pathname, method, JSON.parse(body));
+      return { status: reply.status, ok: (reply.status ?? 200) < 400, json: async () => reply.json };
+    },
+    document: {
+      getElementById(id) {
+        if (id === 'detailNotes') return notes;
+        if (id === 'detailConceptNote') return { addEventListener() {} };
+        if (id === 'detailFeedbackNote' && notes.innerHTML.includes('id="detailFeedbackNote"')) return note;
+        return null;
+      },
+    },
+  });
+  const section = (start, end) => html.slice(html.indexOf(start), html.indexOf(end, html.indexOf(start)));
+  vm.runInContext([
+    section('function primaryIndividualClass(', 'function reviewEvidence('),
+    'const reviewWrites = new WeakMap();',
+    section('function saveTagReview(', 'async function refreshReviewedTagConflict('),
+    section('function submitReviewFeedback(', 'async function submitFeedback('),
+    section('function renderDetailNotes(', 'function saveDetailNote('),
+  ].join('\n'), rendered);
+
+  vm.runInContext('renderDetailNotes(displayed.concepts[1].folio_iri, displayed.id)', rendered);
+  assert.doesNotMatch(notes.innerHTML, /data-feedback-rating|detailFeedbackNote/);
+  vm.runInContext('renderDetailNotes(displayed.concepts[0].folio_iri, displayed.id)', rendered);
+  assert.match(notes.innerHTML, /data-feedback-rating="up" aria-pressed="true"/);
+  note.blur({ relatedTarget: null });
+  await vm.runInContext('saveTagReview(displayed, "confirm")', rendered);
+  assert.deepEqual(writes, [['force', 'feedback', 1, 'Queued note'], ['force', 'confirm', 2]]);
 }
 
 async function checkSetups() {
@@ -674,7 +873,7 @@ async function checkSetups() {
       assert.equal((await request('/feedback/insights/' + job.id)).json.recent_feedback[0].lineage[1].action, lineageAction);
     }
     if (scenario === 'keyboardLayerReview') {
-      checkLayerQueueSetup(html, job);
+      checkLayerQueueSetup(html, job, scenario);
       const [property] = job.result.properties;
       const [individual] = job.result.individuals;
       const propertyRoute = origin + '/properties/' + property.id;
@@ -684,12 +883,40 @@ async function checkSetups() {
       });
       assert.equal(swapped.json.annotation.folio_label, 'Asserted');
       for (const action of ['reject', 'restore', 'confirm']) {
-        const saved = await request(individualRoute + '/' + action, 'POST', expectation(individual, 'individuals'));
-        assert.equal(saved.json.annotation.review_revision, individual.review_revision);
+        const expected = expectation(individual, 'individuals');
+        const saved = await request(individualRoute + '/' + action, 'POST', expected);
+        assert.equal(saved.json.annotation.review_revision, expected.review_revision + 1);
       }
       assert.deepEqual(writes, [
         ['claim-property', 'swap'], ['vale', 'reject'], ['vale', 'restore'], ['vale', 'confirm'],
       ]);
+    }
+    if (scenario === 'layerIdentityAndRendering') {
+      checkLayerQueueSetup(html, job, scenario);
+      const [property] = job.result.properties;
+      const force = job.result.annotations.find(tag => tag.id === property.id);
+      const saved = await request(origin + '/properties/force/confirm', 'POST', expectation(property, 'properties'));
+      assert.equal(saved.json.annotation.reviewer_verdict, 'confirmed');
+      assert.equal(force.reviewer_verdict, undefined);
+      assert.deepEqual(writes, [['properties', 'force', 'confirm']]);
+    }
+    if (scenario === 'unlinkedIndividual') {
+      const [person] = job.result.individuals;
+      const swap = () => request(origin + '/individuals/vale/swap', 'POST', {
+        ...expectation(person, 'individuals'), concept_index: 1,
+      });
+      assert.equal(expectation(person, 'individuals').expected_primary, null);
+      assert.deepEqual((await swap()).json.annotation.alternates, [null]);
+      assert.deepEqual((await swap()).json.annotation.class_links, []);
+    }
+    if (scenario === 'feedbackSnapshots') {
+      const force = job.result.annotations.find(tag => tag.id === 'force');
+      const feedback = (rating, comment) => request(origin + '/feedback', 'POST', {
+        annotation_id: 'force', rating, comment, ...expectation(force),
+      });
+      assert.equal((await feedback('down', 'Initial note')).status, 409);
+      await checkFeedbackSetup(html, job, request, writes);
+      assert.equal(force.review_revision, 3);
     }
     if (job.review_capability?.can_write) {
       const id = scenario === 'importedStrings' ? oddTagId : scenario === 'popoverConflict' ? 'overlap' : 'force';

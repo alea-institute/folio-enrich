@@ -5,18 +5,15 @@ from pydantic import BaseModel
 
 from app.api.auth import require_annotation_request
 from app.config import settings
-from app.models.annotation import Annotation, Individual, PropertyAnnotation
+from app.models.annotation import (
+    MAX_REVIEW_REVISION, Annotation, CandidateIdentity, Individual, PropertyAnnotation, ReviewRevision,
+)
 from app.models.job import Job
 
 
-class CandidateIdentity(BaseModel):
-    folio_iri: str | None
-    folio_label: str | None
-    concept_text: str
-
-
 class ReviewPrecondition(BaseModel):
-    review_revision: int | None = None
+    layer: Literal["annotations", "properties", "individuals"] | None = None
+    review_revision: ReviewRevision | None = None
     expected_primary: CandidateIdentity | None = None
 
 
@@ -27,10 +24,12 @@ def review_primary(tag: Annotation | PropertyAnnotation | Individual) -> Candida
         return CandidateIdentity(
             folio_iri=tag.folio_iri, folio_label=tag.folio_label, concept_text=tag.property_text,
         )
-    link = tag.class_links[0] if tag.class_links else None
+    link = tag.primary_class_link
+    if link is None:
+        return None
     return CandidateIdentity(
-        folio_iri=link.folio_iri if link else None, folio_label=link.folio_label if link else None,
-        concept_text=tag.mention_text,
+        folio_iri=link.folio_iri, folio_label=link.folio_label,
+        concept_text=tag.mention_text, annotation_id=link.annotation_id,
     )
 
 
@@ -42,9 +41,27 @@ def check_review_precondition(
     tag: Annotation | PropertyAnnotation | Individual, expected: ReviewPrecondition | None,
 ) -> None:
     primary = review_primary(tag)
-    if (primary is None or expected is None or expected.review_revision != tag.review_revision
-            or expected.expected_primary != primary):
+    if isinstance(tag, Annotation):
+        layer = "annotations"
+    elif isinstance(tag, PropertyAnnotation):
+        layer = "properties"
+    else:
+        layer = "individuals"
+    if (
+        expected is None
+        or expected.review_revision != tag.review_revision
+        or expected.layer not in (None, layer)
+        or "expected_primary" not in expected.model_fields_set
+        or expected.expected_primary != primary
+        or (primary is None and layer == "annotations")
+    ):
         raise review_conflict()
+
+
+def advance_review_revision(tag: Annotation | PropertyAnnotation | Individual) -> None:
+    if tag.review_revision >= MAX_REVIEW_REVISION:
+        raise HTTPException(status_code=409, detail="This tag reached the review revision limit.")
+    tag.review_revision += 1
 
 
 async def displayed_review_precondition(request: Request) -> ReviewPrecondition | None:

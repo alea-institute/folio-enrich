@@ -18,6 +18,7 @@ FRONTEND = BACKEND.parent / "frontend"
     "popoverConflict", "reviewAccess", "insightsLineage", "reviewDisabled",
     "sameLabelConflict", "missingSwapConflict", "ambiguousSwapConflict",
     "iriLessSwapConflict", "ordinaryJob", "catalogFailed", "catalogPending", "reviewReadOnly",
+    "layerIdentityAndRendering", "unlinkedIndividual", "feedbackSnapshots",
 ])
 def test_review_set_browser(scenario):
     node = shutil.which("node")

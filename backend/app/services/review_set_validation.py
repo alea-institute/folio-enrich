@@ -3,11 +3,12 @@
 import math
 import re
 
+from app.models.annotation import MAX_REVIEW_REVISION
 from app.services.web_formats import HEX_COLOR, http_url
 
 _TAG_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _TAG_COLLECTIONS = {"annotations", "properties", "individuals"}
-_CONCEPT_COLLECTIONS = {"concepts", "review_original_concepts", "alternates", "review_original_candidates"}
+_CONCEPT_COLLECTIONS = {"concepts", "alternates"}
 _ID_REFERENCES = {
     "annotation_id", "entity_id", "concept_id", "property_id", "individual_id", "authority_individual_id",
 }
@@ -72,9 +73,16 @@ def validate_seed_fields(record: dict) -> None:
                 raise ValueError(f"{field}.id: duplicate ID")
             seen_ids.add(tag_id)
 
+        if tag:
+            value.pop("review_original_candidates", None)
+            value.pop("review_original_concepts", None)
+
         for key, item in list(value.items()):
             location = f"{field}.{key}" if field else key
-            if collection in {"lineage", "_lineage_events", "_lineage_event"} and key in _LINEAGE_VALUES:
+            if tag and key == "review_revision":
+                if type(item) is not int or not 0 <= item <= MAX_REVIEW_REVISION:
+                    raise ValueError(f"{location}: expected a nonnegative JavaScript-safe integer")
+            elif collection in {"lineage", "_lineage_events", "_lineage_event"} and key in _LINEAGE_VALUES:
                 if not isinstance(item, str) or item not in _LINEAGE_VALUES[key]:
                     value[key] = ""
             elif key in _LINK_IRIS or key in {"url", "uri"} or key.endswith(("_url", "_uri")):

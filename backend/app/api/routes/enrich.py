@@ -14,6 +14,7 @@ from app.api.auth import require_annotation_request
 from app.api.review_access import (
     ReviewCapability,
     ReviewPrecondition,
+    advance_review_revision,
     check_review_precondition,
     displayed_review_precondition,
     require_review_job_write,
@@ -333,8 +334,6 @@ class CascadePromoteRequest(BaseModel):
 
 def _promote_class_tag(ann: Annotation, index: int, *, review_set: bool, cascade: bool = False) -> None:
     if review_set:
-        if ann.review_original_concepts is None:
-            ann.review_original_concepts = [concept.model_copy(deep=True) for concept in ann.concepts]
         ann.reviewer_verdict = "swapped"
         ann.state = "confirmed"
         ann.dismissed_at = None
@@ -436,7 +435,7 @@ async def apply_class_review(
             if ann.reviewer_verdict == "rejected":
                 ann.reviewer_verdict = "unreviewed"
             result.update(status="restored", annotation_id=annotation_id)
-        ann.review_revision += 1
+        advance_review_revision(ann)
         result["annotation"] = ann
         return True
 
@@ -497,7 +496,7 @@ async def cascade_promote(job_id: UUID, req: CascadePromoteRequest, request: Req
         for ann, index in targets:
             _promote_class_tag(ann, index, review_set=bool(job.review_set), cascade=True)
             if job.review_set:
-                ann.review_revision += 1
+                advance_review_revision(ann)
             updated += 1
         return updated > 0
 
@@ -595,7 +594,7 @@ async def bulk_reject_annotations(job_id: UUID, req: BulkRejectRequest, request:
             _dismiss_annotation(ann, now, bulk=True)
             if review_set:
                 ann.reviewer_verdict = "rejected"
-                ann.review_revision += 1
+                advance_review_revision(ann)
             rejected_ids.append(ann.id)
         return bool(rejected_ids)
 

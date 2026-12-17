@@ -14,10 +14,12 @@ from pydantic import BaseModel
 from app.api.auth import require_admin_fail_closed
 from app.api.review_access import (
     ReviewPrecondition,
+    advance_review_revision,
     check_review_precondition,
     displayed_review_precondition,
     require_review_job_write,
     require_review_sets_on,
+    review_conflict,
 )
 from app.config import settings
 from app.models.annotation import Annotation, FeedbackItem
@@ -41,8 +43,12 @@ class JobFeedbackRequest(BaseModel):
     comment: str = ""
 
 
-class FeedbackRequest(JobFeedbackRequest):
+class FeedbackRequest(BaseModel):
     job_id: str
+    annotation_id: str
+    rating: str
+    stage: str | None = None
+    comment: str = ""
 
 
 VALID_RATINGS = ("up", "down", "dismissed")
@@ -65,7 +71,7 @@ async def upsert_feedback_for_annotation(
 
 def _upsert_feedback(
     job_id: str, annotation: Annotation, rating: str, stage: str | None, comment: str,
-    *, review_set: bool = False,
+    *, review_snapshot: ReviewPrecondition | None = None,
 ) -> str:
     now = datetime.now(timezone.utc).isoformat()
     concept = annotation.concepts[0] if annotation.concepts else None
@@ -75,10 +81,10 @@ def _upsert_feedback(
         existing.rating = rating
         if stage:
             existing.stage = stage
-        if comment or review_set:
+        if comment or review_snapshot is not None:
             existing.comment = comment
         existing.created_at = now
-        if not review_set:
+        if review_snapshot is None:
             _feedback_store.save_entry(existing)
             return existing.id
 
@@ -96,7 +102,7 @@ def _upsert_feedback(
         lineage=[e.model_dump() for e in annotation.lineage],
         created_at=now,
     )
-    if review_set:
+    if review_snapshot is not None:
         entry.folio_iri = concept.folio_iri if concept else None
         entry.folio_label = concept.folio_label if concept else None
         entry.lineage = [event.model_dump() for event in annotation.lineage]
@@ -109,6 +115,8 @@ def _upsert_feedback(
         stage=entry.stage,
         comment=entry.comment,
         created_at=now,
+        review_primary=review_snapshot.expected_primary if review_snapshot else None,
+        review_revision=review_snapshot.review_revision if review_snapshot else None,
     )]
 
     return entry.id
@@ -127,7 +135,7 @@ async def submit_feedback(req: FeedbackRequest, request: Request) -> dict:
 
 
 async def save_job_feedback(
-    job_id: UUID | str, req: JobFeedbackRequest, request: Request, store: JobStore,
+    job_id: UUID | str, req: JobFeedbackRequest | FeedbackRequest, request: Request, store: JobStore,
     *, expected: ReviewPrecondition | None = None,
 ) -> dict:
     if req.rating not in VALID_RATINGS:
@@ -151,10 +159,14 @@ async def save_job_feedback(
 
         def update_feedback(current: Job) -> bool:
             require_review_job_write(current, request)
+            if expected is not None and expected.layer not in (None, "annotations"):
+                raise review_conflict()
             tag = _feedback_annotation(current, req.annotation_id)
             check_review_precondition(tag, expected)
-            entry_id = _upsert_feedback(str(job_id), tag, req.rating, req.stage, req.comment, review_set=True)
-            tag.review_revision += 1
+            advance_review_revision(tag)
+            entry_id = _upsert_feedback(
+                str(job_id), tag, req.rating, req.stage, req.comment, review_snapshot=expected,
+            )
             response.update(id=entry_id, status="saved", annotation=tag)
             return True
 

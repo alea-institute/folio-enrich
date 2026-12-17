@@ -9,6 +9,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.api.review_access import (
     ReviewPrecondition,
+    advance_review_revision,
     check_review_precondition,
     require_review_job_write,
 )
@@ -20,7 +21,7 @@ from app.api.routes.enrich import (
 )
 from app.api.routes.feedback import JobFeedbackRequest, save_job_feedback
 from app.config import settings
-from app.models.annotation import Annotation, Individual, IndividualClassLink, PropertyAnnotation, ReviewCandidate
+from app.models.annotation import Annotation, Individual, PropertyAnnotation, PropertyCandidate
 from app.models.job import Job
 
 
@@ -65,39 +66,20 @@ class LayerReviewRequest(ReviewPrecondition):
     concept_index: int | None = None
 
 
-def _primary_candidate(tag: PropertyAnnotation | Individual) -> ReviewCandidate:
+def _swap_candidate(tag: PropertyAnnotation | Individual, index: int) -> tuple[str | None, str | None]:
     if isinstance(tag, PropertyAnnotation):
-        primary, fallback = tag, tag.property_text
+        old_primary = tag.primary_candidate
+        chosen = tag.alternates[index]
+        tag.alternates[index] = old_primary
+        for field in PropertyCandidate.model_fields:
+            setattr(tag, field, getattr(chosen, field))
     else:
-        primary, fallback = (tag.class_links[0] if tag.class_links else None), tag.name
-    return ReviewCandidate(
-        folio_iri=primary.folio_iri if primary else None,
-        folio_label=(primary.folio_label if primary else None) or fallback,
-        folio_definition=primary.folio_definition if primary else None,
-        reason=tag.reason,
-        sources=tag.sources,
-    )
-
-
-def _swap_candidate(tag: PropertyAnnotation | Individual, index: int) -> None:
-    old_primary = _primary_candidate(tag)
-    if tag.review_original_candidates is None:
-        tag.review_original_candidates = [old_primary, *tag.alternates]
-    chosen = tag.alternates[index]
-    tag.alternates[index] = old_primary
-    tag.reason, tag.sources = chosen.reason, chosen.sources
-    if isinstance(tag, PropertyAnnotation):
-        tag.folio_iri, tag.folio_label, tag.folio_definition = (
-            chosen.folio_iri, chosen.folio_label, chosen.folio_definition,
-        )
-        # These fields describe the demoted property, so clear them on swap.
-        tag.folio_examples = tag.folio_alt_labels = None
-        tag.domain_iris, tag.range_iris = [], []
-        tag.inverse_of_iri = tag.inverse_of_label = tag.match_type = None
-    else:
-        tag.class_links[:1] = [IndividualClassLink(
-            folio_iri=chosen.folio_iri, folio_label=chosen.folio_label, folio_definition=chosen.folio_definition,
-        )]
+        old_primary = tag.primary_class_link
+        chosen = tag.alternates[index]
+        tag.alternates[index] = old_primary
+        tag.class_links[:int(old_primary is not None)] = [chosen] if chosen is not None else []
+        tag.review_no_primary_class = chosen is None and bool(tag.class_links)
+    return (chosen.folio_iri if chosen else None, old_primary.folio_iri if old_primary else None)
 
 
 def _layer_review_endpoint(layer: Layer, action: Action):
@@ -137,17 +119,14 @@ def _layer_review_endpoint(layer: Layer, action: Action):
                         return False
                     if index is None or not 1 <= index <= len(tag.alternates or []):
                         raise HTTPException(status_code=400, detail="Invalid concept_index")
-                    _swap_candidate(tag, index - 1)
+                    promoted, demoted = _swap_candidate(tag, index - 1)
                     tag.reviewer_verdict = "swapped"
-                    response.update(
-                        status="promoted", promoted_iri=_primary_candidate(tag).folio_iri,
-                        demoted_iri=tag.alternates[index - 1].folio_iri,
-                    )
+                    response.update(status="promoted", promoted_iri=promoted, demoted_iri=demoted)
                 else:
                     tag.reviewer_verdict = "confirmed"
                 tag.state = "confirmed"
                 tag.review_state_before_reject = None
-            tag.review_revision += 1
+            advance_review_revision(tag)
             response["annotation_id"] = tag.id
             return True
 
@@ -207,38 +186,34 @@ async def export_review(job_id: UUID) -> JSONResponse:
             "original_record": original,
         }
 
+    def original_record(tag: Annotation | PropertyAnnotation | Individual) -> dict:
+        if job.review_set:
+            candidates = tag.review_original_candidates or ()
+        elif isinstance(tag, Annotation):
+            candidates = tag.review_original_concepts or tag.concepts
+        else:
+            return tag.model_dump(mode="json", exclude={"reviewer_verdict"})
+        records = [candidate.model_dump(mode="json") if candidate is not None else None for candidate in candidates]
+        return {"primary": records[0] if records else None, "backups": records[1:]}
+
     tags = []
     for tag in job.result.annotations:
         final = tag.concepts[0] if tag.concepts else None
-        original = tag.review_original_concepts or tag.concepts
         tags.append(row(
             tag, "class", final.folio_iri if final else None,
             (final.folio_label or final.concept_text) if final else None,
-            {
-                "primary": original[0].model_dump(mode="json") if original else None,
-                "backups": [concept.model_dump(mode="json") for concept in original[1:]],
-            },
+            original_record(tag),
         ))
-    def original_layer_record(tag: PropertyAnnotation | Individual) -> dict:
-        if not job.review_set:
-            return tag.model_dump(mode="json", exclude={"reviewer_verdict"})
-        candidates = tag.review_original_candidates or [_primary_candidate(tag), *(tag.alternates or [])]
-        return {
-            "primary": candidates[0].model_dump(mode="json"),
-            "backups": [candidate.model_dump(mode="json") for candidate in candidates[1:]],
-        }
-
     for tag in job.result.properties:
         tags.append(row(
-            tag, "property", tag.folio_iri, tag.folio_label or tag.property_text,
-            original_layer_record(tag),
+            tag, "property", tag.folio_iri, tag.folio_label or tag.property_text, original_record(tag),
         ))
     for tag in job.result.individuals:
-        link = tag.class_links[0] if tag.class_links else None
+        link = tag.primary_class_link
         tags.append(row(
             tag, "individual", link.folio_iri if link else None,
-            (link.folio_label or tag.name) if link else tag.name,
-            original_layer_record(tag),
+            (link.folio_label or tag.name) if link else ("No class" if job.review_set else tag.name),
+            original_record(tag),
         ))
     tags.sort(key=lambda tag: tag["span"]["start"])
     return JSONResponse(

@@ -1,4 +1,5 @@
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
@@ -9,6 +10,7 @@ from httpx import ASGITransport, AsyncClient
 from app.main import app
 from app.api.routes import enrich, export, feedback
 from app.config import settings
+from app.models.annotation import Annotation, PropertyCandidate
 from app.storage.feedback_store import FeedbackStore
 from tests.test_review_sets import JOB_ID, JOB_URL, review_precondition
 
@@ -42,15 +44,19 @@ async def get_layer_tag(client, layer):
 
 
 def layer_precondition(tag, layer):
-    primary = tag if layer == "properties" else tag["class_links"][0]
+    primary = tag if layer == "properties" else next(iter(tag["class_links"]), None)
+    if tag.get("review_no_primary_class"):
+        primary = None
     surface_field = "property_text" if layer == "properties" else "mention_text"
     return {
+        "layer": layer,
         "review_revision": tag.get("review_revision", 0),
         "expected_primary": {
             "folio_iri": primary["folio_iri"],
             "folio_label": primary["folio_label"],
             "concept_text": tag[surface_field],
-        },
+            **({"annotation_id": primary["annotation_id"]} if layer == "individuals" else {}),
+        } if primary is not None else None,
     }
 
 
@@ -72,7 +78,7 @@ async def test_nested_property_swap_preserves_class_and_exports_original_candida
     assert swapped["folio_definition"] == "Expressed as a claim."
     assert swapped["reason"] == "Captures the asserting relation."
     assert swapped["sources"] == ["Model B"]
-    assert swapped["alternates"] == [{key: original[key] for key in ("folio_iri", "folio_label", "reason", "sources")}]
+    assert swapped["alternates"] == [PropertyCandidate.model_validate(original).model_dump(mode="json")]
     assert await get_tag(client) == original_class
 
     exported = (await client.get(f"{JOB_URL}/review-export")).json()
@@ -525,6 +531,8 @@ async def test_review_feedback_accepts_real_scoped_cookie_and_rejects_stale_side
         assert saved.json()["annotation"] == current
         assert current["review_revision"] == 1
         assert current["feedback"][0]["comment"] == "Current"
+        assert current["feedback"][0]["review_revision"] == payload["review_revision"]
+        assert current["feedback"][0]["review_primary"] == {**payload["expected_primary"], "annotation_id": None}
         stored = path.read_bytes()
         entries = await feedback._feedback_store.list_all()
         assert len(entries) == 1
@@ -551,7 +559,8 @@ async def test_review_feedback_accepts_real_scoped_cookie_and_rejects_stale_side
         assert current["feedback"][0]["comment"] == ""
 
         assert (await client.delete("/gold/access")).status_code == 204
-        assert (await client.post(route, json=payload)).status_code == 403
+        logged_out = {**payload, **review_precondition(current)}
+        assert (await client.post(route, json=logged_out, headers={"Origin": "https://test"})).status_code == 403
 
 
 @pytest.mark.parametrize("enabled", [True, False])
@@ -684,3 +693,80 @@ async def test_overlapping_verdict_writes_are_atomic_across_processes(seeded_rev
     saved = await get_tag(client)
     assert saved["review_revision"] == displayed["review_revision"] + 1
     assert saved["reviewer_verdict"] == "confirmed"
+
+
+async def test_legacy_class_revision_and_missing_feedback_response_bytes(client, job_store, monkeypatch):
+    # Captured using the annotation and feedback declarations at origin/main (2116502).
+    from tests.helpers import make_job
+
+    monkeypatch.setattr(enrich, "_job_store", job_store)
+    tag = Annotation(id="legacy", span={"start": 0, "end": 1, "text": "x"}, review_revision=3)
+    job = make_job(text="x")
+    job.result.annotations = [tag]
+    await job_store.save(job)
+
+    expected_tag = (
+        b'{"id":"legacy","span":{"start":0,"end":1,"text":"x","sentence_text":null},'
+        b'"concepts":[],"state":"preliminary","dismissed_at":null,"lineage":[],"feedback":[],"review_revision":3}'
+    )
+    persisted = json.loads((job_store.base_dir / f"{job.id}.json").read_bytes())
+    assert json.dumps(persisted["result"]["annotations"][0], separators=(",", ":")).encode() == expected_tag
+    legacy = await client.get(f"/enrich/{job.id}")
+    assert legacy.status_code == 200
+    assert expected_tag in legacy.content
+
+    response = await client.post("/feedback", json={})
+    assert response.status_code == 422
+    assert response.content == (
+        b'{"detail":[{"type":"missing","loc":["body","job_id"],"msg":"Field required","input":{}},'
+        b'{"type":"missing","loc":["body","annotation_id"],"msg":"Field required","input":{}},'
+        b'{"type":"missing","loc":["body","rating"],"msg":"Field required","input":{}}]}'
+    )
+
+
+async def test_stored_duplicate_id_review_writes_stay_in_their_layer(seeded_reviews, client):
+    job = await seeded_reviews.load(UUID(JOB_ID))
+    job.result.properties[0].id = "force"
+    await seeded_reviews.save(job)
+    class_before = await get_tag(client)
+    prop = (await client.get(JOB_URL)).json()["result"]["properties"][0]
+    response = await client.post(f"{JOB_URL}/properties/force/confirm", json=layer_precondition(prop, "properties"))
+    assert response.status_code == 200
+    assert response.json()["annotation"]["reviewer_verdict"] == "confirmed"
+    assert await get_tag(client) == class_before
+
+    for endpoint in (f"{JOB_URL}/feedback", "/feedback"):
+        wrong_layer = {"job_id": JOB_ID, "annotation_id": "force", "rating": "up",
+                       **review_precondition(class_before), "layer": "properties"}
+        assert (await client.post(endpoint, json=wrong_layer)).status_code == 409
+        assert await get_tag(client) == class_before
+        assert await feedback._feedback_store.list_all() == []
+
+
+@pytest.mark.parametrize("target", ["class", "property", "individual", "feedback"])
+async def test_review_revision_stops_at_js_safe_integer_without_side_effects(target, seeded_reviews, client):
+    job = await seeded_reviews.load(UUID(JOB_ID))
+    layer = {"class": "annotations", "property": "properties", "individual": "individuals",
+             "feedback": "annotations"}[target]
+    tags = getattr(job.result, layer)
+    tag = next(t for t in tags if t.id == LAYER_TAGS.get(layer, "force"))
+    tag.review_revision = 2**53 - 2
+    await seeded_reviews.save(job)
+    route = f"{JOB_URL}/{layer}/{tag.id}/confirm" if target != "feedback" else f"{JOB_URL}/feedback"
+
+    def payload(data):
+        if layer != "annotations":
+            return layer_precondition(data, layer)
+        expected = review_precondition(data)
+        return {**expected, "annotation_id": tag.id, "rating": "up"} if target == "feedback" else expected
+
+    response = await client.post(route, json=payload(tag.model_dump(mode="json")))
+    assert response.status_code == (201 if target == "feedback" else 200)
+    updated = response.json()["annotation"]
+    assert updated["review_revision"] == 2**53 - 1
+    stored = (seeded_reviews.base_dir / f"{JOB_ID}.json").read_bytes()
+    feedback_before = await feedback._feedback_store.list_all()
+    response = await client.post(route, json=payload(updated))
+    assert response.status_code == 409
+    assert (seeded_reviews.base_dir / f"{JOB_ID}.json").read_bytes() == stored
+    assert await feedback._feedback_store.list_all() == feedback_before

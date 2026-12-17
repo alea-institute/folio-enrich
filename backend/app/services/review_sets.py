@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 import logging
 
@@ -44,7 +45,14 @@ async def seed_review_sets(store: JobStore) -> list[dict[str, str]]:
             job.review_set_source = path.name
             job.status = JobStatus.COMPLETED
             job.post_job = None
-            job = Job.model_validate(json.loads(job.model_dump_json()))
+            snapshot = job.model_dump(mode="python")
+            for tag, data in zip(job.result.annotations, snapshot["result"]["annotations"]):
+                data["review_original_candidates"] = deepcopy(tag.concepts or [None])
+            for tag, data in zip(job.result.properties, snapshot["result"]["properties"]):
+                data["review_original_candidates"] = deepcopy([tag.primary_candidate, *(tag.alternates or [])])
+            for tag, data in zip(job.result.individuals, snapshot["result"]["individuals"]):
+                data["review_original_candidates"] = deepcopy([tag.primary_class_link, *(tag.alternates or [])])
+            job = Job.model_validate_json(Job.model_validate(snapshot).model_dump_json())
             if not await store.save_if_absent(job):
                 existing = await store.update(job.id, lambda saved: _claim_legacy_source(saved, job))
                 if (existing is None or not existing.review_set or existing.review_set_source != path.name
