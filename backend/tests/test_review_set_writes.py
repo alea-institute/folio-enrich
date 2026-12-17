@@ -2,6 +2,9 @@ import asyncio
 import csv
 import io
 import json
+import time
+import zipfile
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
@@ -14,6 +17,7 @@ from app.main import app
 from app.api.routes import enrich, export, feedback
 from app.config import settings
 from app.models.annotation import Annotation, PropertyCandidate
+from app.services.export import excel_exporter
 from app.storage.feedback_store import FeedbackStore
 from tests.test_review_sets import JOB_ID, JOB_URL, get_review_export, review_operation, review_precondition
 
@@ -1032,7 +1036,8 @@ async def test_operation_cancel_and_write_have_one_definite_outcome(seeded_revie
 async def test_export_requires_displayed_revision(seeded_reviews, client, path):
     url = f"{JOB_URL}/{path}"
     assert (await client.get(url)).status_code == 409
-    assert (await client.get(url + "revision=0")).status_code == 200
+    first = await client.get(url + "revision=0")
+    assert first.status_code == 200
     tag = await get_layer_tag(client, "properties")
     write = await client.post(
         f"{JOB_URL}/properties/{tag['id']}/reject",
@@ -1040,7 +1045,13 @@ async def test_export_requires_displayed_revision(seeded_reviews, client, path):
     )
     assert write.status_code == 200
     assert (await client.get(url + "revision=0")).status_code == 409
-    assert (await client.get(url + "revision=1")).status_code == 200
+    second = await client.get(url + "revision=1")
+    assert second.status_code == 200
+    for response, revision in [(first, 0), (second, 1)]:
+        if path.startswith("review-export"):
+            assert response.json()["exported_revision"] == revision
+        else:
+            assert response.headers["X-Review-Export-Revision"] == str(revision)
 
 
 async def test_stale_note_version_cannot_overwrite_a_candidate_note(seeded_reviews, client):
@@ -1066,12 +1077,46 @@ async def test_post_job_operation_does_not_run_twice_or_after_cancel(seeded_revi
     first = await client.patch(url, json=body)
     assert first.status_code == 200
     assert (await client.patch(url, json=body)).json() == first.json()
+    different = await client.patch(url, json={**body, "review_before_continuing": False})
+    assert different.status_code == 409
     assert (await client.post(f"{cancel_url}/{operation_id}/cancel")).json()["result"] == first.json()
     assert (await client.post(f"{cancel_url}/{cancelled}/cancel")).json()["outcome"] == "cancelled"
     late = await client.patch(url, json={"operation_id": cancelled, "review_before_continuing": False})
     assert late.status_code == 409
     assert (await client.get(JOB_URL)).json()["review_export_revision"] == 1
     assert (await client.get(url)).json()["post_job"]["review"] == "required"
+
+
+async def test_committed_operation_is_bound_to_the_original_verdict_request(seeded_reviews, client):
+    force = await get_tag(client)
+    complaint = await get_tag(client, "complaint")
+    body = review_operation({
+        **review_precondition(force), "candidate_id": swap_target(force, "annotations"),
+    })
+    swap = f"{JOB_URL}/annotations/force/swap"
+    response = await client.post(swap, json=body)
+    assert response.status_code == 200
+    path = seeded_reviews.base_dir / f"{JOB_ID}.json"
+    committed = path.read_bytes()
+
+    mismatches = [
+        (f"{JOB_URL}/annotations/complaint/reject", {**review_precondition(complaint), "operation_id": body["operation_id"]}),
+        (f"{JOB_URL}/annotations/complaint/swap", body),
+        (f"{JOB_URL}/annotations/force/reject", body),
+        (f"{JOB_URL}/properties/force/swap", body),
+        (swap, {**body, "candidate_id": force["concepts"][0]["candidate_id"]}),
+    ]
+    for url, changed in mismatches:
+        refused = await client.post(url, json=changed)
+        assert refused.status_code == 409
+        assert refused.json()["detail"] == "This review operation ID was used for a different request."
+        assert path.read_bytes() == committed
+
+    replay = await client.post(swap, json=dict(reversed(list(body.items()))))
+    assert replay.status_code == 200
+    assert replay.json() == response.json()
+    assert path.read_bytes() == committed
+    assert await get_tag(client, "complaint") == complaint
 
 
 async def test_compacted_operation_outcomes_survive_reopen(seeded_reviews, client, monkeypatch):
@@ -1094,8 +1139,28 @@ async def test_compacted_operation_outcomes_survive_reopen(seeded_reviews, clien
     recorded = (await client.post(f"{cancels}/{operation}/cancel")).json()
     assert recorded == {"outcome": "committed", "result": {"review_export_revision": 1, "tag_review_revision": 1}}
     assert (await client.post(write_url, json=body)).json() == recorded["result"]
+    assert (await client.post(write_url.replace("/reject", "/restore"), json=body)).status_code == 409
     assert (await client.post(write_url, json={**body, "operation_id": blocked})).status_code == 409
     assert (await client.get(JOB_URL)).json()["review_export_revision"] == 1
+
+
+async def test_legacy_commit_can_be_settled_but_cannot_authorize_replay(seeded_reviews, client):
+    tag = await get_layer_tag(client, "properties")
+    body = review_operation(layer_precondition(tag, "properties"))
+    write_url = f"{JOB_URL}/properties/{tag['id']}/reject"
+    committed = await client.post(write_url, json=body)
+    assert committed.status_code == 200
+    path = seeded_reviews.base_dir / f"{JOB_ID}.json"
+    saved = json.loads(path.read_text())
+    operation_id = body["operation_id"]
+    del saved["review_operations"][operation_id]["request_digest"]
+    path.write_text(json.dumps(saved))
+    original = path.read_bytes()
+
+    cancel_url = f"{JOB_URL}/review-operations/{operation_id}/cancel"
+    assert (await client.post(cancel_url)).json() == {"outcome": "committed", "result": committed.json()}
+    assert (await client.post(write_url, json=body)).status_code == 409
+    assert path.read_bytes() == original
 
 
 @pytest.mark.parametrize("prefix", ["=", "+", "-", "@", "\t", "\r", "#"])
@@ -1137,7 +1202,7 @@ async def test_job_spreadsheets_write_literal_labels_on_every_layer(seeded_revie
     workbook = load_workbook(io.BytesIO(xlsx.content))
     for sheet, column, label in zip(("FOLIO Annotations", "Properties", "Individuals"), (6, 5, 6), labels, strict=True):
         [cell] = [row[column - 1] for row in workbook[sheet].iter_rows() if row[column - 1].value == label]
-        assert cell.data_type == "s"
+        assert cell.data_type == ("e" if prefix == "#" else "s")
 
     exported = await client.get(f"{base_url}?format=csv{query}")
     assert exported.status_code == 200
@@ -1147,6 +1212,82 @@ async def test_job_spreadsheets_write_literal_labels_on_every_layer(seeded_revie
         assert any(literal in row for row in rows)
         if prefix != "#":
             assert all(label not in row for row in rows)
+
+
+async def test_insights_csv_escapes_feedback_for_a_swapped_formula_label(seeded_reviews, client):
+    job = await seeded_reviews.load(UUID(JOB_ID))
+    force = next(tag for tag in job.result.annotations if tag.id == "force")
+    force.concepts[1].folio_label = "=1+1"
+    await seeded_reviews.save(job)
+    displayed = await get_tag(client)
+    swapped = await client.post(f"{JOB_URL}/annotations/force/swap", json=review_operation({
+        **review_precondition(displayed), "candidate_id": swap_target(displayed, "annotations"),
+    }))
+    assert swapped.status_code == 200
+    rated = await client.post(f"{JOB_URL}/feedback", json=review_operation({
+        **review_precondition(swapped.json()["annotation"]), "annotation_id": "force",
+        "rating": "up", "comment": "+rating comment", "stage": "@review",
+    }))
+    assert rated.status_code == 201
+
+    response = await client.get("/feedback/export?format=csv")
+    assert response.status_code == 200
+    [row] = list(csv.DictReader(io.StringIO(response.text)))
+    assert (row["folio_label"], row["comment"], row["stage"]) == ("'=1+1", "'+rating comment", "'@review")
+    json_response = await client.get("/feedback/export?format=json")
+    [entry] = json_response.json()
+    assert entry["folio_label"] == "=1+1"
+
+
+async def test_neo4j_escapes_node_ids_and_relationship_references(seeded_reviews, client):
+    job = await seeded_reviews.load(UUID(JOB_ID))
+    force = next(tag for tag in job.result.annotations if tag.id == "force")
+    force.concepts[0].folio_iri = "=node-id"
+    force.concepts[0].folio_label = "@node-label"
+    job.id = uuid4()
+    job.review_set = None
+    await seeded_reviews.save(job)
+    response = await client.get(f"/enrich/{job.id}/export?format=neo4j")
+    assert response.status_code == 200
+    assert "X-Review-Export-Revision" not in response.headers
+    rows = list(csv.reader(io.StringIO(response.text)))
+    assert any(row[:3] == ["'=node-id", "'@node-label", "'=node-id"] for row in rows)
+    assert any(row[1:3] == ["'=node-id", "CONTAINS_CONCEPT"] for row in rows)
+
+
+async def test_ordinary_excel_bytes_match_legacy_inference(seeded_reviews, client, monkeypatch):
+    from openpyxl.writer import excel as workbook_writer
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 1, 1, tzinfo=tz)
+
+    # Fix the workbook modification time and the ZIP entry timestamps for both writes.
+    monkeypatch.setattr(workbook_writer, "datetime", SimpleNamespace(
+        datetime=FixedDatetime, timezone=workbook_writer.datetime.timezone,
+    ))
+    monkeypatch.setattr(zipfile, "time", SimpleNamespace(
+        time=time.time, localtime=lambda *_: time.struct_time((2026, 1, 1, 0, 0, 0, 3, 1, 0)),
+    ))
+    job = await seeded_reviews.load(UUID(JOB_ID))
+    job.id = uuid4()
+    job.review_set = None
+    job.result.annotations[0].concepts[0].folio_label = "#N/A"
+    job.result.properties[0].folio_label = "#REF!"
+    await seeded_reviews.save(job)
+    url = f"/enrich/{job.id}/export?format=excel"
+    actual = await client.get(url)
+    assert actual.status_code == 200
+
+    def legacy_append_row(sheet, values):
+        # This is the row-writing behavior on origin/main.
+        sheet.append([excel_exporter.clean_cell(value) for value in values])
+
+    monkeypatch.setattr(excel_exporter, "_append_row", legacy_append_row)
+    baseline = await client.get(url)
+    assert baseline.status_code == 200
+    assert actual.content == baseline.content
 
 
 async def test_new_no_op_records_revision_and_replay_preserves_it(seeded_reviews, client):

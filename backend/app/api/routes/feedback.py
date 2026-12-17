@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import csv
 import io
 import json
 import logging
@@ -26,6 +25,7 @@ from app.config import settings
 from app.models.annotation import Annotation, CandidateIdentity, FeedbackItem
 from app.models.feedback import FeedbackEntry, InsightsSummary
 from app.models.job import Job
+from app.services.export.sanitize import spreadsheet_csv_writer
 from app.storage.feedback_store import FeedbackStore
 from app.storage.job_store import JobStore
 
@@ -266,15 +266,15 @@ async def export_feedback(format: str = Query("json", pattern="^(json|csv)$")) -
 
     if format == "csv":
         buf = io.StringIO()
-        writer = csv.writer(buf)
-        writer.writerow([
+        write_row = spreadsheet_csv_writer(buf)
+        write_row([
             "id", "job_id", "annotation_id", "rating", "stage", "comment",
             "annotation_text", "folio_iri", "folio_label", "lineage", "created_at",
         ])
         for e in entries:
             # Serialize lineage as compact JSON string within the CSV cell
             lineage_json = json.dumps(e.lineage) if e.lineage else ""
-            writer.writerow([
+            write_row([
                 e.id, e.job_id, e.annotation_id, e.rating, e.stage or "",
                 e.comment, e.annotation_text, e.folio_iri or "", e.folio_label or "",
                 lineage_json, e.created_at,

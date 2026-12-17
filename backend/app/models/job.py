@@ -106,6 +106,7 @@ class PostJobState(BaseModel):
 class ReviewOperation(BaseModel):
     outcome: Literal["committed", "cancelled"]
     result: dict[str, Any] | None = None
+    request_digest: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Job(BaseModel):

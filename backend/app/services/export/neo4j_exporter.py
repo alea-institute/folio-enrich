@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import csv
 import json
 import io
 
 from app.models.annotation import UNION_CONCEPT_FIELDS
 from app.models.job import Job
 from app.services.export.base import ExporterBase, union_cells
+from app.services.export.sanitize import spreadsheet_csv_writer
 
 
 class Neo4jExporter(ExporterBase):
@@ -23,29 +23,29 @@ class Neo4jExporter(ExporterBase):
         nodes_buf = io.StringIO()
         rels_buf = io.StringIO()
 
-        nodes_writer = csv.writer(nodes_buf)
-        rels_writer = csv.writer(rels_buf)
+        write_node = spreadsheet_csv_writer(nodes_buf)
+        write_relationship = spreadsheet_csv_writer(rels_buf)
 
         # Nodes header
         extra = list(UNION_CONCEPT_FIELDS) + ["bridges"] if job.result.ontology_id == "both" else []
-        nodes_writer.writerow([":ID", "name", "iri", "branch", ":LABEL"] + extra)
+        write_node([":ID", "name", "iri", "branch", ":LABEL"] + extra)
 
         seen_concepts: set[str] = set()
         concept_id = 0
 
         # Document node
         doc_id = f"doc_{job.id}"
-        nodes_writer.writerow([doc_id, str(job.id), "", "", "Document"] + (["", "", "", "", "", json.dumps(job.result.bridges or [])] if extra else []))
+        write_node([doc_id, str(job.id), "", "", "Document"] + (["", "", "", "", "", json.dumps(job.result.bridges or [])] if extra else []))
 
         # Relationships header
-        rels_writer.writerow([":START_ID", ":END_ID", ":TYPE", "confidence", "span_start", "span_end"])
+        write_relationship([":START_ID", ":END_ID", ":TYPE", "confidence", "span_start", "span_end"])
 
         for ann in job.result.annotations:
             for concept in ann.concepts:
                 iri = concept.folio_iri or concept.concept_text
                 if iri not in seen_concepts:
                     seen_concepts.add(iri)
-                    nodes_writer.writerow([
+                    write_node([
                         iri,
                         concept.folio_label or concept.concept_text,
                         concept.folio_iri or "",
@@ -53,7 +53,7 @@ class Neo4jExporter(ExporterBase):
                         "Concept",
                     ] + (union_cells(concept) + [""] if extra else []))
                 # Relationship
-                rels_writer.writerow([
+                write_relationship([
                     doc_id, iri, "CONTAINS_CONCEPT",
                     f"{concept.confidence:.4f}",
                     ann.span.start, ann.span.end,
@@ -62,7 +62,7 @@ class Neo4jExporter(ExporterBase):
         # Individual nodes and relationships
         for ind in job.result.individuals:
             ind_id = f"ind_{ind.id[:8]}"
-            nodes_writer.writerow([
+            write_node([
                 ind_id,
                 ind.name,
                 "",
@@ -70,7 +70,7 @@ class Neo4jExporter(ExporterBase):
                 "Individual",
             ] + [""] * len(extra))
             # Link individual to document
-            rels_writer.writerow([
+            write_relationship([
                 doc_id, ind_id, "CONTAINS_INDIVIDUAL",
                 f"{ind.confidence:.4f}",
                 ind.span.start, ind.span.end,
@@ -79,7 +79,7 @@ class Neo4jExporter(ExporterBase):
             for cl in ind.class_links:
                 concept_iri = cl.folio_iri
                 if concept_iri and concept_iri in seen_concepts:
-                    rels_writer.writerow([
+                    write_relationship([
                         ind_id, concept_iri, "INSTANCE_OF",
                         f"{cl.confidence:.4f}",
                         "", "",
@@ -88,7 +88,7 @@ class Neo4jExporter(ExporterBase):
         # Property nodes and relationships
         for prop in job.result.properties:
             prop_id = f"prop_{prop.id[:8]}"
-            nodes_writer.writerow([
+            write_node([
                 prop_id,
                 prop.folio_label or prop.property_text,
                 prop.folio_iri or "",
@@ -96,7 +96,7 @@ class Neo4jExporter(ExporterBase):
                 "Property",
             ] + [""] * len(extra))
             # Link property to document
-            rels_writer.writerow([
+            write_relationship([
                 doc_id, prop_id, "CONTAINS_PROPERTY",
                 f"{prop.confidence:.4f}",
                 prop.span.start, prop.span.end,
@@ -104,13 +104,13 @@ class Neo4jExporter(ExporterBase):
             # Link property to domain/range concepts
             for domain_iri in prop.domain_iris:
                 if domain_iri in seen_concepts:
-                    rels_writer.writerow([
+                    write_relationship([
                         prop_id, domain_iri, "HAS_DOMAIN",
                         "", "", "",
                     ])
             for range_iri in prop.range_iris:
                 if range_iri in seen_concepts:
-                    rels_writer.writerow([
+                    write_relationship([
                         prop_id, range_iri, "HAS_RANGE",
                         "", "", "",
                     ])
@@ -136,7 +136,7 @@ class Neo4jExporter(ExporterBase):
                     break
             if subj_id and obj_id:
                 rel_type = t.predicate.upper().replace(" ", "_")
-                rels_writer.writerow([
+                write_relationship([
                     subj_id, obj_id, rel_type,
                     f"{t.confidence:.4f}",
                     "", "",

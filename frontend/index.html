@@ -4189,6 +4189,7 @@
       <div id="reviewQueueNotice" hidden>
         <span id="reviewQueueMessage" role="alert"></span>
         <button id="reviewQueueAccess" type="button" class="secondary small" hidden>Annotation access</button>
+        <button id="reviewRefresh" type="button" class="secondary small" hidden>Refresh</button>
       </div>
       <div class="tab-content active" id="tab-annotated" role="tabpanel" aria-labelledby="tabbtn-annotated">
         <div class="doc-type-banner" id="docTypeBanner">
@@ -4674,15 +4675,16 @@ const API = window.location.origin;
 let currentJobId = null;
 let currentJob = null;
 let reviewTransition = false;
+let reviewSnapshotRecovery = null;
 let displayedReviewUrl = null;
 
 function reviewBusy() {
-  return reviewTransition || reviewSaveDialog.open || reviewNoteDialog.open;
+  return reviewTransition || reviewSaveDialog.open || reviewNoteDialog.open
+    || reviewExports !== null || reviewSnapshotRecovery !== null;
 }
 
 function abortReviewExports() {
-  reviewExports.abort();
-  reviewExports = new AbortController();
+  reviewExports?.abort();
 }
 
 function runReviewTransition(transition, entering = false) {
@@ -5742,36 +5744,46 @@ function tryLoadJob() {
   const pending = pendingReviewOperation();
   if (pending) params.set('job', pending.jobId);
   if (!params.has('job')) return false;
-  return runReviewTransition(() => loadJobForTransition(params, { pending }), true);
+  return runReviewTransition(() => pending ? settleReviewOnLoad(params, pending) : loadJobForTransition(params), true);
 }
 
-async function loadJobForTransition(params, { pending, keepUrl = false } = {}) {
+async function settleReviewOnLoad(params, pending) {
+  const { jobId, operationId } = pending;
+  openReviewSave();
+  let outcome;
+  try {
+    await window.__annotationAccessBootstrap;
+    outcome = await cancelReviewOperation(jobId, operationId);
+  } catch {
+    reviewConnectionLost();
+    return true;
+  }
+  forgetReviewOperation();
+  if (new URL(location.href).searchParams.get('job') !== jobId) {
+    history.replaceState(null, '', location.pathname + '?' + params);
+  }
+  await refreshReviewAfterWrite(jobId, settlementNotice(outcome),
+    snapshot => loadJobForTransition(params, { snapshot }));
+  return true;
+}
+
+async function loadJobForTransition(params, { snapshot, keepUrl = false } = {}) {
   const jobId = params.get('job');
   const originJobId = currentJobId;
-  let settlementMessage = '';
   try {
-    if (pending) {
-      openReviewSave();
-      await window.__annotationAccessBootstrap;
+    let job = snapshot;
+    if (!job) {
+      const resp = await fetch(`${API}/enrich/${encodeURIComponent(jobId)}`, { cache: 'no-store' });
       if (currentJobId !== originJobId) return false;
-      const outcome = await cancelReviewOperation(jobId, pending.operationId);
-      if (currentJobId !== originJobId) return false;
-      settlementMessage = settlementNotice(outcome);
+      if (!resp.ok) {
+        if (resp.status === 404) showDemoToast('Job not found — opening the enrichment workspace instead.');
+        else showDemoToast('Job unavailable — opening the enrichment workspace instead.');
+        return false;
+      }
+      job = await resp.json();
     }
-    const resp = await fetch(`${API}/enrich/${encodeURIComponent(jobId)}`, { cache: 'no-store' });
     if (currentJobId !== originJobId) return false;
-    if (pending && !resp.ok) throw new Error('Review set unavailable');
-    if (!resp.ok) {
-      if (resp.status === 404) showDemoToast('Job not found — opening the enrichment workspace instead.');
-      else showDemoToast('Job unavailable — opening the enrichment workspace instead.');
-      return false;
-    }
-
-    const job = await resp.json();
-    if (currentJobId !== originJobId) return false;
-    if (pending && !job?.review_capability?.is_review_set) throw new Error('Review set unavailable');
     if (!job?.result || job.status !== 'completed') {
-      if (pending) throw new Error('Review set unavailable');
       showDemoToast('Job is not complete — opening the enrichment workspace instead.');
       return false;
     }
@@ -5786,6 +5798,7 @@ async function loadJobForTransition(params, { pending, keepUrl = false } = {}) {
     if (isDemoMode) exitDemoMode({ clearResults: true });
     resetPropositionSessionState();
     setCurrentJobId(job.id || jobId);
+    abortReviewExports();
     currentJob = job;
     accumulatedAnnotations = result.annotations || [];
     accumulatedIndividuals = result.individuals || [];
@@ -5804,14 +5817,6 @@ async function loadJobForTransition(params, { pending, keepUrl = false } = {}) {
     renderActivityLog();
     setStatus(`Completed: ${accumulatedAnnotations.length} annotations`, 'completed');
     if (isReviewSet()) {
-      if (pending) {
-        forgetReviewOperation();
-        closeReviewSave();
-        if (new URL(location.href).searchParams.get('job') !== jobId) {
-          history.replaceState(null, '', location.pathname + '?' + params);
-        }
-        setReviewQueueNotice(settlementMessage);
-      }
       displayedReviewUrl = location.href;
       return true;
     }
@@ -5851,10 +5856,6 @@ async function loadJobForTransition(params, { pending, keepUrl = false } = {}) {
     if (!keepUrl) history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : ''));
     return true;
   } catch (error) {
-    if (pending) {
-      reviewConnectionLost();
-      return true;
-    }
     if (currentJobId !== originJobId) return false;
     console.warn('Failed to load job:', error);
     showDemoToast('Job unavailable — opening the enrichment workspace instead.');
@@ -9101,7 +9102,7 @@ function reviewTagPicker(ids, selected, label, tagsById, tagLabel) {
       ${escapeHtml(tagLabel(tag))} · ${reviewVerdictLabel(tag)}</option>`;
   }).join('')}</select>`;
 }
-let reviewExports = new AbortController();
+let reviewExports = null;
 let reviewNoteDraft = null;
 const reviewSaveDialog = document.getElementById('reviewSaveDialog');
 const reviewNoteDialog = document.getElementById('reviewNoteDialog');
@@ -9114,7 +9115,8 @@ for (const dialog of [reviewSaveDialog, reviewNoteDialog]) {
 }
 for (const type of ['click', 'change', 'input', 'keydown', 'submit']) {
   document.addEventListener(type, event => {
-    if (reviewBusy() && (isReviewSet() || reviewSaveDialog.open)
+    if (reviewBusy() && (isReviewSet() || reviewSaveDialog.open || reviewSnapshotRecovery)
+        && event.target.id !== 'reviewRefresh'
         && !reviewSaveDialog.contains(event.target) && !reviewNoteDialog.contains(event.target)) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -9361,7 +9363,7 @@ function renderReviewExportLink() {
 document.getElementById('reviewExportLink').addEventListener('click', event => {
   event.preventDefault();
   if (reviewBusy() || !event.currentTarget.href) return;
-  downloadExport(event.currentTarget.href, `review-${currentJobId}.json`);
+  downloadExport(event.currentTarget.href, `review-${currentJobId}.json`, true);
 });
 
 const REVIEW_ACCESS_REQUIRED = 'Annotation access is required to save review changes.';
@@ -9467,12 +9469,46 @@ async function fetchReviewSnapshot(jobId) {
   const response = await fetch(`${API}/enrich/${encodeURIComponent(jobId)}`, reviewRequest({ cache: 'no-store' }));
   if (!response.ok) throw new Error();
   const latest = await response.json();
-  if (latest.id !== jobId || !latest.review_capability?.is_review_set
+  if (latest.id !== jobId || latest.status !== 'completed' || !latest.review_capability?.is_review_set
+      || !Number.isSafeInteger(latest.review_export_revision)
       || !['annotations', 'properties', 'individuals'].every(key => Array.isArray(latest.result?.[key]))) throw new Error();
   return latest;
 }
 
+function refreshReviewAfterWrite(jobId, message, apply) {
+  reviewSnapshotRecovery = { jobId, message, apply, running: false };
+  closeReviewSave();
+  setReviewQueueNotice(message);
+  return retryReviewSnapshot();
+}
+
+async function retryReviewSnapshot() {
+  const recovery = reviewSnapshotRecovery;
+  if (!recovery || recovery.running) return;
+  recovery.running = true;
+  const refresh = document.getElementById('reviewRefresh');
+  refresh.hidden = true;
+  let latest;
+  try {
+    latest = await fetchReviewSnapshot(recovery.jobId);
+    if (latest.review_export_revision < (currentJob?.review_export_revision ?? 0)) throw new Error();
+  } catch {
+    recovery.running = false;
+    setReviewQueueNotice([recovery.message, 'Review could not be refreshed.'].filter(Boolean).join(' '));
+    refresh.hidden = false;
+    refresh.focus();
+    return;
+  }
+  reviewSnapshotRecovery = null;
+  setReviewQueueNotice(recovery.message);
+  await recovery.apply(latest);
+  renderReviewExportLink();
+}
+
+document.getElementById('reviewRefresh').addEventListener('click', retryReviewSnapshot);
+
 function applyReviewSnapshot(job, latest, annotation, layer, conflict) {
+  abortReviewExports();
   job.review_capability = latest.review_capability;
   job.reimport_required = latest.reimport_required;
   job.review_export_revision = latest.review_export_revision;
@@ -9491,7 +9527,7 @@ async function writeReviewOperation(job, { path, method = 'POST', payload, id, l
   }
   openReviewSave();
 
-  let result, latest, conflict = false, message = '', failure;
+  let result, settled = false, conflict = false, message = '', failure;
   try {
     const response = await fetch(`${API}/enrich/${encodeURIComponent(jobId)}${path}`, reviewRequest({
       method, headers: { 'Content-Type': 'application/json' },
@@ -9515,6 +9551,7 @@ async function writeReviewOperation(job, { path, method = 'POST', payload, id, l
       if (currentJobId !== jobId) return false;
       result = settlement.outcome === 'committed' ? settlement.result : undefined;
       message = settlementNotice(settlement);
+      settled = true;
     } catch {
       if (currentJobId === jobId) reviewConnectionLost();
       return false;
@@ -9522,42 +9559,39 @@ async function writeReviewOperation(job, { path, method = 'POST', payload, id, l
   }
 
   if (currentJobId !== jobId) return false;
+  forgetReviewOperation();
+  if (result && payload.note_only) reviewNoteDraft = null;
   const displayedRevision = job.review_export_revision ?? 0;
   const revision = result?.review_export_revision;
   const canApply = result && (revision === displayedRevision || revision === displayedRevision + 1)
     && (id ? result.annotation?.id === id : !!result.post_job);
-  if (conflict || (result && !canApply)) {
-    try {
-      latest = await fetchReviewSnapshot(jobId);
-    } catch {
-      if (currentJobId === jobId) reviewConnectionLost();
-      return false;
+  function finish(latest) {
+    const annotation = latest ? latest.result[layer]?.find(tag => tag.id === id) : result?.annotation;
+    if (conflict) {
+      const tag = annotation || job.result[layer]?.find(tag => tag.id === id);
+      const concept = annotation ? ` Current concept: ${reviewConceptLabel(reviewCandidates(tag, layer)[0])}.` : '';
+      message = payload.note_only && failure?.startsWith('This note changed.')
+        ? failure
+        : tag ? `This tag changed: ${tag.span.text} (${id}). Review it again.${concept}`
+          : (failure || 'Review change could not be saved.');
     }
-    if (currentJobId !== jobId) return false;
+    if (latest) applyReviewSnapshot(job, latest, annotation, layer, conflict);
+    else if (canApply) {
+      job.review_export_revision = revision;
+      if (annotation) updateReviewedTag(job, annotation, layer, false);
+      if (onPostJob) onPostJob(result);
+    }
+    renderReviewExportLink();
+    renderExportButtons();
+    if (message) setReviewQueueNotice(message, message === REVIEW_ACCESS_REQUIRED);
+    else if (result && id && path !== '/feedback') setReviewQueueNotice();
   }
-
-  const annotation = latest ? latest.result[layer]?.find(tag => tag.id === id) : result?.annotation;
-  if (conflict) {
-    const tag = annotation || job.result[layer]?.find(tag => tag.id === id);
-    const concept = annotation ? ` Current concept: ${reviewConceptLabel(reviewCandidates(tag, layer)[0])}.` : '';
-    message = payload.note_only && failure?.startsWith('This note changed.')
-      ? failure
-      : tag ? `This tag changed: ${tag.span.text} (${id}). Review it again.${concept}`
-        : (failure || 'Review change could not be saved.');
+  if (settled || conflict || (result && !canApply)) {
+    await refreshReviewAfterWrite(jobId, message, finish);
+  } else {
+    closeReviewSave();
+    finish();
   }
-  if (result && payload.note_only) reviewNoteDraft = null;
-  forgetReviewOperation();
-  closeReviewSave();
-  if (latest) applyReviewSnapshot(job, latest, annotation, layer, conflict);
-  else if (canApply) {
-    job.review_export_revision = revision;
-    if (annotation) updateReviewedTag(job, annotation, layer, false);
-  }
-  if (onPostJob && canApply && !latest) onPostJob(result);
-  renderReviewExportLink();
-  renderExportButtons();
-  if (message) setReviewQueueNotice(message, message === REVIEW_ACCESS_REQUIRED);
-  else if (result && id && path !== '/feedback') setReviewQueueNotice();
   return !!result;
 }
 
@@ -15559,22 +15593,29 @@ function exportFormat(format, ext) {
     `folio-enrich-${currentJobId.slice(0,8)}${suffix}${ext}`);
 }
 
-async function downloadExport(path, filename) {
+async function downloadExport(path, filename, verdict = false) {
   if (reviewBusy() || currentJob?.reimport_required) return;
   const job = isReviewSet() ? currentJob : null;
-  const signal = job ? reviewExports.signal : undefined;
-  const stillDisplayed = () => !job || (currentJob === job && !signal.aborted && !reviewBusy());
+  const jobId = currentJobId;
+  const controller = job ? new AbortController() : null;
+  const signal = controller?.signal;
+  const stillDisplayed = () => !job || (currentJobId === jobId && isReviewSet()
+    && !signal.aborted && !reviewSaveDialog.open);
+  const discarded = () => setReviewQueueNotice('Export discarded. The review changed.');
   if (job) {
     const url = new URL(path, location.href);
     url.searchParams.set('revision', job.review_export_revision ?? 0);
     path = url.href;
+    reviewExports = controller;
+    renderReviewExportLink();
   }
   try {
     const r = await fetch(path, job ? { signal, cache: 'no-store' } : { signal });
-    if (!stillDisplayed()) return;
+    if (!stillDisplayed()) return discarded();
     if (job && r.status === 409) {
       const latest = await fetchReviewSnapshot(job.id);
-      if (!stillDisplayed() || latest.review_export_revision < job.review_export_revision) return;
+      if (!stillDisplayed() || latest.review_export_revision < currentJob.review_export_revision) return discarded();
+      reviewExports = null;
       applyReviewSnapshot(job, latest);
       setReviewQueueNotice('This review set changed. The page was refreshed. Download again to export the displayed revision.');
       return;
@@ -15584,7 +15625,20 @@ async function downloadExport(path, filename) {
       throw new Error(err.detail || 'Export failed');
     }
     const blob = await r.blob();
-    if (!stillDisplayed()) return;
+    if (job) {
+      let revision = r.headers.get('X-Review-Export-Revision');
+      if (verdict) {
+        try {
+          const exported = JSON.parse(await blob.text()).exported_revision;
+          revision = Number.isSafeInteger(exported) ? String(exported) : null;
+        } catch {
+          revision = null;
+        }
+      }
+      // There are no awaits between the last snapshot check and creating the file.
+      if (!stillDisplayed() || revision !== String(currentJob.review_export_revision ?? 0)) return discarded();
+      reviewExports = null;
+    }
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -15595,6 +15649,12 @@ async function downloadExport(path, filename) {
     URL.revokeObjectURL(url);
   } catch (e) {
     if (stillDisplayed()) alert(`Export failed: ${e.message}`);
+    else discarded();
+  } finally {
+    if (controller) {
+      if (reviewExports === controller) reviewExports = null;
+      renderReviewExportLink();
+    }
   }
 }
 

@@ -257,12 +257,18 @@ async function openFixture(browser, scenario) {
     if (url.pathname === origin + '/review-export') {
       const tags = ['annotations', 'properties', 'individuals'].flatMap(layer =>
         job.result[layer].map(tag => ({ tag_id: tag.id, reviewer_verdict: tag.reviewer_verdict ?? 'unreviewed' })));
-      return respond({ json: { tags }, headers: { 'Content-Disposition': 'attachment; filename="verdicts.json"' } });
+      return respond({
+        json: { exported_revision: job.review_export_revision, tags },
+        headers: { 'Content-Disposition': 'attachment; filename="verdicts.json"' },
+      });
     }
     if (url.pathname === origin + '/export') {
       if (job.reimport_required) return route.fulfill({ status: 409, json: {} });
-      return json(Object.fromEntries(['annotations', 'properties', 'individuals'].map(layer =>
-        [layer, job.result[layer].filter(tag => tag.state !== 'rejected')])));
+      return respond({
+        json: structuredClone(Object.fromEntries(['annotations', 'properties', 'individuals'].map(layer =>
+          [layer, job.result[layer].filter(tag => tag.state !== 'rejected')]))),
+        headers: job.review_set ? { 'X-Review-Export-Revision': String(job.review_export_revision) } : {},
+      });
     }
     if (url.pathname === '/feedback/insights/' + job.id) return json(insights);
     if (url.pathname === origin + '/feedback') {
@@ -844,7 +850,9 @@ async function popoverConflict(page, writes) {
   await queue.locator('#reviewQueueSelection strong').filter({ hasText: 'Police Misconduct' }).waitFor();
   assert.deepEqual(attempts, ['/annotations/overlap/swap']);
   assert.deepEqual(writes, []);
-  await page.keyboard.press('Enter');
+  const retry = await reviewWriteResponse(page, 'overlap', 'swap', () => page.keyboard.press('Enter'));
+  assert.equal(retry.status(), 200);
+  await queue.locator('#reviewQueueSelection strong').filter({ hasText: /^Civil Rights Claim$/ }).waitFor();
   await queue.getByRole('status').filter({ hasText: '1 of 7 reviewed' }).waitFor();
   assert.deepEqual(attempts, ['/annotations/overlap/swap', '/annotations/overlap/swap']);
   assert.deepEqual(writes, [['overlap', 'swap']]);
@@ -1316,6 +1324,7 @@ const cancelPath = /\/review-operations\/[^/]+\/cancel$/;
 const reviewJobUrl = base + '/?job=' + fixture.cache.job.id;
 const rejectSelector = '#reviewQueueCurrent [data-review-action="reject"]';
 const exportNotice = 'This review set changed. The page was refreshed.';
+const discardedExportNotice = 'Export discarded. The review changed.';
 
 async function useShortWriteTimeout(page) {
   await page.addInitScript(() => {
@@ -1423,6 +1432,116 @@ async function staleExportAcrossPages(page, writes, _scenario, _catalog, _hold, 
     assert.deepEqual(writes, [['force', 'reject']]);
   } finally {
     await peer.close();
+  }
+}
+
+const heldExportScenarios = { heldVerdictAcrossRefresh: true, heldRegularAcrossRefresh: false };
+
+async function heldExportAcrossRefresh(page, writes, scenario, _catalog, _hold, { holdRequest, openPeer, requests }) {
+  const verdict = heldExportScenarios[scenario];
+  const path = origin + (verdict ? '/review-export' : '/export');
+  const peer = await openPeer();
+  await Promise.all([page.goto(reviewJobUrl), peer.goto(reviewJobUrl)]);
+  await page.locator('#reviewQueueSelection').getByText('Unreviewed', { exact: true }).waitFor();
+  if (!verdict) await page.getByRole('tab', { name: 'Export', exact: true }).click();
+  const link = page.locator('#reviewExportLink');
+  const control = verdict ? link : page.locator(`#exportButtons button[onclick="exportFormat('json', '.json')"]`);
+  const held = holdRequest(path, { method: 'GET', afterCommit: true });
+  let downloads = 0;
+  page.on('download', () => downloads++);
+  try {
+    await control.click();
+    await held.entered;
+    assert.equal(await link.getAttribute('href'), null);
+    await page.evaluate(async () => {
+      await saveTagReview(accumulatedAnnotations.find(tag => tag.id === 'force'), 'reject');
+      await exportFormat('json', '.json');
+      window.exportSignal = reviewExports.signal;
+    });
+    assert.equal(requests.filter(([, url]) => url === path).length, 1);
+    assert.deepEqual(writes, []);
+
+    await peer.locator(rejectSelector).click();
+    await peer.locator('#reviewQueueSelection').getByText('Rejected', { exact: true }).waitFor();
+    await page.evaluate(async () => {
+      applyReviewSnapshot(currentJob, await fetchReviewSnapshot(currentJobId));
+    });
+    assert.equal(await page.evaluate(() => window.exportSignal.aborted), true);
+    await page.locator('#reviewQueueMessage').filter({ hasText: discardedExportNotice }).waitFor();
+    held.release();
+    const old = await held.finished;
+    assert.equal(verdict ? old.json.exported_revision : old.headers['X-Review-Export-Revision'], verdict ? 0 : '0');
+    assert.equal(downloads, 0);
+
+    await page.getByRole('tab', { name: 'Annotated Text', exact: true }).click();
+    await page.locator('#reviewQueueSelection').getByText('Rejected', { exact: true }).waitFor();
+    assert.match(await link.getAttribute('href'), /revision=1$/);
+    if (!verdict) await page.getByRole('tab', { name: 'Export', exact: true }).click();
+    const [file] = await Promise.all([page.waitForEvent('download'), control.click()]);
+    const payload = JSON.parse(fs.readFileSync(await file.path(), 'utf8'));
+    if (verdict) {
+      assert.equal(payload.exported_revision, 1);
+      assert.equal(payload.tags.find(tag => tag.tag_id === 'force').reviewer_verdict, 'rejected');
+    } else {
+      assert.equal(payload.annotations.some(tag => tag.id === 'force'), false);
+    }
+    assert.equal(downloads, 1);
+    assert.deepEqual(writes, [['force', 'reject']]);
+  } finally {
+    held.release();
+    await peer.close();
+  }
+}
+
+async function settlementRefreshRetry(page, writes, scenario, _catalog, _hold, { holdRequest, requests }) {
+  const reload = scenario === 'reloadSettlementRefreshRetry';
+  if (!reload) await useShortWriteTimeout(page);
+  await page.goto(reviewJobUrl);
+  const write = holdRequest(origin + '/annotations/force/reject', { afterCommit: true });
+  const snapshot = holdRequest(origin, { method: 'GET', status: 503 });
+  const retry = holdRequest(origin, { method: 'GET', afterCommit: true });
+  const link = page.locator('#reviewExportLink');
+  const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
+  const notice = page.locator('#reviewQueueMessage');
+  try {
+    await page.locator(rejectSelector).click();
+    await write.entered;
+    if (reload) {
+      const dialog = page.waitForEvent('dialog').then(async dialog => {
+        assert.equal(dialog.type(), 'beforeunload');
+        await dialog.accept();
+      });
+      await Promise.all([dialog, page.reload({ waitUntil: 'domcontentloaded' })]);
+    }
+    await snapshot.entered;
+    await notice.filter({ hasText: /^Your change was saved\.$/ }).waitFor();
+    await page.locator('#reviewSaveDialog').waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => pendingReviewOperation()), null);
+    assert.equal(await link.getAttribute('href'), null);
+    snapshot.release();
+    await refresh.waitFor();
+    await notice.filter({ hasText: /^Your change was saved\. Review could not be refreshed\.$/ }).waitFor();
+    await page.evaluate(async () => {
+      await exportFormat('json', '.json');
+      const tag = accumulatedAnnotations.find(tag => tag.id === 'force');
+      await saveTagReview(tag, 'reject');
+    });
+    await refresh.click();
+    await retry.entered;
+    assert.equal(await refresh.isVisible(), false);
+    assert.equal(await link.getAttribute('href'), null);
+    retry.release();
+    if (reload) await page.locator('#annotatedText [data-ann-id="force"]').first().click();
+    await page.locator('#reviewQueueSelection').getByText('Rejected', { exact: true }).waitFor();
+    assert.match(await link.getAttribute('href'), /revision=1$/);
+    await notice.filter({ hasText: /^Your change was saved\.$/ }).waitFor();
+    assert.equal(requests.filter(([, url]) => cancelPath.test(url)).length, 1);
+    assert.equal(requests.filter(([, url]) => [origin + '/export', origin + '/review-export'].includes(url)).length, 0);
+    assert.deepEqual(writes, [['force', 'reject']]);
+  } finally {
+    write.release();
+    snapshot.release();
+    retry.release();
   }
 }
 
@@ -1577,6 +1696,8 @@ const scenarios = {
   detailNavigation, propertyCardPicker, reviewReimport, unratedNoteDraft,
   classExportTiming: exportTiming, propertyExportTiming: exportTiming, individualExportTiming: exportTiming,
   staleOrdinaryControls, rapidDoubleClick, reloadDuringWrite, cancelWinsAcrossPages, staleExportAcrossPages, transitionAndToggleGate,
+  heldVerdictAcrossRefresh: heldExportAcrossRefresh, heldRegularAcrossRefresh: heldExportAcrossRefresh,
+  settlementRefreshRetry, reloadSettlementRefreshRetry: settlementRefreshRetry,
   networkFailure: writeRecovery, timeoutSaved: writeRecovery, timeoutUnsaved: writeRecovery, recoveryFailure: writeRecovery,
 };
 
@@ -1707,7 +1828,11 @@ function fetchFixture(request) {
       const reply = await Promise.race([response, canceled]);
       if (reply.error) throw new TypeError(reply.error);
       const status = reply.status ?? 200;
-      return { status, ok: status < 400, json: async () => reply.json };
+      return {
+        status, ok: status < 400, json: async () => reply.json,
+        headers: new Headers(reply.headers),
+        blob: async () => new Blob([JSON.stringify(reply.json)]),
+      };
     } finally {
       signal?.removeEventListener('abort', abort);
     }
@@ -2072,6 +2197,144 @@ async function checkStaleExportSetup(html, job, request) {
   assert.match(nodes.get('reviewExportLink').href, /revision=1$/);
 }
 
+async function checkHeldExportSetup(html, job, request, scenario, { holdRequest, requests }) {
+  const verdict = heldExportScenarios[scenario];
+  const path = origin + (verdict ? '/review-export' : '/export');
+  const savedFiles = [];
+  const alerts = [];
+  const fetch = fetchFixture(request);
+  let holdBody;
+  const { rendered, nodes } = queueWriteSetup(html, job, async (url, options) => {
+    const response = await fetch(url, options);
+    if (holdBody && new URL(url).pathname === path) response.blob = holdBody;
+    return response;
+  }, {
+    URL: class extends URL {
+      static createObjectURL(blob) { savedFiles.push(blob); return 'blob:fixture'; }
+      static revokeObjectURL() {}
+    },
+    alert(message) { alerts.push(message); },
+  });
+  rendered.document.createElement = () => ({ click() {}, remove() {} });
+  rendered.document.body.appendChild = () => {};
+  vm.runInContext(section(html, 'const EXPORT_FORMATS', 'const SAMPLES')
+    + section(html, 'function renderExportButtons(', '// Synthetic Document Generator'), rendered);
+  const run = code => vm.runInContext(code, rendered);
+  const download = () => run(verdict
+    ? 'downloadExport(document.getElementById("reviewExportLink").href, "verdict.json", true)'
+    : 'exportFormat("json", ".json")');
+  const held = holdRequest(path, { method: 'GET', afterCommit: true });
+  const staleExport = download();
+  await held.entered;
+  const signal = run('reviewExports.signal');
+  assert.equal(nodes.get('reviewExportLink').href, undefined);
+  assert.equal(await run('saveTagReview(accumulatedAnnotations.find(tag => tag.id === "force"), "reject")'), undefined);
+  assert.equal(await download(), undefined);
+  assert.equal(requests.filter(([, url]) => url === path).length, 1);
+  const rejected = await request(origin + '/annotations/force/reject', 'POST',
+    expectation(job.result.annotations.find(tag => tag.id === 'force')));
+  assert.equal(rejected.json.review_export_revision, 1);
+  await run('fetchReviewSnapshot(currentJobId).then(snapshot => applyReviewSnapshot(currentJob, snapshot))');
+  assert.equal(signal.aborted, true);
+  held.release();
+  await staleExport;
+  const old = await held.finished;
+  assert.equal(verdict ? old.json.exported_revision : old.headers['X-Review-Export-Revision'], verdict ? 0 : '0');
+  assert.equal(nodes.get('reviewQueueMessage').textContent, discardedExportNotice);
+  assert.equal(savedFiles.length, 0);
+  assert.match(nodes.get('reviewExportLink').href, /revision=1$/);
+
+  // Resolve the headers at the current revision, then delay the body while the
+  // displayed revision advances. This exercises the last check even without an abort.
+  let bodyStarted, finishBody;
+  const bodyEntered = new Promise(resolve => { bodyStarted = resolve; });
+  holdBody = () => new Promise(resolve => { finishBody = resolve; bodyStarted(); });
+  const lateBody = download();
+  await bodyEntered;
+  run('currentJob.review_export_revision = 2');
+  finishBody(new Blob(['{"exported_revision":1}']));
+  await lateBody;
+  assert.equal(savedFiles.length, 0);
+  assert.equal(nodes.get('reviewQueueMessage').textContent, discardedExportNotice);
+  assert.deepEqual(alerts, []);
+
+  holdBody = null;
+  run('currentJob.review_export_revision = 1; renderReviewExportLink()');
+  await download();
+  assert.equal(savedFiles.length, 1);
+  const payload = JSON.parse(await savedFiles[0].text());
+  if (verdict) {
+    assert.equal(payload.exported_revision, 1);
+    assert.equal(payload.tags.find(tag => tag.tag_id === 'force').reviewer_verdict, 'rejected');
+  } else {
+    assert.equal(payload.annotations.some(tag => tag.id === 'force'), false);
+  }
+}
+
+async function checkSettlementRefreshRetrySetup(html, job, request, scenario, { holdRequest, requests, writes }) {
+  const reload = scenario === 'reloadSettlementRefreshRetry';
+  const write = holdRequest(origin + '/annotations/force/reject', { afterCommit: true });
+  const first = holdRequest(origin, { method: 'GET' });
+  const retry = holdRequest(origin, { method: 'GET', afterCommit: true });
+  const fetch = fetchFixture(request);
+  const pendingRequests = [];
+  const timeout = { timeout(ms) {
+    assert.ok(ms > 0 && ms < 30000);
+    const controller = new AbortController();
+    pendingRequests.push(controller);
+    return controller.signal;
+  } };
+  const old = queueWriteSetup(html, job, fetch, { AbortSignal: timeout });
+  const saving = vm.runInContext('saveTagReview(accumulatedAnnotations.find(tag => tag.id === "force"), "reject")', old.rendered);
+  await write.entered;
+  let view = old, settling = saving;
+  if (reload) {
+    view = queueWriteSetup(html, job, fetch, {
+      AbortSignal: timeout, sessionStorage: old.rendered.sessionStorage, window: { location: old.rendered.location },
+      ONTOLOGY_ALLOW: new Set(), isDemoMode: false,
+      resetPropositionSessionState() {}, renderProgressStages() {}, renderActivityLog() {}, setStatus() {},
+      setCurrentJobId(id) { view.rendered.currentJobId = id; },
+    });
+    view.rendered.currentJobId = null;
+    view.rendered.currentJob = null;
+    vm.runInContext(section(html, 'function tryLoadJob(', 'function hydrateFromDemo('), view.rendered);
+    settling = vm.runInContext('tryLoadJob()', view.rendered);
+  } else {
+    pendingRequests[0].abort(new DOMException('Write timed out', 'TimeoutError'));
+  }
+  const { rendered, nodes } = view;
+  const run = code => vm.runInContext(code, rendered);
+  await first.entered;
+  assert.equal(run('pendingReviewOperation()'), null);
+  assert.equal(run('reviewBusy()'), true);
+  assert.equal(nodes.get('reviewSaveDialog').open, false);
+  assert.equal(nodes.get('reviewQueueMessage').textContent, 'Your change was saved.');
+  pendingRequests.at(-1).abort(new DOMException('Snapshot timed out', 'TimeoutError'));
+  assert.equal(await settling, true);
+  first.release();
+  const refresh = nodes.get('reviewRefresh');
+  assert.equal(refresh.hidden, false);
+  assert.equal(rendered.document.activeElement, refresh);
+  assert.equal(nodes.get('reviewQueueMessage').textContent, 'Your change was saved. Review could not be refreshed.');
+  assert.equal(nodes.get('reviewExportLink').href, undefined);
+  assert.equal(run('reviewBusy()'), true);
+  const refreshing = refresh.click();
+  await retry.entered;
+  assert.equal(refresh.hidden, true);
+  assert.equal(await refresh.click(), undefined);
+  retry.release();
+  await refreshing;
+  assert.equal(run('reviewBusy()'), false);
+  if (reload) run('selectReviewQueueTag(null, accumulatedAnnotations.find(tag => tag.id === "force"), "annotations", false)');
+  assert.match(nodes.get('reviewQueueCurrent').innerHTML, /Rejected/);
+  assert.match(nodes.get('reviewExportLink').href, /revision=1$/);
+  assert.equal(nodes.get('reviewQueueMessage').textContent, 'Your change was saved.');
+  assert.equal(requests.filter(([, url]) => cancelPath.test(url)).length, 1);
+  write.release();
+  await saving;
+  assert.deepEqual(writes, [['force', 'reject']]);
+}
+
 async function checkTransitionSetup(html, job, request, { holdRequest, writes }) {
   const fetch = fetchFixture(request);
   const { rendered, nodes, unloadBlocked } = queueWriteSetup(html, job, fetch, {
@@ -2327,7 +2590,12 @@ function checkModalLocators(html, job) {
   }
   assert.match(html, /<dialog id="reviewSaveDialog"[^>]*aria-labelledby="reviewSaveStatus"/);
   assert.match(html, /id="reviewQueueMessage" role="alert"[\s\S]*id="tab-annotated"/);
-  assert.equal(html.match(/id="reviewQueueMessage"/g).length, 1);
+  for (const id of ['reviewQueueMessage', 'reviewExportLink', 'reviewSaveDialog', 'reviewRefresh']) {
+    assert.equal(html.split(`id="${id}"`).length - 1, 1, id);
+  }
+  assert.match(html, /id="reviewQueueNotice"[^>]*>[\s\S]*<button id="reviewRefresh"[^>]*type="button"[^>]*hidden>Refresh<\/button>\s*<\/div>/);
+  assert.equal(exportButtons.match(/<button[^>]*onclick="exportFormat\('json', '.json'\)"/g).length, 1);
+  assert.match(card, /id="reviewQueueSelection"[\s\S]*<span class="status-chip">Unreviewed<\/span>/);
   assert.match(html, /id="postJobReviewToggle" onchange="onPostJobToggle/);
   assert.match(html, /onclick="openNewEnrichment\(\)"/);
   assert.match(html, /id="tabbtn-export"[^>]*>Export<\/div>/);
@@ -2357,6 +2625,7 @@ function checkModalLocators(html, job) {
     renderReviewQueue();
   `, rendered);
   assert.match(nodes.get('reviewQueueCurrent').innerHTML, /data-review-action="restore">Restore/);
+  assert.match(nodes.get('reviewQueueCurrent').innerHTML, /id="reviewQueueSelection"[\s\S]*<span class="status-chip">Rejected<\/span>/);
 }
 
 async function checkSetups() {
@@ -2454,6 +2723,10 @@ async function checkSetups() {
     if (rapidLayers[scenario] || scenario === 'rapidDoubleClick') await checkRapidSetup(html, job, request, writes, scenario);
     if (recoveryScenarios[scenario] || ['reloadDuringWrite', 'cancelWinsAcrossPages'].includes(scenario)) await checkRecoverySetup(html, job, request, scenario, setup);
     if (scenario === 'staleExportAcrossPages') await checkStaleExportSetup(html, job, request);
+    if (scenario in heldExportScenarios) await checkHeldExportSetup(html, job, request, scenario, setup);
+    if (['settlementRefreshRetry', 'reloadSettlementRefreshRetry'].includes(scenario)) {
+      await checkSettlementRefreshRetrySetup(html, job, request, scenario, setup);
+    }
     if (scenario === 'transitionAndToggleGate') await checkTransitionSetup(html, job, request, setup);
     if (scenario === 'detailNavigation') await checkDetailNavigationSetup(html, job, request, writes);
     if (scenario === 'popoverConflict') checkClassPickerSetup(html, job, writes);
@@ -2508,6 +2781,15 @@ async function checkSetups() {
         if (scenario === 'sameLabelConflict') {
           const retry = await request(route + 'swap', 'POST', { ...expectation(tag), candidate_id: targetId(tag, 'annotations') });
           assert.equal(retry.json.annotation.concepts[0].folio_iri, swapIri);
+        }
+        if (scenario === 'popoverConflict') {
+          const retry = await request(route + 'swap', 'POST', { ...expectation(tag), candidate_id: targetId(tag, 'annotations') });
+          assert.equal(retry.status, 200);
+          assert.equal(retry.json.annotation.concepts[0].folio_label, 'Civil Rights Claim');
+          const { nodes, rendered } = queueSetup(html, job);
+          vm.runInContext('selectReviewQueueTag(null, accumulatedAnnotations.find(tag => tag.id === "overlap"), "annotations", false)', rendered);
+          assert.match(nodes.get('reviewQueueCurrent').innerHTML,
+            /id="reviewQueueSelection"[\s\S]*<strong class="chip-label">Civil Rights Claim<\/strong>/);
         }
       } else {
         const saved = await request(route + 'confirm', 'POST', displayed);

@@ -1,3 +1,5 @@
+import hashlib
+import json
 from typing import Literal
 from uuid import UUID
 
@@ -11,7 +13,7 @@ from app.models.annotation import (
 )
 from app.models.job import Job
 from app.services.review_candidates import candidate_id_at, candidates
-from app.storage.job_store import JobStore
+from app.storage.job_store import JobStore, ReviewOperationMismatch
 
 
 class ReviewPrecondition(BaseModel):
@@ -147,10 +149,20 @@ async def commit_review_operation(
             raise HTTPException(status_code=404, detail="Job not found")
         authorize_review_operation(job, request)
         raise HTTPException(status_code=422, detail="A review operation ID is required.")
-    operation = await store.settle_review_operation(
-        job_id, operation_id, lambda job: authorize_review_operation(job, request), mutate,
-        after_commit=after_commit,
-    )
+    payload = dict(await request.json())
+    payload.pop("operation_id", None)
+    # The resolved URL path includes the layer, tag and action for tag routes.
+    # Targets supplied in the body (for example feedback and bulk writes) are hashed there.
+    bound_request = json.dumps(
+        [request.method, request.url.path, payload], sort_keys=True, separators=(",", ":"),
+    ).encode()
+    try:
+        operation = await store.settle_review_operation(
+            job_id, operation_id, lambda job: authorize_review_operation(job, request), mutate,
+            request_digest=hashlib.sha256(bound_request).hexdigest(), after_commit=after_commit,
+        )
+    except ReviewOperationMismatch:
+        raise HTTPException(status_code=409, detail="This review operation ID was used for a different request.") from None
     if operation is None:
         raise HTTPException(status_code=404, detail="Job not found")
     if operation.outcome == "cancelled":

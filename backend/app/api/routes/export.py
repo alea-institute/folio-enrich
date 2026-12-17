@@ -48,4 +48,5 @@ async def export_job(
     return Response(
         content=content if isinstance(content, bytes) else content.encode(),
         media_type=exporter.content_type,
+        headers={"X-Review-Export-Revision": str(job.review_export_revision)} if job.review_set else None,
     )

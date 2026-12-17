@@ -122,6 +122,10 @@ def _job_header(path: Path) -> tuple[str, str | None]:
     return status, updated
 
 
+class ReviewOperationMismatch(Exception):
+    """An operation receipt cannot be replayed for this request."""
+
+
 class JobStore:
     def __init__(self, base_dir: Path | None = None) -> None:
         self.base_dir = base_dir or settings.jobs_dir
@@ -184,9 +188,11 @@ class JobStore:
     async def settle_review_operation(
         self, job_id: UUID, operation_id: UUID, authorize: Callable[[Job], None],
         mutate: Callable[[Job], dict] | None = None,
-        *, after_commit: Callable[[], None] | None = None,
+        *, request_digest: str | None = None, after_commit: Callable[[], None] | None = None,
     ) -> ReviewOperation | None:
         """Atomically cancel a request or persist its response alongside the mutation."""
+        if mutate is not None and request_digest is None:
+            raise ValueError("A review write requires a request digest")
         path = self._job_path(job_id)
         with _job_lock(path):
             job = self._read_job(path)
@@ -196,6 +202,8 @@ class JobStore:
             key = str(operation_id)
             existing = job.review_operations.get(key) or job.retired_review_operations.get(key)
             if existing is not None:
+                if mutate is not None and existing.outcome == "committed" and existing.request_digest != request_digest:
+                    raise ReviewOperationMismatch
                 return existing
 
             if mutate is None:
@@ -208,7 +216,7 @@ class JobStore:
                 if annotation is not None:
                     result["tag_review_revision"] = annotation.review_revision
                     result["annotation"] = annotation.model_dump(mode="json")
-                operation = ReviewOperation(outcome="committed", result=result)
+                operation = ReviewOperation(outcome="committed", result=result, request_digest=request_digest)
 
             job.review_operations[key] = operation
             if len(job.review_operations) > 200:

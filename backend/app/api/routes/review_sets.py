@@ -179,7 +179,7 @@ async def cancel_review_operation(job_id: UUID, op_id: UUID, request: Request) -
     )
     if operation is None:
         raise HTTPException(status_code=404, detail="Job not found")
-    return operation.model_dump(exclude_none=True)
+    return operation.model_dump(exclude={"request_digest"}, exclude_none=True)
 
 
 @router.get("/enrich/{job_id}/review-export")

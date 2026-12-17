@@ -1,18 +1,12 @@
 from __future__ import annotations
 
-import csv
 import json
 import io
 
 from app.models.annotation import UNION_CONCEPT_FIELDS
 from app.models.job import Job
 from app.services.export.base import ExporterBase, union_cells
-
-
-def _spreadsheet_safe(value):
-    if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
-        return "'" + value
-    return value
+from app.services.export.sanitize import spreadsheet_csv_writer
 
 
 class CSVExporter(ExporterBase):
@@ -26,10 +20,7 @@ class CSVExporter(ExporterBase):
 
     def export(self, job: Job) -> str:
         output = io.StringIO()
-        writer = csv.writer(output)
-
-        def write_row(values):
-            writer.writerow(_spreadsheet_safe(value) for value in values)
+        write_row = spreadsheet_csv_writer(output)
 
         # Header
         write_row([
