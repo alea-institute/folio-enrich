@@ -1,7 +1,8 @@
-"""Shared text sanitizing for exporters whose formats reject some characters."""
+"""Shared text sanitizing for XML and spreadsheet exports."""
 
 from __future__ import annotations
 
+import csv
 import re
 
 # Characters XML 1.0 (and therefore XLSX/openpyxl) cannot hold: C0 controls other
@@ -20,3 +21,17 @@ def strip_xml_illegal(value: str) -> str:
 def clean_cell(value):
     """Sanitize a spreadsheet/XML value; non-strings pass through unchanged."""
     return strip_xml_illegal(value) if isinstance(value, str) else value
+
+
+def has_formula_prefix(value) -> bool:
+    return isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r"))
+
+
+def spreadsheet_csv_writer(output):
+    """Return a row writer that escapes formula-leading text in CSV cells."""
+    writer = csv.writer(output)
+
+    def write_row(values):
+        writer.writerow("'" + value if has_formula_prefix(value) else value for value in values)
+
+    return write_row

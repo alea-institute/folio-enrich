@@ -14,10 +14,19 @@ FRONTEND = BACKEND.parent / "frontend"
 
 
 @pytest.mark.parametrize("scenario", [
-    "reviewSet", "legacyDemo", "keyboardReview", "importedStrings", "reviewConflict",
+    "reviewSet", "legacyDemo", "keyboardReview", "keyboardLayerReview", "importedStrings", "reviewConflict",
     "popoverConflict", "reviewAccess", "insightsLineage", "reviewDisabled",
     "sameLabelConflict", "missingSwapConflict", "ambiguousSwapConflict",
     "iriLessSwapConflict", "ordinaryJob", "catalogFailed", "catalogPending", "reviewReadOnly",
+    "layerIdentityAndRendering", "unlinkedIndividual", "feedbackSnapshots",
+    "sameCandidateIdentity", "overlappingLayerVerdicts", "ordinaryIndividualFallback",
+    "rapidClassSwapReject", "rapidPropertySwapReject", "rapidIndividualSwapReject",
+    "detailNavigation", "propertyCardPicker", "reviewReimport", "unratedNoteDraft",
+    "classExportTiming", "propertyExportTiming", "individualExportTiming", "staleOrdinaryControls",
+    "rapidDoubleClick", "networkFailure", "timeoutSaved", "timeoutUnsaved", "recoveryFailure", "reloadDuringWrite",
+    "cancelWinsAcrossPages", "staleExportAcrossPages", "transitionAndToggleGate",
+    "heldVerdictAcrossRefresh", "heldRegularAcrossRefresh", "settlementRefreshRetry", "reloadSettlementRefreshRetry",
+    "cancelledVerdictExport", "timedOutRegularExport", "verdictDownloadCleanup",
 ])
 def test_review_set_browser(scenario):
     node = shutil.which("node")

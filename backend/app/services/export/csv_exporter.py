@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import csv
 import json
 import io
 
 from app.models.annotation import UNION_CONCEPT_FIELDS
 from app.models.job import Job
 from app.services.export.base import ExporterBase, union_cells
+from app.services.export.sanitize import spreadsheet_csv_writer
 
 
 class CSVExporter(ExporterBase):
@@ -20,10 +20,10 @@ class CSVExporter(ExporterBase):
 
     def export(self, job: Job) -> str:
         output = io.StringIO()
-        writer = csv.writer(output)
+        write_row = spreadsheet_csv_writer(output)
 
         # Header
-        writer.writerow([
+        write_row([
             "span_start", "span_end", "span_text",
             "concept_text", "folio_iri", "folio_label",
             "branch", "branch_color", "confidence", "source",
@@ -34,7 +34,7 @@ class CSVExporter(ExporterBase):
         for ann in job.result.annotations:
             for concept in ann.concepts:
                 hierarchy = " > ".join(concept.hierarchy_path) if concept.hierarchy_path else ""
-                writer.writerow([
+                write_row([
                     ann.span.start,
                     ann.span.end,
                     ann.span.text,
@@ -51,8 +51,8 @@ class CSVExporter(ExporterBase):
 
         # Individuals section (blank row separator)
         if job.result.individuals:
-            writer.writerow([])
-            writer.writerow([
+            write_row([])
+            write_row([
                 "span_start", "span_end", "mention_text",
                 "name", "individual_type", "class_labels",
                 "confidence", "source", "normalized_form", "url",
@@ -61,7 +61,7 @@ class CSVExporter(ExporterBase):
                 class_labels = "; ".join(
                     cl.folio_label or "" for cl in ind.class_links
                 )
-                writer.writerow([
+                write_row([
                     ind.span.start,
                     ind.span.end,
                     ind.mention_text,
@@ -76,14 +76,14 @@ class CSVExporter(ExporterBase):
 
         # Properties section (blank row separator)
         if job.result.properties:
-            writer.writerow([])
-            writer.writerow([
+            write_row([])
+            write_row([
                 "span_start", "span_end", "property_text",
                 "folio_iri", "folio_label", "confidence",
                 "source", "match_type", "domain_iris", "range_iris",
             ])
             for prop in job.result.properties:
-                writer.writerow([
+                write_row([
                     prop.span.start,
                     prop.span.end,
                     prop.property_text,
@@ -98,8 +98,8 @@ class CSVExporter(ExporterBase):
 
         # Triples section (blank row separator)
         if job.result.triples:
-            writer.writerow([])
-            writer.writerow([
+            write_row([])
+            write_row([
                 "subject", "predicate", "object", "sentence",
                 "voice", "has_folio_link", "subject_iri",
                 "object_iri", "predicate_iri", "confidence",
@@ -109,7 +109,7 @@ class CSVExporter(ExporterBase):
                 obj_iri = next((l.folio_iri for l in t.object_links if l.folio_iri), "")
                 pred_iri = next((l.folio_iri for l in t.predicate_links if l.folio_iri), "")
                 has_link = bool(t.subject_links or t.object_links or t.predicate_links)
-                writer.writerow([
+                write_row([
                     t.subject,
                     t.predicate,
                     t.object,
@@ -123,7 +123,7 @@ class CSVExporter(ExporterBase):
                 ])
 
         if job.result.ontology_id == "both":
-            writer.writerow([])
-            writer.writerow(["bridges"])
-            writer.writerow([json.dumps(job.result.bridges or [])])
+            write_row([])
+            write_row(["bridges"])
+            write_row([json.dumps(job.result.bridges or [])])
         return output.getvalue()

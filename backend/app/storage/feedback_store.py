@@ -21,6 +21,9 @@ class FeedbackStore:
         return self.base_dir / f"{feedback_id}.json"
 
     async def save(self, entry: FeedbackEntry) -> None:
+        self.save_entry(entry)
+
+    def save_entry(self, entry: FeedbackEntry) -> None:
         path = self._feedback_path(entry.id)
         data = entry.model_dump_json(indent=2)
         fd, tmp_path = tempfile.mkstemp(dir=self.base_dir, suffix=".tmp")
@@ -62,11 +65,15 @@ class FeedbackStore:
         return count
 
     async def find_by_annotation(self, job_id: str, annotation_id: str) -> FeedbackEntry | None:
-        """Find existing feedback for a specific annotation (one per annotation)."""
+        return self.find_entry(job_id, annotation_id)
+
+    def find_entry(self, job_id: str, annotation_id: str, candidate_id: str | None = None) -> FeedbackEntry | None:
+        """Find existing feedback for an ordinary tag or a specific review candidate."""
         for path in self.base_dir.glob("*.json"):
             try:
                 entry = FeedbackEntry.model_validate_json(path.read_text())
-                if entry.job_id == job_id and entry.annotation_id == annotation_id:
+                if (entry.job_id == job_id and entry.annotation_id == annotation_id
+                        and entry.candidate_id == candidate_id):
                     return entry
             except Exception:
                 continue

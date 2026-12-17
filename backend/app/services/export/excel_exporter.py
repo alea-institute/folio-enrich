@@ -6,12 +6,13 @@ import io
 import json
 
 from openpyxl import Workbook
+from openpyxl.cell import Cell
 from openpyxl.styles import Font, PatternFill
 
 from app.models.annotation import UNION_CONCEPT_FIELDS
 from app.models.job import Job
 from app.services.export.base import ExporterBase, union_cells
-from app.services.export.sanitize import clean_cell
+from app.services.export.sanitize import clean_cell, has_formula_prefix
 
 
 def _hex_to_rgb(hex_color: str) -> str:
@@ -21,8 +22,16 @@ def _hex_to_rgb(hex_color: str) -> str:
 
 
 def _append_row(ws, row: list) -> None:
-    """Append a data row, dropping characters openpyxl refuses to store."""
-    ws.append([clean_cell(v) for v in row])
+    """Sanitize a row and override type inference only for formula-leading text."""
+    cells = []
+    for value in row:
+        value = clean_cell(value)
+        if has_formula_prefix(value):
+            cell = Cell(ws, value=value)
+            cell.data_type = "s"
+            value = cell
+        cells.append(value)
+    ws.append(cells)
 
 
 def _confidence_fill(confidence: float) -> PatternFill | None:

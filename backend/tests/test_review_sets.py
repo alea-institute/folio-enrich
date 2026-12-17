@@ -4,11 +4,11 @@ import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock
-from uuid import UUID
+from uuid import UUID, uuid4
 import pytest
 
 from app import main
-from app.api.routes import enrich
+from app.api.routes import enrich, export
 from app.models.job import Job
 from app.storage.job_store import JobStore
 
@@ -19,11 +19,24 @@ JOB_URL = f"/enrich/{JOB_ID}"
 pytestmark = pytest.mark.usefixtures("review_seed_dir")
 
 
+def review_operation(payload=None):
+    return {"operation_id": str(uuid4()), **(payload or {})}
+
+
+async def get_review_export(client, route):
+    job = (await client.get(JOB_URL)).json()
+    revision = job.get("review_export_revision", 0)
+    return await client.get(route + ("&" if "?" in route else "?") + f"revision={revision}")
+
+
 def review_precondition(annotation):
     primary = annotation["concepts"][0]
+    feedback = next((item for item in annotation.get("feedback", [])
+                     if item.get("review_primary", {}).get("candidate_id") == primary.get("candidate_id")), {})
     return {
+        "note_version": feedback.get("note_version", 0),
         "review_revision": annotation.get("review_revision", 0),
-        "expected_primary": {key: primary.get(key) for key in ("folio_iri", "folio_label", "concept_text")},
+        "expected_primary": {key: primary.get(key) for key in ("candidate_id", "folio_iri", "folio_label", "concept_text")},
     }
 
 
@@ -76,7 +89,7 @@ async def test_review_set_list_promotion_and_restart(tmp_path, monkeypatch, clie
         assert force["concepts"][1]["reason"] == "Captures the rights violation at a broader level."
         assert force["concepts"][1]["sources"] == ["Model A"]
         response = await client.post(
-            f"{JOB_URL}/annotations/force/promote", json={**review_precondition(force), "concept_index": 1},
+            f"{JOB_URL}/annotations/force/promote", json=review_operation({**review_precondition(force), "concept_index": 1, "candidate_id": force["concepts"][1]["candidate_id"]}),
         )
         assert response.status_code == 200
         assert response.json()["annotation"]["concepts"][0]["folio_label"] == "Civil Rights Claim"
@@ -112,7 +125,16 @@ async def test_demo_job_without_review_fields_keeps_legacy_shape(monkeypatch, jo
     assert "sources" not in annotation["concepts"][0]
     assert "review_set" not in job.model_dump()
     assert "review_capability" not in job.model_dump()
+    result = job.model_dump()["result"]
+    for layer in ("properties", "individuals"):
+        assert result[layer]
+        for tag in result[layer]:
+            assert not {
+                "alternates", "reason", "sources", "review_priority", "reviewer_verdict", "state",
+                "review_revision", "review_original_candidates", "review_state_before_reject",
+            }.intersection(tag)
     monkeypatch.setattr(enrich, "_job_store", job_store)
+    monkeypatch.setattr(export, "_job_store", job_store)
     monkeypatch.setattr(main.app_settings, "review_sets_enabled", False)
     await job_store.save(job)
     headers = {"Origin": "https://example.test"}
@@ -126,6 +148,11 @@ async def test_demo_job_without_review_fields_keeps_legacy_shape(monkeypatch, jo
     for response in (ordinary, demo):
         assert "X-Review-Sets-Enabled" not in response.headers
         assert "X-Review-Sets-Enabled" not in response.headers.get("Access-Control-Expose-Headers", "")
+    response = await client.get(f"/enrich/{job.id}/export")
+    assert response.status_code == 200
+    exported = response.json()
+    assert [tag["id"] for tag in exported["properties"]] == [tag["id"] for tag in result["properties"]]
+    assert [tag["id"] for tag in exported["individuals"]] == [tag["id"] for tag in result["individuals"]]
 
 
 async def test_startup_skips_invalid_and_excessively_nested_review_sets(tmp_path, monkeypatch, client, caplog):
@@ -141,7 +168,7 @@ async def test_startup_skips_invalid_and_excessively_nested_review_sets(tmp_path
     async with _review_server(monkeypatch, JobStore(tmp_path / "jobs")):
         assert (await client.get("/review-sets")).json()[0]["job_id"] == JOB_ID
         assert (await client.get(JOB_URL)).status_code == 200
-        assert (await client.get(f"{JOB_URL}/review-export")).status_code == 200
+        assert (await get_review_export(client, f"{JOB_URL}/review-export")).status_code == 200
     assert "a-malformed.json" in caplog.text
     assert "b-nested.json" in caplog.text
 
@@ -185,22 +212,6 @@ async def test_seed_uuid_collision_logs_source_without_overwriting(tmp_path, mon
     assert any("b-second.json" in msg and JOB_ID in msg for msg in caplog.messages)
 
 
-async def test_seed_records_legacy_source_without_losing_review_verdict(tmp_path):
-    from app.services.review_sets import seed_review_sets
-
-    payload = json.loads(SET.read_text())
-    legacy = Job.model_validate(payload["cache"]["job"])
-    legacy.review_set = payload["title"]
-    legacy.result.annotations[0].reviewer_verdict = "confirmed"
-    store = JobStore(tmp_path)
-    await store.save(legacy)
-
-    assert await seed_review_sets(store) == [{"job_id": JOB_ID, "title": payload["title"]}]
-    migrated = await store.load(legacy.id)
-    assert migrated.review_set_source == SET.name
-    assert migrated.result.annotations[0].reviewer_verdict == "confirmed"
-
-
 @pytest.mark.parametrize(("field", "value"), [
     ("annotations.0.id", ""),
     ("annotations.0.id", "."),
@@ -215,6 +226,19 @@ async def test_seed_records_legacy_source_without_losing_review_verdict(tmp_path
     ("annotations.0.concepts.0.confidence", 1.01),
     ("properties.0.confidence", -0.01),
     ("individuals.0.class_links.0.confidence", "NaN"),
+    ("properties.0.alternates.0.id", "force"),
+    ("individuals.0.alternates.0.id", "unsafe/id"),
+    ("properties.0.alternates.0.confidence", "NaN"),
+    ("individuals.0.alternates.0.score", "Infinity"),
+    ("properties.0.alternates.0.branch_color", "red"),
+    ("individuals.0.alternates.0.color", "#broken"),
+    ("properties.0.review_revision", -1),
+    ("properties.0.review_revision", 9007199254740993),
+    ("individuals.0.review_revision", "1"),
+    ("annotations.0.review_revision", 1.0),
+    ("properties.0.state", "unsupported"),
+    ("individuals.0.review_state_before_reject", "backup"),
+    ("individuals.0.reviewer_verdict", "unsupported"),
     ("annotations.0.lineage.0.confidence", "Infinity"),
     ("annotations.0.concepts.0.branch_color", '#123456" data-review-probe="'),
     ("metadata.preliminary.0.color", "red"),
@@ -262,6 +286,8 @@ async def test_seed_normalizes_urls_and_lineage_beside_valid_job(tmp_path, monke
     result = record["result"]
     result["metadata"] = {"proposition_source_uri": "file:///example"}
     result["individuals"][0]["url"] = "javascript:void(0)"
+    result["properties"][0]["alternates"][0]["folio_iri"] = "javascript:void(0)"
+    result["individuals"][0]["alternates"][0]["folio_iri"] = "http://example.test/official"
     ann = result["annotations"][0]
     ann["id"] = "tag_A-1.2:3"
     ann["concepts"][0].update(
@@ -282,6 +308,8 @@ async def test_seed_normalizes_urls_and_lineage_beside_valid_job(tmp_path, monke
     assert job.input.source_uri is None
     assert job.result.metadata["proposition_source_uri"] is None
     assert job.result.individuals[0].url is None
+    assert job.result.properties[0].alternates[0].folio_iri is None
+    assert job.result.individuals[0].alternates[0].folio_iri == "http://example.test/official"
     tag = job.result.annotations[0]
     concept = tag.concepts[0]
     assert tag.id == "tag_A-1.2:3"

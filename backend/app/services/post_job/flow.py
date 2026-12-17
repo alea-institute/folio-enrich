@@ -271,6 +271,26 @@ async def on_job_failed(store, job: Job) -> None:
         job.post_job = stored.post_job
 
 
+def prepare_override(job: Job, review: bool | None, push: bool | None, *, push_allowed: bool) -> tuple[PostJobState, bool]:
+    if job.status == JobStatus.FAILED:
+        raise PostJobError("The job failed; there is nothing to review or push.")
+    state = effective_state(job).model_copy(deep=True)
+    _heal_interrupted(state, job.id)
+    if review is not None:
+        state.review = "required" if review else "skipped"
+    if push is not None:
+        turned_on = push and state.push != "requested"
+        if turned_on and not push_allowed:
+            raise PostJobError(PUSH_ACCESS_MESSAGE, 403)
+        state.push = "requested" if push else "not_requested"
+        if turned_on and state.push_status in RETRYABLE_PUSH_STATUSES:
+            state.push_status = "not_requested"  # a fresh opt-in tries again
+    push_due = _reconcile(state, job_done=job.status == JobStatus.COMPLETED)
+    if push_due:
+        _queue(state, job.id)
+    return state, push_due
+
+
 async def apply_override(
     store,
     job_id: UUID,
@@ -287,26 +307,25 @@ async def apply_override(
     """
     async with _lock(job_id):
         job = await _load(store, job_id)
-        if job.status == JobStatus.FAILED:
-            raise PostJobError("The job failed; there is nothing to review or push.")
-        state = effective_state(job).model_copy(deep=True)
-        _heal_interrupted(state, job_id)
-        if review is not None:
-            state.review = "required" if review else "skipped"
-        if push is not None:
-            turned_on = push and state.push != "requested"
-            if turned_on and not push_allowed:
-                raise PostJobError(PUSH_ACCESS_MESSAGE, 403)
-            state.push = "requested" if push else "not_requested"
-            if turned_on and state.push_status in RETRYABLE_PUSH_STATUSES:
-                state.push_status = "not_requested"  # a fresh opt-in tries again
-        push_due = _reconcile(state, job_done=job.status == JobStatus.COMPLETED)
-        if push_due:
-            _queue(state, job_id)
+        state, push_due = prepare_override(job, review, push, push_allowed=push_allowed)
         await _commit(store, job, state)
     if push_due:
         schedule_push(store, job_id)
     return job
+
+
+def prepare_completion(job: Job) -> tuple[PostJobState | None, bool]:
+    state = effective_state(job).model_copy(deep=True)
+    if job.status != JobStatus.COMPLETED or state.review_status == "pending_job":
+        raise PostJobError("The job has not finished yet.")
+    if state.review_status != "awaiting_review":
+        return None, False  # Already completed or review not required.
+    state.review_status = "completed"
+    state.review_completed_at = _now()
+    push_due = _reconcile(state, job_done=True)
+    if push_due:
+        _queue(state, job.id)
+    return state, push_due
 
 
 async def complete_review(store, job_id: UUID) -> Job:
@@ -316,20 +335,37 @@ async def complete_review(store, job_id: UUID) -> Job:
     """
     async with _lock(job_id):
         job = await _load(store, job_id)
-        state = effective_state(job).model_copy(deep=True)
-        if job.status != JobStatus.COMPLETED or state.review_status == "pending_job":
-            raise PostJobError("The job has not finished yet.")
-        if state.review_status != "awaiting_review":
-            return job  # already completed or review not required: idempotent
-        state.review_status = "completed"
-        state.review_completed_at = _now()
-        push_due = _reconcile(state, job_done=True)
-        if push_due:
-            _queue(state, job_id)
+        state, push_due = prepare_completion(job)
+        if state is None:
+            return job
         await _commit(store, job, state)
     if push_due:
         schedule_push(store, job_id)
     return job
+
+
+def _prepare_retry(job: Job) -> PostJobState:
+    state = effective_state(job).model_copy(deep=True)
+    if job.status != JobStatus.COMPLETED or state.review_status == "pending_job":
+        raise PostJobError("The job has not finished yet.")
+    if is_push_in_flight(job.id):
+        raise PostJobError("A push for this job is already in progress.")
+    _heal_interrupted(state, job.id)
+    if state.push_status not in RETRYABLE_PUSH_STATUSES:
+        raise PostJobError(
+            "Nothing to retry: this route only retries a failed or interrupted push. "
+            "Use PATCH /enrich/{job_id}/post-job with push_to_insights=true to request a push."
+        )
+    if state.review_status == "awaiting_review":
+        raise PostJobError("Complete or skip the review before pushing.")
+    state.push = "requested"
+    return state
+
+
+def prepare_queued_retry(job: Job) -> tuple[PostJobState, bool]:
+    state = _prepare_retry(job)
+    _queue(state, job.id)
+    return state, True
 
 
 async def retry_push(store, job_id: UUID) -> Job:
@@ -339,20 +375,7 @@ async def retry_push(store, job_id: UUID) -> Job:
     """
     async with _lock(job_id):
         job = await _load(store, job_id)
-        state = effective_state(job).model_copy(deep=True)
-        if job.status != JobStatus.COMPLETED or state.review_status == "pending_job":
-            raise PostJobError("The job has not finished yet.")
-        if is_push_in_flight(job_id):
-            raise PostJobError("A push for this job is already in progress.")
-        _heal_interrupted(state, job_id)
-        if state.push_status not in RETRYABLE_PUSH_STATUSES:
-            raise PostJobError(
-                "Nothing to retry: this route only retries a failed or interrupted push. "
-                "Use PATCH /enrich/{job_id}/post-job with push_to_insights=true to request a push."
-            )
-        if state.review_status == "awaiting_review":
-            raise PostJobError("Complete or skip the review before pushing.")
-        state.push = "requested"
+        state = _prepare_retry(job)
         await _commit(store, job, state)
     return await run_push(store, job_id)
 

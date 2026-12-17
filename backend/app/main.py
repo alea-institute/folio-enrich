@@ -260,7 +260,9 @@ def _app_version() -> str:
 
 app = FastAPI(title=app_settings.app_name, version=_app_version(), lifespan=lifespan)
 
-# Middleware (order matters: outermost first)
+# Starlette runs the last middleware added first. Disabled routes pass through
+# the same CORS, security and rate-limit layers as unknown routes.
+app.add_middleware(review_sets.ReviewSetAvailabilityMiddleware)
 app.add_middleware(
     RateLimitMiddleware,
     max_requests=app_settings.rate_limit_requests,
@@ -292,6 +294,19 @@ app.include_router(ollama.router)
 app.include_router(folio_update.router)
 app.include_router(ontologies.router)
 app.include_router(insights.router)
+
+_full_openapi = app.openapi
+_review_paths = {route.path for route in review_sets.router.routes}
+
+
+def _openapi():
+    schema = _full_openapi()
+    if app_settings.review_sets_enabled:
+        return schema
+    return {**schema, "paths": {path: spec for path, spec in schema["paths"].items() if path not in _review_paths}}
+
+
+app.openapi = _openapi
 
 # Serve frontend
 _frontend_dir = Path(__file__).resolve().parent.parent.parent / "frontend"

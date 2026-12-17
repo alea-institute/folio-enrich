@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, model_serializer, model_validator
@@ -19,6 +19,18 @@ class StageEvent(BaseModel):
     reasoning: str = ""
 
 
+MAX_REVIEW_REVISION = 2**53 - 1
+ReviewRevision = Annotated[int, Field(strict=True, ge=0, le=MAX_REVIEW_REVISION)]
+
+
+class CandidateIdentity(BaseModel):
+    candidate_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    folio_iri: str | None
+    folio_label: str | None
+    concept_text: str
+    annotation_id: str | None = None
+
+
 class FeedbackItem(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid4()))
     rating: str  # "up" or "down"
@@ -28,6 +40,10 @@ class FeedbackItem(BaseModel):
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
 
+    review_primary: CandidateIdentity | None = Field(default=None, exclude_if=lambda value: value is None)
+    review_revision: ReviewRevision | None = Field(default=None, exclude_if=lambda value: value is None)
+    note_version: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
+
 
 class Span(BaseModel):
     start: int
@@ -36,7 +52,11 @@ class Span(BaseModel):
     sentence_text: str | None = None
 
 
-class ConceptMatch(BaseModel):
+class ReviewCandidate(BaseModel):
+    candidate_id: str | None = Field(default=None, frozen=True, exclude_if=lambda value: value is None)
+
+
+class ConceptMatch(ReviewCandidate):
     concept_text: str
     folio_iri: str | None = None
     folio_label: str | None = None
@@ -88,6 +108,7 @@ class ConceptMatch(BaseModel):
         return data
 
 
+ReviewState = Literal["preliminary", "confirmed", "rejected"]
 ReviewerVerdict = Literal["unreviewed", "confirmed", "rejected", "swapped"]
 
 
@@ -106,24 +127,38 @@ class Annotation(ReviewableTag):
     dismissed_at: str | None = None  # ISO timestamp when user dismissed
     lineage: list[StageEvent] = Field(default_factory=list)
     feedback: list[FeedbackItem] = Field(default_factory=list)
-    review_revision: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
+    review_revision: ReviewRevision = Field(default=0, exclude_if=lambda value: value == 0)
     review_original_concepts: list[ConceptMatch] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    review_original_candidates: tuple[ConceptMatch | None, ...] | None = Field(
+        default=None, frozen=True, exclude_if=lambda value: value is None
+    )
 
 
-class IndividualClassLink(BaseModel):
+class LayerReviewTag(ReviewableTag):
+    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    sources: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+    state: ReviewState | None = Field(default=None, exclude_if=lambda value: value is None)
+    review_state_before_reject: ReviewState | None = Field(default=None, exclude_if=lambda value: value is None)
+    review_revision: ReviewRevision = Field(default=0, exclude_if=lambda value: value == 0)
+
+
+class IndividualClassLink(ReviewCandidate):
     """Links an Individual to an OWL Class annotation."""
 
     annotation_id: str | None = None  # ID of the class Annotation
     folio_iri: str | None = None
     folio_label: str | None = None
+    folio_definition: str | None = Field(default=None, exclude_if=lambda value: value is None)
     branch: str = ""
     relationship: str = "instance_of"
     confidence: float = 0.0
+    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    sources: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-class Individual(ReviewableTag):
+class Individual(LayerReviewTag):
     """An OWL Individual — a named instance of one or more OWL Classes."""
 
     id: str = Field(default_factory=lambda: str(uuid4()))
@@ -138,6 +173,21 @@ class Individual(ReviewableTag):
     url: str | None = None  # URL from CiteURL normalization
     lineage: list[StageEvent] = Field(default_factory=list)
     feedback: list[FeedbackItem] = Field(default_factory=list)
+
+    alternates: list[IndividualClassLink | None] | None = Field(default=None, exclude_if=lambda value: value is None)
+    review_original_candidates: tuple[IndividualClassLink | None, ...] | None = Field(
+        default=None, frozen=True, exclude_if=lambda value: value is None
+    )
+    review_no_primary_class: bool = Field(default=False, exclude_if=lambda value: not value)
+    # Null class choices keep their wire representation and carry IDs by slot.
+    review_null_candidate_ids: dict[int, str] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    review_original_null_candidate_ids: dict[int, str] | None = Field(
+        default=None, frozen=True, exclude_if=lambda value: not value,
+    )
+
+    @property
+    def primary_class_link(self) -> IndividualClassLink | None:
+        return self.class_links[0] if self.class_links and not self.review_no_primary_class else None
 
 
 class TripleLink(BaseModel):
@@ -186,7 +236,24 @@ class SentencePOS(BaseModel):
     head_indices: list[int] = Field(default_factory=list)
 
 
-class PropertyAnnotation(ReviewableTag):
+class PropertyCandidate(ReviewCandidate):
+    folio_iri: str | None = None
+    folio_label: str | None = None
+    folio_definition: str | None = None
+    folio_examples: list[str] | None = None
+    folio_alt_labels: list[str] | None = None
+    domain_iris: list[str] = Field(default_factory=list)
+    range_iris: list[str] = Field(default_factory=list)
+    inverse_of_iri: str | None = None
+    inverse_of_label: str | None = None
+    confidence: float = 0.0
+    source: str = "aho_corasick"
+    match_type: str | None = None
+    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    sources: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class PropertyAnnotation(LayerReviewTag):
     """An OWL ObjectProperty match — a verb/relation found in the text."""
 
     id: str = Field(default_factory=lambda: str(uuid4()))
@@ -206,6 +273,16 @@ class PropertyAnnotation(ReviewableTag):
     match_type: str | None = None  # "preferred" or "alternative"
     lineage: list[StageEvent] = Field(default_factory=list)
     feedback: list[FeedbackItem] = Field(default_factory=list)
+
+    candidate_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    alternates: list[PropertyCandidate] | None = Field(default=None, exclude_if=lambda value: value is None)
+    review_original_candidates: tuple[PropertyCandidate, ...] | None = Field(
+        default=None, frozen=True, exclude_if=lambda value: value is None
+    )
+
+    @property
+    def primary_candidate(self) -> PropertyCandidate:
+        return PropertyCandidate.model_validate(self, from_attributes=True)
 
 
 def stamp_union_concept(concept: ConceptMatch, service, *, cache=None) -> ConceptMatch:

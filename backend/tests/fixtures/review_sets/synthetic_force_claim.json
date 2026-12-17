@@ -125,6 +125,18 @@
             },
             "folio_label": "Claims",
             "folio_iri": "https://example.org/review/claims",
+            "review_priority": 1,
+            "reason": "The text names a claim.",
+            "sources": ["Model A"],
+            "alternates": [
+              {
+                "folio_iri": "https://example.org/review/asserted",
+                "folio_label": "Asserted",
+                "folio_definition": "Expressed as a claim.",
+                "reason": "Captures the asserting relation.",
+                "sources": ["Model B"]
+              }
+            ],
             "confidence": 0.85
           }
         ],
@@ -139,6 +151,15 @@
               "text": "Officer Vale"
             },
             "confidence": 0.9,
+            "review_priority": 1,
+            "alternates": [
+              {
+                "folio_iri": "https://example.org/review/public-official",
+                "folio_label": "Public Official",
+                "reason": "Captures the official role broadly.",
+                "sources": ["Model B"]
+              }
+            ],
             "class_links": [
               {
                 "folio_iri": "https://example.org/review/police-officer",

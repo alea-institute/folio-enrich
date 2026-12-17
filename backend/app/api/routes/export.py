@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 
+from app.api.review_access import require_displayed_review_revision, require_review_candidates
 from app.services.export.registry import get_exporter, list_formats
 from app.storage.job_store import JobStore
 
@@ -18,18 +19,22 @@ _job_store = JobStore()
 async def export_job(
     job_id: UUID,
     format: str = "json",
+    revision: str | None = None,
     include_dismissed: bool = Query(False, description="Include rejected/dismissed annotations"),
 ) -> Response:
     job = await _job_store.load(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
+    require_review_candidates(job)
+    require_displayed_review_revision(job, revision)
 
     # Filter out dismissed annotations unless explicitly requested
     if not include_dismissed:
         job = copy.deepcopy(job)
-        job.result.annotations = [
-            a for a in job.result.annotations if a.state != "rejected"
-        ]
+        job.result.annotations = [a for a in job.result.annotations if a.state != "rejected"]
+        if job.review_set:
+            job.result.properties = [p for p in job.result.properties if p.state != "rejected"]
+            job.result.individuals = [i for i in job.result.individuals if i.state != "rejected"]
 
     try:
         exporter = get_exporter(format)
@@ -40,7 +45,13 @@ async def export_job(
         )
 
     content = exporter.export(job)
+    headers = {}
+    if job.review_set:
+        headers["X-Review-Export-Revision"] = str(job.review_export_revision)
+        if format == "brat":
+            headers["Content-Disposition"] = f'attachment; filename="folio-enrich-{str(job.id)[:8]}-brat.ann"'
     return Response(
         content=content if isinstance(content, bytes) else content.encode(),
         media_type=exporter.content_type,
+        headers=headers,
     )

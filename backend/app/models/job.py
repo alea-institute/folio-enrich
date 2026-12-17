@@ -103,6 +103,12 @@ class PostJobState(BaseModel):
     revision: int = 0
 
 
+class ReviewOperation(BaseModel):
+    outcome: Literal["committed", "cancelled"]
+    result: dict[str, Any] | None = None
+    request_digest: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class Job(BaseModel):
     id: UUID = Field(default_factory=uuid4)
     status: JobStatus = JobStatus.PENDING
@@ -115,6 +121,15 @@ class Job(BaseModel):
     post_job: PostJobState | None = None
     review_set: str | None = None  # Display title for an imported review job.
     review_set_source: str | None = None  # File name that owns this review-set UUID.
+    review_candidates_initialized: bool = Field(default=False, exclude_if=lambda value: not value)
+    # Persisted with each review-set mutation, including notes that leave the tag revision alone.
+    review_export_revision: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
+
+    review_operations: dict[str, ReviewOperation] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    # Compact settled outcomes prevent replay even after the full response ages out.
+    retired_review_operations: dict[str, ReviewOperation] = Field(
+        default_factory=dict, exclude_if=lambda value: not value,
+    )
 
     @model_serializer(mode="wrap")
     def _omit_optional_workflows(self, handler):
@@ -122,7 +137,17 @@ class Job(BaseModel):
         for key in ("post_job", "review_set", "review_set_source"):
             if getattr(self, key) is None:
                 data.pop(key, None)
+        if self.review_set:
+            data["review_export_revision"] = self.review_export_revision
+        else:
+            data.pop("review_export_revision", None)
+        if self.reimport_required:
+            data["reimport_required"] = True
         return data
+
+    @property
+    def reimport_required(self) -> bool:
+        return bool(self.review_set and not self.review_candidates_initialized)
 
     @property
     def ontology(self) -> str:

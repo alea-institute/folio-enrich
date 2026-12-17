@@ -6,6 +6,21 @@ from app.models.job import Job
 from app.services.export.base import ExporterBase, triple_link_fields, union_fields
 
 
+def _class_link(cl) -> dict:
+    return {
+        k: v
+        for k, v in {
+            "annotation_id": cl.annotation_id,
+            "folio_iri": cl.folio_iri,
+            "folio_label": cl.folio_label,
+            "branch": cl.branch,
+            "relationship": cl.relationship,
+            "confidence": cl.confidence,
+        }.items()
+        if v
+    }
+
+
 class JSONExporter(ExporterBase):
     @property
     def format_name(self) -> str:
@@ -71,21 +86,12 @@ class JSONExporter(ExporterBase):
                         "end": ind.span.end,
                         "text": ind.span.text,
                     },
-                    "class_links": [
-                        {
-                            k: v
-                            for k, v in {
-                                "annotation_id": cl.annotation_id,
-                                "folio_iri": cl.folio_iri,
-                                "folio_label": cl.folio_label,
-                                "branch": cl.branch,
-                                "relationship": cl.relationship,
-                                "confidence": cl.confidence,
-                            }.items()
-                            if v
-                        }
-                        for cl in ind.class_links
-                    ],
+                    **({
+                        "primary_class_link": _class_link(ind.primary_class_link) if ind.primary_class_link else None,
+                        "secondary_class_links": [
+                            _class_link(link) for link in ind.class_links[int(ind.primary_class_link is not None):]
+                        ],
+                    } if job.review_set else {"class_links": [_class_link(cl) for cl in ind.class_links]}),
                     "confidence": ind.confidence,
                     "source": ind.source,
                     **({"normalized_form": ind.normalized_form} if ind.normalized_form else {}),
