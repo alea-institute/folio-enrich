@@ -213,6 +213,7 @@ async def test_review_export_revision_tracks_committed_verdicts(
         return await update(*args)
 
     monkeypatch.setattr(job_store, "update", hold_update)
+    monkeypatch.setattr(export, "_job_store", job_store)
     repo = Path(__file__).resolve().parents[2]
     process = await asyncio.create_subprocess_exec(
         node, str(repo / "backend/tests/browser/review_set_ui.cjs"),
@@ -263,6 +264,10 @@ async def test_review_export_revision_tracks_committed_verdicts(
     assert stale.status_code == 409
     assert after["exported_revision"] == 2
     assert (await client.get(f"{JOB_URL}/review-export")).json() == after
+    with_dismissed = (await client.get(f"{JOB_URL}/export?format=json&include_dismissed=true")).json()
+    assert any(row.get("id") == tag_id or (
+        layer == "annotations" and row["span"]["text"] == tag["span"]["text"]
+    ) for row in with_dismissed[layer])
 
 
 async def test_review_export_keeps_verdicts_and_original_candidates(client, job_store, monkeypatch, review_seed_dir):
@@ -693,3 +698,14 @@ async def test_import_distinguishes_identical_candidates_and_binds_writes_to_ids
         verdict = await client.post(f"{route}/reject", json=stale)
         assert verdict.status_code == 409
         assert tag_from((await client.get(JOB_URL)).json()) == updated
+
+@pytest.mark.parametrize("number", ["1e-400", "0.10000000000000001", "9007199254740991.1", "1e400"])
+async def test_review_import_rejects_lossy_decimal(number, job_store, review_source_seed, caplog):
+    path, payload = review_source_seed
+    payload["cache"]["job"]["result"]["metadata"]["review_source"] = {
+        **REVIEW_SOURCE, "extension": "DECIMAL_FIXTURE",
+    }
+    path.write_text(json.dumps(payload).replace('"DECIMAL_FIXTURE"', number), encoding="utf-8")
+    assert await seed_review_sets(job_store) == []
+    assert await job_store.load(UUID(JOB_ID)) is None
+    assert "number cannot round-trip" in caplog.text

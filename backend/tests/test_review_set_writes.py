@@ -893,3 +893,78 @@ async def test_candidate_note_blur_is_independent_of_verdicts_and_restore_preser
     expected = {old_id: "Blur after swap", new_id: "Alternate note"}
     assert {item["review_primary"]["candidate_id"]: item["comment"] for item in restored["feedback"]} == expected
     assert {entry.candidate_id: entry.comment for entry in await feedback._feedback_store.list_all()} == expected
+
+async def test_rated_note_rebuilds_external_feedback_after_admin_clear(seeded_reviews, client, monkeypatch):
+    monkeypatch.setattr(settings, "admin_token", "test-admin")
+    client.headers["X-Annotation-Token"] = "test-admin"
+    tag = await get_tag(client)
+    payload = {"annotation_id": "force", "rating": "up", **review_precondition(tag)}
+    rated = await client.post(f"{JOB_URL}/feedback", json={**payload, "comment": "Before clear"})
+    assert rated.status_code == 201
+    cleared = await client.delete("/feedback", headers={"X-Admin-Token": "test-admin"})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json() == {"deleted": 1}
+    assert await feedback._feedback_store.list_all() == []
+
+    saved = await client.post(f"{JOB_URL}/feedback", json={
+        **payload, "note_only": True, "comment": "After clear",
+    })
+    assert saved.status_code == 201, saved.text
+    [item] = (await get_tag(client))["feedback"]
+    [entry] = await feedback._feedback_store.list_all()
+    assert (item["id"], item["rating"], item["comment"]) == (saved.json()["id"], entry.rating, entry.comment)
+    assert item["id"] == entry.id
+    assert (entry.rating, entry.comment) == ("up", "After clear")
+
+
+async def test_unrated_note_can_be_saved_and_later_rated(seeded_reviews, client):
+    payload = {"annotation_id": "force", **review_precondition(await get_tag(client))}
+    saved = await client.post(f"{JOB_URL}/feedback", json={
+        **payload, "note_only": True, "comment": "Standalone note",
+    })
+    assert saved.status_code == 201, saved.text
+    [item] = (await get_tag(client))["feedback"]
+    assert item["comment"] == "Standalone note"
+    assert item["rating"] == "note"
+    assert await feedback._feedback_store.list_all() == []
+
+    rated = await client.post(f"{JOB_URL}/feedback", json={**payload, "rating": "up"})
+    assert rated.status_code == 201, rated.text
+    [item] = (await get_tag(client))["feedback"]
+    assert item["rating"] == "up"
+    assert item["comment"] == "Standalone note"
+    assert item["id"] == rated.json()["id"]
+
+
+async def test_no_class_swap_exports_individual_without_a_class(seeded_reviews, client):
+    def add_candidates(job):
+        individual = next(tag for tag in job.result.individuals if tag.id == "vale")
+        individual.class_links.append(individual.primary_class_link.model_copy(update={
+            "candidate_id": "synthetic-secondary", "folio_label": "Secondary class",
+            "folio_iri": "https://example.org/synthetic-secondary",
+        }))
+        individual.alternates.append(None)
+        individual.review_null_candidate_ids[len(individual.alternates)] = "synthetic-no-class"
+        return True
+
+    await seeded_reviews.update(UUID(JOB_ID), add_candidates)
+    prior = await get_layer_tag(client, "individuals")
+    swapped = await client.post(f"{JOB_URL}/individuals/vale/swap", json={
+        **layer_precondition(prior, "individuals"), "candidate_id": "synthetic-no-class",
+    })
+    assert swapped.status_code == 200, swapped.text
+    individual = swapped.json()["annotation"]
+    assert individual["review_no_primary_class"]
+    assert individual["class_links"] == prior["class_links"][1:]
+
+    html = await client.get(f"{JOB_URL}/export?format=html")
+    assert html.status_code == 200
+    assert f'title="{individual["name"]} ({individual["individual_type"]})"' in html.text
+    assert "Secondary class" not in html.text
+
+    brat = await client.get(f"{JOB_URL}/export?format=brat")
+    assert brat.status_code == 200
+    row = next(line for line in brat.text.splitlines() if line.endswith("\t" + individual["mention_text"]))
+    tag_ref, label, *_ = row.split()
+    assert label == individual["individual_type"].upper()
+    assert not any(f"FOLIO_IRI {tag_ref} " in line for line in brat.text.splitlines())

@@ -22,7 +22,7 @@ from app.api.review_access import (
     review_conflict,
 )
 from app.config import settings
-from app.models.annotation import Annotation, FeedbackItem
+from app.models.annotation import Annotation, CandidateIdentity, FeedbackItem
 from app.models.feedback import FeedbackEntry, InsightsSummary
 from app.models.job import Job
 from app.storage.feedback_store import FeedbackStore
@@ -79,6 +79,7 @@ def _upsert_feedback(
     identity = review_snapshot.expected_primary if review_snapshot else None
     candidate_id = identity.candidate_id if identity else None
     existing = _feedback_store.find_entry(job_id, annotation.id, candidate_id)
+    prior = _candidate_feedback(annotation, candidate_id) if identity else None
     if existing:
         existing.rating = rating
         if stage:
@@ -121,23 +122,38 @@ def _upsert_feedback(
         review_primary=identity,
         review_revision=review_snapshot.review_revision if review_snapshot else None,
     )
-    others = [prior for prior in annotation.feedback if prior.id != item.id] if identity else []
+    others = [old for old in annotation.feedback if old is not prior and old.id != item.id] if identity else []
     annotation.feedback = [item, *others]
 
     return entry.id
 
 
-def _save_candidate_note(job_id: str, tag: Annotation, candidate_id: str | None, comment: str) -> str:
-    if candidate_id is None or not any(c.candidate_id == candidate_id for c in tag.concepts):
-        raise review_conflict()
-    entry = _feedback_store.find_entry(job_id, tag.id, candidate_id)
-    item = next((item for item in tag.feedback
+def _candidate_feedback(tag: Annotation, candidate_id: str | None) -> FeedbackItem | None:
+    return next((item for item in tag.feedback
                  if item.review_primary and item.review_primary.candidate_id == candidate_id), None)
-    if entry is None or item is None:
+
+
+def _save_candidate_note(job_id: str, tag: Annotation, identity: CandidateIdentity | None, comment: str) -> str:
+    candidate_id = identity.candidate_id if identity else None
+    concept = next((c for c in tag.concepts if candidate_id and c.candidate_id == candidate_id), None)
+    if concept is None:
         raise review_conflict()
-    entry.comment = item.comment = comment
-    _feedback_store.save_entry(entry)
-    return entry.id
+    item = _candidate_feedback(tag, candidate_id)
+    if item is None:
+        item = FeedbackItem(rating="note", review_primary=CandidateIdentity.model_validate(concept, from_attributes=True))
+        tag.feedback.insert(0, item)
+    item.comment = comment
+    if item.rating in VALID_RATINGS:
+        entry = _feedback_store.find_entry(job_id, tag.id, candidate_id) or FeedbackEntry(
+            id=str(uuid4()), job_id=job_id, annotation_id=tag.id, rating=item.rating, stage=item.stage,
+            annotation_text=tag.span.text, sentence_text=tag.span.sentence_text, candidate_id=candidate_id,
+            folio_iri=concept.folio_iri, folio_label=concept.folio_label, created_at=item.created_at,
+            lineage=[event.model_dump() for event in tag.lineage],
+        )
+        entry.comment = comment
+        _feedback_store.save_entry(entry)
+        item.id = entry.id
+    return item.id
 
 
 async def remove_feedback_for_annotation(job_id: str, annotation_id: str) -> None:
@@ -156,7 +172,7 @@ async def save_job_feedback(
     job_id: UUID | str, req: JobFeedbackRequest | FeedbackRequest, request: Request, store: JobStore,
     *, expected: ReviewPrecondition | None = None, note_only: bool = False,
 ) -> dict:
-    if req.rating not in VALID_RATINGS:
+    if not note_only and req.rating not in VALID_RATINGS:
         raise HTTPException(status_code=422, detail=f"rating must be one of {VALID_RATINGS}")
 
     legacy_job_id = job_id if isinstance(job_id, str) else None
@@ -181,13 +197,14 @@ async def save_job_feedback(
                 raise review_conflict()
             tag = _feedback_annotation(current, req.annotation_id)
             if note_only:
-                candidate_id = expected.expected_primary.candidate_id if expected and expected.expected_primary else None
-                entry_id = _save_candidate_note(str(job_id), tag, candidate_id, req.comment)
+                entry_id = _save_candidate_note(str(job_id), tag, expected.expected_primary if expected else None, req.comment)
             else:
                 check_review_precondition(tag, expected)
                 advance_review_revision(tag)
+                item = _candidate_feedback(tag, expected.expected_primary.candidate_id)
+                comment = item.comment if item and "comment" not in req.model_fields_set else req.comment
                 entry_id = _upsert_feedback(
-                    str(job_id), tag, req.rating, req.stage, req.comment, review_snapshot=expected,
+                    str(job_id), tag, req.rating, req.stage, comment, review_snapshot=expected,
                 )
             response.update(id=entry_id, status="saved", annotation=tag)
             return True

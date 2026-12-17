@@ -29,9 +29,10 @@ async def export_job(
     # Filter out dismissed annotations unless explicitly requested
     if not include_dismissed:
         job = copy.deepcopy(job)
-        job.result.annotations = [
-            a for a in job.result.annotations if a.state != "rejected"
-        ]
+        job.result.annotations = [a for a in job.result.annotations if a.state != "rejected"]
+        if job.review_set:
+            job.result.properties = [p for p in job.result.properties if p.state != "rejected"]
+            job.result.individuals = [i for i in job.result.individuals if i.state != "rejected"]
 
     try:
         exporter = get_exporter(format)

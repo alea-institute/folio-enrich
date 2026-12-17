@@ -162,6 +162,7 @@ for layer in ("properties", "individuals"):
 
 
 class ReviewFeedbackRequest(JobFeedbackRequest, ReviewPrecondition):
+    rating: str = ""
     note_only: bool = False
 
 

@@ -25,6 +25,12 @@ const exportLayers = {
   propertyExportTiming: ['properties', 'claim-property', 'Claims', 500],
   individualExportTiming: ['individuals', 'vale', 'Police Officer', 500],
 };
+const recoveryScenarios = {
+  networkFailure: { error: 'failed' },
+  timeoutSaved: { timeout: true, afterCommit: true },
+  timeoutUnsaved: { timeout: true, status: 500 },
+  recoveryFailure: { status: 500, refreshStatus: 503 },
+};
 const swapIri = 'https://example.org/review/police-misconduct';
 const insights = {
   total_feedback: 1, thumbs_up: 1, thumbs_down: 0,
@@ -141,7 +147,7 @@ async function openFixture(browser, scenario) {
   if (scenario === 'sameCandidateIdentity') {
     force.concepts[1] = { ...force.concepts[0], reason: 'Different evidence, same class' };
   }
-  if (['overlappingLayerVerdicts', 'propertyCardPicker'].includes(scenario)) {
+  if (exportLayers[scenario] || ['overlappingLayerVerdicts', 'propertyCardPicker'].includes(scenario)) {
     const [individual] = job.result.individuals;
     const [property] = job.result.properties;
     job.result.individuals.push({ ...structuredClone(individual), id: 'other-vale', name: 'Second Vale' });
@@ -166,19 +172,40 @@ async function openFixture(browser, scenario) {
   let writeRefused = false;
   let madeStale = false;
   let hold;
-  const holdNextWrite = (pathname, status) => {
+  const holdRequest = (pathname, { method = 'POST', status, error, afterCommit } = {}) => {
     assert.equal(hold, undefined);
     let started, release;
     const entered = new Promise(resolve => { started = resolve; });
     const gate = new Promise(resolve => { release = resolve; });
-    hold = { pathname, status, started, gate };
+    hold = { pathname, method, status, error, afterCommit, started, gate };
     return { entered, release };
   };
+  const holdNextWrite = (pathname, status) => holdRequest(pathname, { status });
+  const requests = [];
   const conflict = route => route.fulfill({ status: 409, json: { detail: 'This tag changed. Review the current tag and try again.' } });
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
-    const json = body => route.fulfill({ json: body });
     if (url.origin !== base) return route.fulfill({ status: 404, body: '' });
+    const method = route.request().method();
+    const requestHold = hold?.pathname === url.pathname && hold.method === method ? hold : null;
+    if (url.pathname.startsWith(origin)) requests.push([method, url.pathname]);
+    if (requestHold) hold = undefined;
+    const respond = async options => {
+      if (requestHold?.afterCommit) {
+        requestHold.started();
+        await requestHold.gate;
+        // Reload and timeout can close this request after the server has saved it.
+        try { return await route.fulfill(options); } catch { return; }
+      }
+      return route.fulfill(options);
+    };
+    const json = body => respond({ json: body });
+    if (requestHold && !requestHold.afterCommit) {
+      requestHold.started();
+      await requestHold.gate;
+      if (requestHold.error) return route.abort(requestHold.error);
+      if (requestHold.status) return route.fulfill({ status: requestHold.status, json: {} });
+    }
     if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: read('index.html') });
     if (url.pathname === '/review-sets') {
       if (scenario === 'catalogFailed') return route.abort('failed');
@@ -187,23 +214,26 @@ async function openFixture(browser, scenario) {
       return json([{ job_id: job.id, title: job.review_set }]);
     }
     if (url.pathname === origin) return json(job);
-    if (hold?.pathname === url.pathname && route.request().method() === 'POST') {
-      const { started, gate, status } = hold;
-      hold = undefined;
-      started();
-      await gate;
-      if (status) return route.fulfill({ status, json: {} });
+    if (url.pathname === origin + '/review-export') {
+      const tags = ['annotations', 'properties', 'individuals'].flatMap(layer =>
+        job.result[layer].map(tag => ({ tag_id: tag.id, reviewer_verdict: tag.reviewer_verdict ?? 'unreviewed' })));
+      return respond({ json: { tags }, headers: { 'Content-Disposition': 'attachment; filename="verdicts.json"' } });
+    }
+    if (url.pathname === origin + '/export') {
+      if (job.reimport_required) return route.fulfill({ status: 409, json: {} });
+      return json(Object.fromEntries(['annotations', 'properties', 'individuals'].map(layer =>
+        [layer, job.result[layer].filter(tag => tag.state !== 'rejected')])));
     }
     if (url.pathname === '/feedback/insights/' + job.id) return json(insights);
     if (url.pathname === origin + '/feedback') {
-      assert.equal(scenario, 'feedbackSnapshots');
+      assert.ok(['feedbackSnapshots', 'unratedNoteDraft'].includes(scenario));
       assert.equal(route.request().method(), 'POST');
       const { annotation_id, rating, comment, note_only, ...expected } = route.request().postDataJSON();
       assert.equal(annotation_id, 'force');
       if (note_only) {
         assert.deepEqual(expected, { layer: 'annotations', expected_primary: expectation(force).expected_primary });
-        assert.equal(force.feedback[0].rating, rating);
-        await new Promise(resolve => setTimeout(resolve, 100));
+        assert.equal(rating, undefined);
+        force.feedback ??= [{ rating: 'note', review_primary: expected.expected_primary }];
         force.feedback[0].comment = comment;
         writes.push([annotation_id, 'note', comment]);
         return route.fulfill({ status: 201, json: { annotation: force } });
@@ -375,7 +405,7 @@ async function openFixture(browser, scenario) {
     if (url.pathname === '/concepts/batch') return json({});
     return route.fulfill({ status: 404, json: {} });
   });
-  return { page, errors, writes, job, releaseCatalog, holdNextWrite };
+  return { page, errors, writes, job, releaseCatalog, holdNextWrite, holdRequest, requests };
 }
 
 async function reviewSet(page, writes) {
@@ -725,7 +755,7 @@ async function popoverConflict(page, writes) {
   const swap = overlap.getByRole('button', { name: 'Swap to Civil Rights Claim' });
   await swap.focus();
   await page.keyboard.press('Enter');
-  await queue.getByRole('alert').getByText(/This tag changed:.*\(overlap\)\. Current concept: Police Misconduct/).waitFor();
+  await queue.getByRole('alert').getByText(/This tag changed:.*\(overlap\).*Review it again.*Current concept: Police Misconduct/).waitFor();
   assert.equal(await picker.inputValue(), 'overlap');
   assert.equal(await tooltip.locator('details').evaluate(details => details.open), true);
   assert.equal(await swap.evaluate(button => document.activeElement === button), true);
@@ -761,12 +791,9 @@ async function sameLabelConflict(page, writes, scenario) {
     assert.equal(await details.evaluate(el => el.open), !wasOpen);
     assert.deepEqual(writes, []);
     const link = queue.locator('#reviewExportLink');
-    await queue.getByRole('link', { name: 'Export verdicts · Unsaved decision', exact: true }).waitFor();
-    assert.equal(await link.getAttribute('href'), null);
-    await queue.getByRole('button', { name: 'Discard failed action' }).click();
     await queue.getByRole('link', { name: 'Export verdicts', exact: true }).waitFor();
     assert.equal(await link.getAttribute('href'), base + origin + '/review-export');
-    assert.equal(await queue.getByRole('alert').count(), 0);
+    await queue.getByRole('alert').getByText(/Review it again/).waitFor();
     assert.deepEqual(writes, []);
   } else {
     const target = swaps.nth(1);
@@ -853,81 +880,60 @@ async function feedbackSnapshots(page, writes, _scenario, _releaseCatalog, holdN
   await page.goto(base + '/?job=' + fixture.cache.job.id);
   const queue = page.locator('#reviewQueue');
   const notes = page.locator('#detailNotes');
-  const link = queue.locator('#reviewExportLink');
-  const alert = queue.getByRole('alert');
-  const assertExport = async suffix => {
-    const text = suffix ? `Export verdicts · ${suffix}` : 'Export verdicts';
-    await queue.getByRole('link', { name: text, exact: true }).waitFor();
-    assert.equal(await link.getAttribute('href'), suffix ? null : base + origin + '/review-export');
-    assert.equal(await link.getAttribute('aria-disabled'), String(!!suffix));
-  };
+  const note = notes.locator('#detailFeedbackNote');
   const classSpan = page.locator('#annotatedText .annotation-span[data-ann-id="force"]').first();
   await classSpan.click();
-  await assertExport();
-  assert.equal(await alert.count(), 0);
   const down = notes.getByRole('button', { name: 'Thumbs down' });
-  await down.focus();
   const rating = holdNextWrite(origin + '/feedback');
-  try {
-    await page.keyboard.press('Enter');
-    await rating.entered;
-    await assertExport('Saving…');
-    assert.equal(await alert.count(), 0);
-  } finally {
-    rating.release();
-  }
-  await alert.getByText(/This tag changed/).waitFor();
+  await down.click();
+  await rating.entered;
+  await assertSaving(page);
+  rating.release();
+  await queue.getByRole('alert').getByText(/This tag changed.*force.*Review it again/).waitFor();
   await notes.locator('[data-feedback-rating="down"]:focus').waitFor();
-  await assertExport('Unsaved decision');
+  assert.equal(await note.inputValue(), 'Updated elsewhere');
+  await queue.getByRole('link', { name: 'Export verdicts', exact: true }).waitFor();
 
-  await notes.locator('#detailFeedbackNote').fill('Queued note');
-  await assertExport('Unsaved decision');
-  await alert.getByText(/This tag changed/).waitFor();
-  const note = holdNextWrite(origin + '/feedback');
-  let confirm;
-  try {
-    await queue.getByRole('button', { name: 'Confirm', exact: true }).click();
-    await note.entered;
-    await assertExport('Saving…');
-    await alert.getByText(/This tag changed/).waitFor();
-    confirm = holdNextWrite(origin + '/annotations/force/confirm');
-    note.release();
-    await confirm.entered;
-    await assertExport('Saving…');
-    assert.equal(await alert.count(), 0);
-  } finally {
-    note.release();
-    confirm?.release();
-  }
-  await queue.getByRole('status').filter({ hasText: '1 of 6 reviewed' }).waitFor();
-  assert.equal(await alert.count(), 0);
-  await assertExport();
-  assert.deepEqual(writes, [['force', 'note', 'Queued note'], ['force', 'confirm', 1]]);
-  assert.equal(await notes.locator('#detailFeedbackNote').inputValue(), 'Queued note');
+  await note.fill('Explicit note');
+  await notes.locator('#reviewUnsavedNote').waitFor();
+  const confirm = holdNextWrite(origin + '/annotations/force/confirm');
+  await queue.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await confirm.entered;
+  await assertSaving(page);
+  assert.equal(await note.inputValue(), 'Explicit note');
+  assert.deepEqual(writes, []);
+  confirm.release();
+  await queue.locator('#reviewQueueSelection').getByText('Confirmed', { exact: true }).waitFor();
+  await notes.locator('#reviewUnsavedNote').waitFor();
+  assert.equal(await note.inputValue(), 'Explicit note');
+  assert.deepEqual(writes, [['force', 'confirm', 1]]);
 
-  await classSpan.click();
-  await assertExport();
-  const swap = holdNextWrite(origin + '/annotations/force/swap');
-  try {
-    await queue.getByRole('button', { name: 'Swap to Civil Rights Claim' }).click();
-    await swap.entered;
-    await assertExport('Saving…');
-  } finally {
-    swap.release();
-  }
+  const next = queue.getByRole('button', { name: 'Next tag' });
+  await next.click();
+  const prompt = page.getByRole('dialog', { name: 'Unsaved note' });
+  await prompt.locator('button[value="cancel"]:focus').waitFor();
+  await page.keyboard.press('Escape');
+  await prompt.waitFor({ state: 'hidden' });
+  assert.equal(await next.evaluate(button => button === document.activeElement), true);
+  const heldNote = holdNextWrite(origin + '/feedback');
+  await note.focus();
+  await page.keyboard.press('Control+Enter');
+  await heldNote.entered;
+  await assertSaving(page);
+  heldNote.release();
+  await notes.locator('#reviewUnsavedNote').waitFor({ state: 'hidden' });
+  assert.equal(await note.inputValue(), 'Explicit note');
+  assert.deepEqual(writes, [['force', 'confirm', 1], ['force', 'note', 'Explicit note']]);
+
+  await queue.getByRole('button', { name: 'Swap to Civil Rights Claim' }).click();
   await classSpan.and(page.locator('[data-label="Civil Rights Claim"]')).waitFor();
-  await assertExport();
   await notes.getByRole('button', { name: 'Thumbs up', pressed: false }).waitFor();
-  assert.equal(await notes.locator('#detailFeedbackNote').inputValue(), '');
+  assert.equal(await note.inputValue(), '');
   await page.locator('#annotatedText .individual-span[data-ind-id="vale"]').click();
   await page.locator('#detailInfo').getByText('Detail for Excessive Force Claim', { exact: true }).waitFor();
-  await assertExport();
-  assert.equal(await alert.count(), 0);
   assert.equal(await notes.getByRole('button', { name: 'Thumbs up' }).count(), 0);
-  assert.equal(await notes.locator('#detailFeedbackNote').count(), 0);
-  assert.deepEqual(writes, [
-    ['force', 'note', 'Queued note'], ['force', 'confirm', 1], ['force', 'swap', 2],
-  ]);
+  assert.equal(await note.count(), 0);
+  assert.deepEqual(writes, [['force', 'confirm', 1], ['force', 'note', 'Explicit note'], ['force', 'swap', 2]]);
 }
 
 async function sameCandidateIdentity(page, writes) {
@@ -943,7 +949,7 @@ async function sameCandidateIdentity(page, writes) {
     button.click();
     reject.click();
   });
-  await queue.getByRole('alert').getByText(/This tag changed/).waitFor();
+  await queue.locator('#reviewQueueSelection').getByText('Swapped', { exact: true }).waitFor();
   assert.deepEqual(writes, [['force', 'swap']]);
   await notes.getByRole('button', { name: 'Thumbs up', pressed: false }).waitFor();
   assert.equal(await notes.locator('#detailFeedbackNote').inputValue(), '');
@@ -1021,12 +1027,11 @@ async function rapidSwapReject(page, writes, scenario) {
       }
     }
   }, id);
-  const alert = await queue.getByRole('alert').getByText(/This tag changed/).textContent();
-  assert.ok(alert.includes('(' + id + ')'));
-  assert.ok(alert.includes('Current concept: ' + promoted));
+  await queue.locator('#reviewQueueSelection').getByText('Swapped', { exact: true }).waitFor();
+  assert.equal(await queue.getByRole('alert').count(), 0);
   await card.waitFor();
   await queue.locator('#reviewQueueSelection:focus').getByText(promoted, { exact: true }).waitFor();
-  assert.deepEqual(attempts, [`/${layer}/${id}/swap`, `/${layer}/${id}/reject`]);
+  assert.deepEqual(attempts, [`/${layer}/${id}/swap`]);
   assert.deepEqual(writes, [[id, 'swap']]);
 }
 
@@ -1089,75 +1094,191 @@ async function reviewReimport(page, writes) {
   assert.deepEqual(writes, []);
 }
 
-async function exportTiming(page, writes, scenario, _releaseCatalog, holdNextWrite) {
+const modalControls = [
+  '#reviewQueueCurrent button[data-review-action="confirm"]',
+  '#reviewQueueCurrent button[data-review-action="reject"]',
+  '#reviewQueueCurrent button[data-review-action="promote"]',
+  '#reviewQueueCurrent summary',
+  '#reviewPrevious', '#reviewNext', '#reviewLayerFilter', '#reviewExportLink',
+  '#reviewSetLinks a', '#tabbtn-export', '#exportButtons button.export-btn', '#exportIncludeDismissed',
+  '#annotatedText .annotation-span', '#annotatedText .property-span', '#annotatedText .individual-span',
+];
+
+async function assertSaving(page) {
+  await page.getByRole('dialog', { name: 'Saving…' }).waitFor();
+  assert.equal(await page.locator('#reviewExportLink').getAttribute('href'), null);
+}
+
+async function exportTiming(page, writes, scenario, _releaseCatalog, _holdNextWrite, { holdRequest, requests }) {
   const [layer, id, label, status] = exportLayers[scenario];
   const endpoint = `${origin}/${layer}/${id}/reject`;
   await page.goto(base + '/?job=' + fixture.cache.job.id);
   const queue = page.locator('#reviewQueue');
   const selection = queue.locator('#reviewQueueSelection');
-  const selectedLabel = selection.locator('.chip-label');
-  const next = queue.getByRole('button', { name: 'Next tag' });
+  const selectedLabel = selection.locator('.chip-label').filter({ hasText: new RegExp('^' + label + '$') });
   const link = queue.locator('#reviewExportLink');
   const reject = queue.getByRole('button', { name: 'Reject', exact: true });
-  await selectedLabel.filter({ hasText: /^Excessive Force Claim$/ }).waitFor();
-  for (let index = 0; index < Object.keys(exportLayers).indexOf(scenario); index++) await next.click();
-  const chosen = selectedLabel.filter({ hasText: label });
-  await chosen.waitFor();
+  const regular = page.locator(`#exportButtons button[onclick="exportFormat('json', '.json')"]`);
+  const target = { annotations: 'ann', properties: 'prop', individuals: 'ind' }[layer];
+  const source = page.locator(`#annotatedText [data-${target}-id="${id}"]`).first();
+  const open = () => layer === 'annotations' ? source.press('Enter') : source.click();
+  await open();
+  await selectedLabel.waitFor();
   await queue.getByRole('button', { name: 'Confirm', exact: true }).click();
   await selection.getByText('Confirmed', { exact: true }).waitFor();
-  await queue.getByRole('link', { name: 'Export verdicts', exact: true }).waitFor();
-  assert.equal(new URL(await link.getAttribute('href')).pathname, origin + '/review-export');
+  await open();
+  const overlap = page.locator(layer === 'individuals' ? '#tooltip .multi-pill' : '#tooltip select').last();
+  await overlap.waitFor();
 
-  let held = holdNextWrite(endpoint, status);
-  try {
-    const synchronous = await reject.evaluate(button => {
-      button.click();
-      const link = document.getElementById('reviewExportLink');
-      return [link.getAttribute('href'), link.textContent, link.getAttribute('aria-disabled')];
-    });
-    assert.deepEqual(synchronous, [null, 'Export verdicts · Saving…', 'true']);
-    await held.entered;
-    if (layer === 'annotations') await next.click();
-    else if (layer === 'properties') await queue.getByRole('button', { name: 'Previous tag' }).click();
-    else await page.locator('#annotatedText [data-ann-id="complaint"]').first().click();
-    await chosen.waitFor();
-  } finally {
-    held.release();
+  await page.locator('#reviewSetLinks a').first().waitFor();
+  if (layer === 'annotations') await page.locator('#detailFeedbackNote').waitFor();
+  const held = holdRequest(endpoint, { status });
+  await reject.click();
+  await held.entered;
+  await assertSaving(page);
+  for (const selector of modalControls) {
+    const control = page.locator(selector).first();
+    assert.equal(await control.getAttribute('aria-disabled'), 'true', selector);
   }
-  await queue.getByRole('alert').filter({ hasText: status === 403 ? /Annotation access is required/ : 'Review update failed' }).waitFor();
-  await link.filter({ hasText: /^Export verdicts · Unsaved decision$/ }).waitFor();
-  assert.equal(await link.getAttribute('href'), null);
-  assert.equal(await selection.evaluate(el => document.activeElement === el), true);
-  await chosen.waitFor();
+  assert.equal(await overlap.getAttribute('aria-disabled'), 'true');
+  if (layer === 'annotations') {
+    for (const selector of ['#detailFeedbackNote', '#reviewSaveNote', '[data-feedback-rating="down"]']) {
+      assert.equal(await page.locator(selector).getAttribute('aria-disabled'), 'true');
+    }
+  }
+  const rejectedRequests = requests.filter(([method, path]) => method === 'POST' && path === endpoint).length;
+  await page.evaluate(() => {
+    document.getElementById('reviewNext').click();
+    document.getElementById('reviewPrevious').click();
+    document.getElementById('reviewExportLink').click();
+    document.querySelector('#reviewSetLinks a').click();
+    document.getElementById('tabbtn-export').click();
+    document.querySelector('#exportButtons .export-btn').click();
+    document.querySelector('#tooltip .multi-pill:last-child')?.click();
+    const picker = document.querySelector('#tooltip select');
+    if (picker) {
+      picker.value = picker.options[1].value;
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    document.querySelector('#reviewQueueCurrent [data-review-action="reject"]').click();
+  });
+  assert.deepEqual(requests.filter(([, path]) => /\/(review-export|export)$/.test(path)), []);
+  assert.equal(page.url(), base + '/?job=' + fixture.cache.job.id);
+  assert.equal(requests.filter(([method, path]) => method === 'POST' && path === endpoint).length, rejectedRequests);
+  await page.locator(`#reviewQueueCurrent [data-review-tag="${id}"]`).waitFor({ state: 'attached' });
+  held.release();
+  await queue.getByRole('alert').filter({ hasText: status === 403 ? /Annotation access is required/ : /Your change was not saved/ }).waitFor();
+  await selection.getByText('Confirmed', { exact: true }).waitFor();
   assert.deepEqual(writes, [[id, 'confirm']]);
 
-  if (layer === 'annotations') {
-    await next.click();
-    await selectedLabel.filter({ hasText: 'Claims' }).waitFor();
-    await queue.getByRole('alert').filter({ hasText: /Annotation access is required/ }).waitFor();
-    assert.equal(await link.getAttribute('href'), null);
-  }
-  if (layer === 'properties') {
-    await queue.getByRole('button', { name: 'Discard failed action' }).click();
-    await selection.getByText('Confirmed', { exact: true }).waitFor();
-    assert.equal(await queue.getByRole('alert').count(), 0);
-    assert.equal(await link.getAttribute('href'), base + origin + '/review-export');
-  }
-  held = holdNextWrite(endpoint);
+  const heldSuccess = holdRequest(endpoint);
+  await reject.click();
+  await heldSuccess.entered;
+  await assertSaving(page);
+  heldSuccess.release();
+  await selection.getByText('Rejected', { exact: true }).waitFor();
+  await selectedLabel.waitFor();
+  assert.deepEqual(writes, [[id, 'confirm'], [id, 'reject']]);
+  const download = async locator => {
+    const [file] = await Promise.all([page.waitForEvent('download'), locator.click()]);
+    return JSON.parse(fs.readFileSync(await file.path(), 'utf8'));
+  };
+  const verdicts = await download(link);
+  assert.equal(verdicts.tags.find(tag => tag.tag_id === id).reviewer_verdict, 'rejected');
+  await page.getByRole('tab', { name: 'Export', exact: true }).click();
+  const exported = await download(regular);
+  assert.ok(exported[layer].length > 0);
+  assert.equal(exported[layer].some(tag => tag.id === id), false);
+
+  await page.getByRole('tab', { name: 'Annotated Text', exact: true }).click();
+  const restore = queue.getByRole('button', { name: 'Restore', exact: true });
+  const heldRestore = holdRequest(endpoint.replace(/reject$/, 'restore'));
+  await restore.click();
+  await heldRestore.entered;
+  await assertSaving(page);
+  assert.equal(await queue.locator('[data-review-action="restore"]').getAttribute('aria-disabled'), 'true');
+  heldRestore.release();
+  await selection.getByText('Unreviewed', { exact: true }).waitFor();
+}
+
+async function rapidDoubleClick(page, writes, _scenario, _releaseCatalog, holdNextWrite, { requests }) {
+  await page.goto(base + '/?job=' + fixture.cache.job.id);
+  const endpoint = origin + '/annotations/force/reject';
+  const held = holdNextWrite(endpoint);
+  await page.locator('#reviewQueueCurrent [data-review-action="reject"]').evaluate(button => {
+    button.click();
+    button.click();
+  });
+  await held.entered;
+  await assertSaving(page);
+  held.release();
+  await page.locator('#reviewQueueSelection').getByText('Rejected', { exact: true }).waitFor();
+  assert.deepEqual(writes, [['force', 'reject']]);
+  assert.equal(requests.filter(([method, path]) => method === 'POST' && path === endpoint).length, 1);
+}
+
+async function writeRecovery(page, writes, scenario, _releaseCatalog, _holdNextWrite, { holdRequest, requests }) {
+  const { timeout, afterCommit, status, error, refreshStatus } = recoveryScenarios[scenario];
+  if (timeout) await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    let first = true;
+    AbortSignal.timeout = ms => {
+      const result = timeout(first ? 1500 : ms);
+      first = false;
+      return result;
+    };
+  });
+  await page.goto(base + '/?job=' + fixture.cache.job.id);
+  const endpoint = origin + '/annotations/force/reject';
+  const held = holdRequest(endpoint, { afterCommit, status, error });
+  await page.locator('#reviewQueueCurrent [data-review-action="reject"]').click();
+  await held.entered;
+  const refresh = holdRequest(origin, { method: 'GET', status: refreshStatus });
+  if (!timeout) held.release();
   try {
-    const submit = layer === 'properties' ? reject : queue.getByRole('button', { name: 'Retry save' });
-    await submit.click();
-    await held.entered;
-    await next.click();
-    await chosen.waitFor();
-    assert.equal(await link.getAttribute('href'), null);
+    await refresh.entered;
+    await assertSaving(page);
+    refresh.release();
+    if (refreshStatus) {
+      const lost = page.getByRole('dialog', { name: 'Connection lost — Reload' });
+      await lost.getByRole('button', { name: 'Reload', exact: true }).waitFor();
+      assert.equal(await lost.getByRole('button').count(), 1);
+      await page.keyboard.press('Escape');
+      await lost.waitFor();
+      assert.equal(await page.locator('#reviewExportLink').getAttribute('href'), null);
+      await lost.getByRole('button', { name: 'Reload' }).click();
+    } else {
+      await page.locator('#reviewQueueMessage').filter({ hasText: afterCommit ? /^Your change was saved\.$/ : /^Your change was not saved\.$/ }).waitFor();
+    }
+    await page.locator('#reviewQueueSelection').getByText(afterCommit ? 'Rejected' : 'Unreviewed', { exact: true }).waitFor();
+    await page.locator('#reviewQueue').getByRole('link', { name: 'Export verdicts', exact: true }).waitFor();
+    assert.deepEqual(writes, afterCommit ? [['force', 'reject']] : []);
+    assert.equal(requests.filter(([method, path]) => method === 'POST' && path === endpoint).length, 1);
+  } finally {
+    held.release();
+    refresh.release();
+  }
+}
+
+async function reloadDuringWrite(page, writes, _scenario, _releaseCatalog, _holdNextWrite, { holdRequest }) {
+  await page.goto(base + '/?job=' + fixture.cache.job.id);
+  const held = holdRequest(origin + '/annotations/force/confirm', { afterCommit: true });
+  await page.locator('#reviewQueueCurrent [data-review-action="confirm"]').click();
+  await held.entered;
+  await assertSaving(page);
+  const dialog = page.waitForEvent('dialog').then(async dialog => {
+    assert.equal(dialog.type(), 'beforeunload');
+    await dialog.accept();
+  });
+  try {
+    await Promise.all([dialog, page.reload()]);
+    await page.locator('#reviewQueueProgress').filter({ hasText: /^1 of 6 reviewed$/ }).waitFor();
+    await page.locator('#annotatedText [data-ann-id="force"]').first().click();
+    await page.locator('#reviewQueueSelection').getByText('Confirmed', { exact: true }).waitFor();
+    assert.deepEqual(writes, [['force', 'confirm']]);
   } finally {
     held.release();
   }
-  await queue.getByRole('link', { name: 'Export verdicts', exact: true }).waitFor();
-  assert.equal(await queue.getByRole('alert').count(), 0);
-  await page.waitForFunction(label => document.querySelector('#reviewQueueSelection .chip-label').textContent !== label, label);
-  assert.deepEqual(writes, [[id, 'confirm'], [id, 'reject']]);
 }
 
 async function staleOrdinaryControls(page, writes) {
@@ -1221,6 +1342,17 @@ async function unratedNoteDraft(page, writes) {
   await queue.locator('#reviewQueueSelection .chip-label').filter({ hasText: /^Excessive Force Claim$/ }).waitFor();
   await expectNote('Unsaved candidate note');
   assert.deepEqual(writes, [['force', 'confirm'], ['force', 'swap'], ['force', 'swap']]);
+  await queue.getByRole('button', { name: 'Next tag' }).click();
+  const prompt = page.getByRole('dialog', { name: 'Unsaved note' });
+  await prompt.getByRole('button', { name: 'Save note' }).click();
+  await page.locator('#reviewUnsavedNote').waitFor({ state: 'hidden' });
+  await expectNote('Unsaved candidate note');
+  assert.equal(await queue.locator('#reviewQueueCurrent [data-review-tag]').getAttribute('data-review-tag'), 'force');
+  await note.fill('Discard this draft');
+  await queue.getByRole('button', { name: 'Next tag' }).click();
+  await prompt.getByRole('button', { name: 'Discard note' }).click();
+  await queue.locator('#reviewQueueSelection').getByText('Claims', { exact: true }).waitFor();
+  assert.deepEqual(writes, [['force', 'confirm'], ['force', 'swap'], ['force', 'swap'], ['force', 'note', 'Unsaved candidate note']]);
 }
 
 const scenarios = {
@@ -1234,7 +1366,8 @@ const scenarios = {
   rapidClassSwapReject: rapidSwapReject, rapidPropertySwapReject: rapidSwapReject, rapidIndividualSwapReject: rapidSwapReject,
   detailNavigation, propertyCardPicker, reviewReimport, unratedNoteDraft,
   classExportTiming: exportTiming, propertyExportTiming: exportTiming, individualExportTiming: exportTiming,
-  staleOrdinaryControls,
+  staleOrdinaryControls, rapidDoubleClick, reloadDuringWrite,
+  networkFailure: writeRecovery, timeoutSaved: writeRecovery, timeoutUnsaved: writeRecovery, recoveryFailure: writeRecovery,
 };
 
 const section = (html, start, end) => {
@@ -1256,15 +1389,24 @@ function queueSetup(html, job, extensions = {}) {
     canWriteCurrentJob: () => job.review_capability.can_write,
     _hideTooltip: () => {},
     window: {},
+    AbortSignal, AbortController,
+    MutationObserver: class { observe() {} disconnect() {} },
+    renderExportButtons() {},
     ...extensions,
     escapeHtml: String,
     escapeAttr: String,
     API: base,
     document: {
+      body: {},
+      addEventListener() {},
       querySelectorAll: () => [],
       getElementById(id) {
         if (!nodes.has(id)) nodes.set(id, {
+          dataset: {},
           addEventListener(event, handler) { this[event] = handler; },
+          showModal() { this.open = true; },
+          close() { this.open = false; this.onclose?.(); },
+          getAttribute(name) { return this[name] ?? null; },
           focus() { rendered.document.activeElement = this; },
           contains(node) { return node === this; },
           classList: { contains: () => false, add() {}, remove() {} },
@@ -1280,9 +1422,19 @@ function queueSetup(html, job, extensions = {}) {
       },
     },
   });
-  const code = section(html, 'function primaryIndividualClass(', 'function showTooltip(');
-  vm.runInContext(code + '\nrenderReviewQueue();', rendered);
-  return { nodes, rendered };
+  const code = section(html, 'function primaryIndividualClass(', 'function showTooltip(')
+    + section(html, 'function spanIds(', 'function annotationSpanForId(');
+  vm.runInContext(code + '\nfunction renderResults() { renderReviewQueue(); }\nrenderReviewQueue();', rendered);
+  let beforeUnload;
+  rendered.window.addEventListener = (type, listener) => { if (type === 'beforeunload') beforeUnload = listener; };
+  vm.runInContext(`const propositionSaveQueues = new Map(), propositionDraft = null;
+    const activePropositionCardIsDirty = () => false;`
+    + section(html, "window.addEventListener('beforeunload'", "document.addEventListener('keydown', event => {"), rendered);
+  return { nodes, rendered, unloadBlocked() {
+    let prevented = false;
+    beforeUnload({ preventDefault() { prevented = true; } });
+    return prevented;
+  } };
 }
 
 function checkLayerQueueSetup(html, job, scenario) {
@@ -1322,20 +1474,33 @@ function checkLayerQueueSetup(html, job, scenario) {
 }
 
 function fetchFixture(request) {
-  return async (url, { method, body } = {}) => {
-    const reply = await request(new URL(url).pathname, method, body ? JSON.parse(body) : null);
-    return { status: reply.status, ok: (reply.status ?? 200) < 400, json: async () => reply.json };
+  return async (url, { method, body, signal } = {}) => {
+    const response = request(new URL(url).pathname + new URL(url).search, method, body ? JSON.parse(body) : null);
+    let abort;
+    const canceled = new Promise((_, reject) => {
+      abort = () => reject(signal.reason);
+      signal?.addEventListener('abort', abort, { once: true });
+    });
+    try {
+      const reply = await Promise.race([response, canceled]);
+      if (reply.error) throw new TypeError(reply.error);
+      const status = reply.status ?? 200;
+      return { status, ok: status < 400, json: async () => reply.json };
+    } finally {
+      signal?.removeEventListener('abort', abort);
+    }
   };
 }
 
-function queueWriteSetup(html, job, fetch) {
+function queueWriteSetup(html, job, fetch, extra = {}) {
   return queueSetup(html, structuredClone(job), {
     fetch,
-    _currentDetailAnnId: null, _currentDetailIndividual: null, _currentDetailCandidateId: null,
+    _currentDetailAnnId: null, _currentDetailIndividual: null, _currentDetailCandidateId: null, _currentDetailIriHash: null,
     _feedbackCache: {}, _noteCache: {}, _dismissedCache: {},
     _seedFeedbackCaches() {}, _seedDismissedCache() {},
     _rerenderAnnotatedTextNow() {}, renderConceptsList() {},
     renderPropertiesTab() {}, renderIndividualsTab() {}, annotationSpanForId: () => null,
+    ...extra,
   });
 }
 
@@ -1346,71 +1511,59 @@ async function checkExportSetup(html, job, request, scenario, { holdNextWrite, r
   const path = `${origin}/${layer}/${id}/reject`;
   const link = nodes.get('reviewExportLink');
   const card = nodes.get('reviewQueueCurrent');
-  for (const id of ['reviewQueue', 'reviewQueueMessage', 'reviewExportLink', 'reviewRetryWrite',
-    'reviewDiscardWrite', 'reviewNext', 'reviewPrevious']) assert.ok(html.includes(`id="${id}"`), id);
-  assert.match(card.innerHTML, /id="reviewQueueSelection"[^]*class="chip-label"[^]*data-review-action="reject"/);
+  const regular = origin + '/export?format=json';
   const escapeLabel = new RegExp('chip-label">' + label + '</strong>');
   Object.assign(rendered, { layer, id });
   run('setReviewQueueTag(layer, id)');
-  await run('saveTagReview(currentJob.result[layer].find(tag => tag.id === id), "confirm", undefined, layer)');
+  const save = action => run(`saveTagReview(currentJob.result[layer].find(tag => tag.id === id), "${action}", undefined, layer)`);
+  await save('confirm');
   assert.match(card.innerHTML, /Confirmed/);
+  assert.match(card.innerHTML, escapeLabel);
   const href = link.href;
-  const startReject = () => run('saveTagReview(currentJob.result[layer].find(tag => tag.id === id), "reject", undefined, layer)');
 
   if (!readExport) {
     const hold = await holdNextWrite(path, status);
-    const failed = startReject();
+    const failed = save('reject');
     assert.equal(link.href, undefined);
-    assert.equal(link.textContent, 'Export verdicts · Saving…');
+    assert.equal(nodes.get('reviewSaveDialog').open, true);
     await hold.entered;
-    run(layer === 'annotations' ? 'stepReviewQueue(1)' : layer === 'properties' ? 'stepReviewQueue(-1)'
-      : 'selectReviewQueueTag(null, accumulatedAnnotations.find(tag => tag.id === "complaint"), "annotations", false)');
+    run('stepReviewQueue(1); stepReviewQueue(-1)');
     assert.match(card.innerHTML, escapeLabel);
-    await hold.release();
+    hold.release();
     await failed;
     assert.match(card.innerHTML, escapeLabel);
-    assert.equal(rendered.document.activeElement, nodes.get('reviewQueueSelection'));
-    assert.match(nodes.get('reviewQueueMessage').textContent, /Annotation access is required|Review update failed/);
-    assert.equal(link.href, undefined);
-    assert.equal(link.textContent, 'Export verdicts · Unsaved decision');
-    if (layer === 'annotations') {
-      run('stepReviewQueue(1)');
-      assert.match(card.innerHTML, /chip-label">Claims/);
-      assert.match(nodes.get('reviewQueueMessage').textContent, /Annotation access is required/);
-      assert.equal(link.href, undefined);
-    }
-    if (layer === 'properties') {
-      nodes.get('reviewDiscardWrite').click();
-      assert.equal(link.href, href);
-      assert.equal(nodes.get('reviewQueueNotice').hidden, true);
-    }
+    assert.match(card.innerHTML, /Confirmed/);
+    assert.match(nodes.get('reviewQueueMessage').textContent, /Annotation access is required|Your change was not saved/);
+    assert.equal(link.href, href);
   }
 
   const hold = await holdNextWrite(path);
-  let saved;
-  if (readExport || layer === 'properties') saved = startReject();
-  else {
-    nodes.get('reviewRetryWrite').click();
-    saved = run('reviewWrites.get(currentJobId).get(reviewWriteKey(layer, id)).tail');
-  }
+  const saved = save('reject');
   assert.equal(link.href, undefined);
   assert.equal(link['aria-disabled'], 'true');
   await hold.entered;
   const before = readExport && await readExport(href);
+  const regularBefore = readExport && await readExport(base + regular);
   run('stepReviewQueue(1)');
   assert.match(card.innerHTML, escapeLabel);
   await hold.release();
   await saved;
   assert.equal(link.href, href);
   assert.equal(nodes.get('reviewQueueNotice').hidden, true);
-  assert.doesNotMatch(card.innerHTML, escapeLabel);
-  const after = readExport && await readExport(href);
+  assert.match(card.innerHTML, escapeLabel);
+  assert.match(card.innerHTML, /Rejected/);
   if (readExport) {
     const row = snapshot => snapshot.tags.find(tag => tag.tag_id === id);
+    const after = await readExport(href);
+    const regularAfter = await readExport(base + regular);
+    const exportedTag = tag => tag.id === id || (layer === 'annotations' && tag.span.text ===
+      job.result[layer].find(tag => tag.id === id).span.text);
     assert.equal(row(before).reviewer_verdict, 'confirmed');
     assert.equal(row(after).reviewer_verdict, 'rejected');
     assert.equal(row(after).review_revision, row(before).review_revision + 1);
     assert.equal(after.exported_revision, before.exported_revision + 1);
+    assert.ok(regularBefore[layer].some(exportedTag));
+    assert.ok(!regularAfter[layer].some(exportedTag));
   }
 }
 
@@ -1484,176 +1637,165 @@ async function checkStaleOrdinarySetup(html, job, request, writes) {
   assert.deepEqual(writes, [[annotation.id, 'reject']]);
 }
 
-async function checkFeedbackSetup(html, job, request, writes, scenario, holdNextWrite) {
-  const displayed = structuredClone(job);
-  const tag = displayed.result.annotations.find(tag => tag.id === 'force');
+async function checkFeedbackSetup(html, job, request, writes, scenario) {
+  const tag = job.result.annotations.find(tag => tag.id === 'force');
   const button = { dataset: { feedbackRating: 'down' }, addEventListener(event, handler) { this[event] = handler; } };
-  const note = { value: 'Queued note', addEventListener(event, handler) { this[event] = handler; } };
-  const { nodes, rendered } = queueSetup(html, displayed, {
-    displayed: tag, _currentDetailCandidateId: tag.concepts[0].candidate_id,
-    _currentDetailAnnId: null, _currentDetailIndividual: null,
-    _annotationDataById: { force: tag },
-    _feedbackCache: {}, _noteCache: {}, _dismissedCache: {},
+  const note = { value: '', addEventListener(event, handler) { this[event] = handler; } };
+  const { nodes, rendered, unloadBlocked } = queueWriteSetup(html, job, fetchFixture(request), {
+    _currentDetailCandidateId: tag.concepts[0].candidate_id,
+    _annotationDataById: { force: structuredClone(tag) },
     localStorage: { getItem: () => '' },
-    _seedFeedbackCaches() {}, _seedDismissedCache() {},
-    _rerenderAnnotatedTextNow() {}, renderConceptsList() {},
-    renderPropertiesTab() {}, renderIndividualsTab() {}, annotationSpanForId: () => null,
-    fetch: fetchFixture(request),
   });
-  vm.runInContext(section(html, 'function submitReviewFeedback(', 'async function submitFeedback(')
-    + section(html, 'const reviewNoteDrafts', 'function saveDetailNote('), rendered);
+  const run = code => vm.runInContext(code, rendered);
+  run(section(html, 'function saveReviewNote(', 'async function submitFeedback(')
+    + section(html, 'function renderDetailNotes(', 'function saveDetailNote('));
   const notes = rendered.document.getElementById('detailNotes');
   notes.querySelectorAll = () => notes.innerHTML.includes('data-feedback-rating') ? [button] : [];
   const getNode = rendered.document.getElementById;
-  rendered.document.getElementById = id => {
-    if (id === 'detailFeedbackNote' && notes.innerHTML.includes('id="detailFeedbackNote"')) return note;
-    return getNode(id);
-  };
-  const render = iriSource => vm.runInContext(`renderDetailNotes(${iriSource}, displayed.id)`, rendered);
+  rendered.document.getElementById = id => id === 'detailFeedbackNote' ? note : getNode(id);
+  const render = () => run('renderDetailNotes(_annotationDataById.force.concepts[0].folio_iri, "force")');
 
-  render('displayed.concepts[2].folio_iri');
+  run('renderDetailNotes(_annotationDataById.force.concepts[2].folio_iri, "force")');
   assert.doesNotMatch(notes.innerHTML, /data-feedback-rating|detailFeedbackNote/);
-  render('displayed.concepts[0].folio_iri');
+  render();
   assert.match(notes.innerHTML, /data-feedback-rating="up"/);
   if (scenario === 'sameCandidateIdentity') {
     assert.match(notes.innerHTML, /data-feedback-rating="up" aria-pressed="true"/);
     const original = structuredClone(expectation(tag));
-    await vm.runInContext(`
-      saveTagReview(displayed, "promote", displayed.concepts[1].candidate_id);
-      saveTagReview(displayed, "reject");
-    `, rendered);
-    assert.match(nodes.get('reviewQueueMessage').textContent, /This tag changed.*force.*Excessive Force Claim/);
+    await run(`
+      const tag = accumulatedAnnotations.find(tag => tag.id === 'force');
+      const swapping = saveTagReview(tag, "promote", tag.concepts[1].candidate_id);
+      saveTagReview(tag, "reject");
+      swapping;
+    `);
+    assert.equal(nodes.get('reviewQueueNotice').hidden, true);
     assert.deepEqual(writes, [['force', 'swap']]);
-    const current = job.result.annotations.find(item => item.id === 'force');
-    assert.equal(current.concepts[0].reason, 'Different evidence, same class');
-    assert.equal(current.concepts[0].folio_iri, tag.concepts[0].folio_iri);
-    assert.notEqual(current.concepts[0].candidate_id, original.expected_primary.candidate_id);
-    Object.assign(tag, structuredClone(current));
-    render('displayed.concepts[0].folio_iri');
+    assert.equal(tag.concepts[0].reason, 'Different evidence, same class');
+    assert.equal(tag.concepts[0].folio_iri, original.expected_primary.folio_iri);
+    assert.notEqual(tag.concepts[0].candidate_id, original.expected_primary.candidate_id);
+    rendered._annotationDataById.force = structuredClone(tag);
+    render();
     assert.doesNotMatch(notes.innerHTML, /data-feedback-rating|detailFeedbackNote/);
-    rendered._currentDetailCandidateId = current.concepts[0].candidate_id;
-    render('displayed.concepts[0].folio_iri');
+    rendered._currentDetailCandidateId = tag.concepts[0].candidate_id;
+    render();
     assert.match(notes.innerHTML, /data-feedback-rating="up" aria-pressed="false"/);
-  } else {
-    const run = code => vm.runInContext(code, rendered);
-    const exportLink = nodes.get('reviewExportLink');
-    const notice = nodes.get('reviewQueueNotice');
-    const message = nodes.get('reviewQueueMessage');
-    const href = base + origin + '/review-export';
-    const assertExport = (text, enabled) => {
-      assert.deepEqual([exportLink.textContent, exportLink.href, exportLink['aria-disabled']],
-        [text, enabled ? href : undefined, String(!enabled)]);
-    };
-    if (scenario === 'feedbackSnapshots') {
-      assert.match(html, /id="reviewQueueNotice" hidden>\s*<span id="reviewQueueMessage" role="alert"><\/span>/);
-      assertExport('Export verdicts', true);
-      assert.equal(notice.hidden, true);
-      note.value = 'Initial note';
-      button.click();
-      assertExport('Export verdicts · Saving…', false);
-      assert.equal(notice.hidden, true);
-      await run('reviewWrites.get(currentJobId).get(reviewWriteKey("annotations", displayed.id)).tail');
-      assertExport('Export verdicts · Unsaved decision', false);
-      assert.equal(notice.hidden, false);
-      assert.equal(message.textContent, 'This tag changed: Excessive Force Claim (force). Current concept: Excessive Force Claim.');
-      assert.deepEqual(writes, []);
-      Object.assign(tag, structuredClone(displayed.result.annotations.find(item => item.id === tag.id)));
-      render('displayed.concepts[0].folio_iri');
-      assert.match(notes.innerHTML, /Updated elsewhere<\/textarea>/);
-      note.value = 'Queued note';
-    }
-    note.input();
-    if (scenario === 'feedbackSnapshots') assertExport('Export verdicts · Unsaved decision', false);
-    note.blur({ relatedTarget: null });
-    if (scenario === 'feedbackSnapshots') assertExport('Export verdicts · Saving…', false);
-    else assertExport('Export verdicts', true);
-    const confirm = scenario === 'feedbackSnapshots' ? holdNextWrite(origin + '/annotations/force/confirm') : null;
-    const saved = run('saveTagReview(displayed, "confirm")');
-    if (confirm) {
-      try {
-        await confirm.entered;
-        assert.deepEqual(writes, [['force', 'note', 'Queued note']]);
-        assert.equal(message.textContent, '');
-        assert.equal(notice.hidden, true);
-        assertExport('Export verdicts · Saving…', false);
-      } finally {
-        confirm.release();
-      }
-    }
-    await saved;
-    assert.equal(nodes.get('reviewQueueProgress').textContent, '1 of 6 reviewed');
-    assert.equal(message.textContent, '');
-    assert.equal(notice.hidden, true);
-    assertExport('Export verdicts', true);
-    if (scenario === 'unratedNoteDraft') {
-      assert.deepEqual(writes, [['force', 'confirm']]);
-    } else {
-      assert.deepEqual(writes, [['force', 'note', 'Queued note'], ['force', 'confirm', 1]]);
-    }
-    Object.assign(tag, structuredClone(job.result.annotations.find(item => item.id === 'force')));
-    render('displayed.concepts[0].folio_iri');
-    assert.match(notes.innerHTML, /Queued note<\/textarea>/);
+    return;
   }
+  const draft = 'Explicit note';
+  assert.equal(unloadBlocked(), false);
+  if (scenario === 'feedbackSnapshots') {
+    await button.click();
+    assert.match(nodes.get('reviewQueueMessage').textContent, /This tag changed.*force.*Review it again/);
+    assert.deepEqual(writes, []);
+    rendered._annotationDataById.force = structuredClone(tag);
+    render();
+    assert.match(notes.innerHTML, /Updated elsewhere<\/textarea>/);
+  }
+  note.value = draft;
+  note.input();
+  assert.equal(unloadBlocked(), true);
+  assert.equal(note.blur, undefined);
+  assert.equal(nodes.get('reviewUnsavedNote').hidden, false);
+  assert.ok(nodes.get('reviewExportLink').href);
+  await run(`saveTagReview(accumulatedAnnotations.find(tag => tag.id === 'force'), "confirm")`);
+  assert.equal(nodes.get('reviewQueueProgress').textContent, '1 of 6 reviewed');
+  assert.equal(nodes.get('reviewQueueNotice').hidden, true);
+  assert.deepEqual(writes, [scenario === 'feedbackSnapshots' ? ['force', 'confirm', 1] : ['force', 'confirm']]);
+  render();
+  assert.match(notes.innerHTML, /Explicit note<\/textarea>/);
+  assert.match(notes.innerHTML, /id="reviewSaveNote"[^>]*>Save note/);
+  assert.match(notes.innerHTML, /id="reviewUnsavedNote"[^>]*>Unsaved note/);
+  run('stepReviewQueue(1)');
+  assert.equal(nodes.get('reviewNoteDialog').open, true);
+  assert.match(nodes.get('reviewQueueCurrent').innerHTML, /data-review-tag="force"/);
+  nodes.get('reviewNoteDialog').returnValue = 'cancel';
+  nodes.get('reviewNoteDialog').close();
+  await run('saveReviewNote()');
+  assert.deepEqual(writes.at(-1), ['force', 'note', draft]);
+  assert.equal(tag.feedback[0].comment, draft);
+  assert.equal(run('reviewNoteDraft'), null);
+  assert.equal(unloadBlocked(), false);
 }
 
 async function checkRapidSetup(html, job, request, writes, scenario) {
-  const [layer, id, promoted] = rapidLayers[scenario];
-  const displayed = structuredClone(job);
-  const tag = displayed.result[layer].find(tag => tag.id === id);
-  const alternative = targetId(tag, layer);
-  const attempts = [];
+  const [layer, id, promoted] = rapidLayers[scenario] ?? ['annotations', 'force', null];
   const fetch = fetchFixture(request);
-  const { nodes, rendered } = queueSetup(html, displayed, {
-    tag, layer, alternative,
-    _currentDetailAnnId: null, _currentDetailIndividual: null, _currentDetailCandidateId: null,
-    _feedbackCache: {}, _noteCache: {}, _dismissedCache: {},
-    _seedFeedbackCaches() {}, _seedDismissedCache() {},
-    _rerenderAnnotatedTextNow() {}, renderConceptsList() {},
-    renderPropertiesTab() {}, renderIndividualsTab() {},
-    annotationSpanForId: () => null,
-    fetch(url, options) {
-      if (options.method === 'POST') attempts.push(new URL(url).pathname.slice(origin.length));
-      return fetch(url, options);
-    },
-  });
-  const link = nodes.get('reviewExportLink');
-  const href = link.href;
-  await vm.runInContext(`
+  const attempts = [];
+  const action = promoted ? 'promote' : 'reject';
+  const { nodes, rendered } = queueWriteSetup(html, job, (url, options) => {
+    if (options.method === 'POST') attempts.push(new URL(url).pathname.slice(origin.length));
+    return fetch(url, options);
+  }, { layer, id, action });
+  const run = code => vm.runInContext(code, rendered);
+  await run(`
+    const tag = currentJob.result[layer].find(tag => tag.id === id);
     selectReviewQueueTag(null, tag, layer, false);
-    saveTagReview(tag, "promote", alternative, layer);
+    const pending = saveTagReview(tag, action, reviewCandidateId(tag, reviewCandidates(tag, layer)[1], 1), layer);
     stepReviewQueue(1);
     stepReviewQueue(-1);
     selectReviewQueueTag(null, accumulatedAnnotations.find(tag => tag.id === 'complaint'), "annotations", false);
-    if (!isReviewTag(reviewQueueSelection, layer, tag.id)) throw new Error("Selection moved before drain");
+    if (!isReviewTag(reviewQueueSelection, layer, tag.id)) throw new Error("Selection moved during save");
     saveTagReview(tag, "reject", undefined, layer);
-  `, rendered);
-  assert.match(nodes.get('reviewQueueCurrent').innerHTML, new RegExp('chip-label">' + promoted));
-  assert.ok(nodes.get('reviewQueueMessage').textContent.includes('(' + id + ')'));
-  assert.ok(nodes.get('reviewQueueMessage').textContent.includes('Current concept: ' + promoted));
-  assert.equal(link.textContent, 'Export verdicts · Unsaved decision');
-  assert.equal(link.href, undefined);
-  assert.equal(rendered.document.activeElement, nodes.get('reviewQueueSelection'));
-  assert.deepEqual(attempts, [`/${layer}/${id}/swap`, `/${layer}/${id}/reject`]);
-  assert.deepEqual(writes, [[id, 'swap']]);
-
-  if (layer === 'annotations') {
-    nodes.get('reviewDiscardWrite').click();
-    assert.equal(nodes.get('reviewQueueNotice').hidden, true);
-    assert.equal(link.href, href);
-    assert.deepEqual(writes, [[id, 'swap']]);
-  }
-  const current = displayed.result[layer].find(tag => tag.id === id);
-  rendered.tag = current;
-  await vm.runInContext(`
-    saveTagReview(tag, "confirm", undefined, layer);
-    selectReviewQueueTag(null, accumulatedAnnotations.find(tag => tag.id === 'complaint'), "annotations", false);
-    if (!isReviewTag(reviewQueueSelection, layer, tag.id)) throw new Error("Deferred click moved early");
-    reviewWrites.get(currentJobId).get(reviewWriteKey(layer, tag.id)).tail;
-  `, rendered);
-  assert.match(nodes.get('reviewQueueCurrent').innerHTML, /chip-label">Complaint/);
+    pending;
+  `);
+  assert.match(nodes.get('reviewQueueCurrent').innerHTML, new RegExp(promoted ?? 'Rejected'));
   assert.equal(nodes.get('reviewQueueNotice').hidden, true);
-  assert.equal(link.href, href);
-  assert.deepEqual(writes, [[id, 'swap'], [id, 'confirm']]);
+  assert.equal(nodes.get('reviewExportLink').href, base + origin + '/review-export');
+  assert.deepEqual(attempts, [`/${layer}/${id}/${promoted ? 'swap' : 'reject'}`]);
+  assert.deepEqual(writes, [[id, promoted ? 'swap' : 'reject']]);
+}
+
+async function checkRecoverySetup(html, job, request, scenario, { holdRequest, requests, writes }) {
+  const reload = scenario === 'reloadDuringWrite';
+  const { timeout, afterCommit, status, error, refreshStatus } = recoveryScenarios[scenario] ?? { afterCommit: true };
+  const controller = new AbortController();
+  let calls = 0;
+  const { nodes, rendered, unloadBlocked } = queueWriteSetup(html, job, fetchFixture(request), {
+    AbortSignal: { timeout(ms) {
+      assert.ok(ms > 0 && ms < 30000);
+      return calls++ === 0 ? controller.signal : new AbortController().signal;
+    } },
+  });
+  const endpoint = origin + '/annotations/force/' + (reload ? 'confirm' : 'reject');
+  const held = holdRequest(endpoint, { status, error, afterCommit });
+  const action = reload ? 'confirm' : 'reject';
+  const saved = vm.runInContext(`saveTagReview(accumulatedAnnotations.find(tag => tag.id === 'force'), "${action}")`, rendered);
+  rendered.document.getElementById('reviewReload').hidden = true;
+  await held.entered;
+  assert.equal(unloadBlocked(), true);
+  assert.equal(nodes.get('reviewSaveDialog').open, true);
+  assert.equal(nodes.get('reviewExportLink').href, undefined);
+  if (reload) {
+    const state = (await request(origin)).json;
+    assert.equal(state.result.annotations.find(tag => tag.id === 'force').reviewer_verdict, 'confirmed');
+    const reopened = queueSetup(html, state);
+    assert.equal(reopened.nodes.get('reviewQueueProgress').textContent, '1 of 6 reviewed');
+    held.release();
+    await saved;
+    return;
+  }
+  const refresh = holdRequest(origin, { method: 'GET', status: refreshStatus });
+  if (timeout) controller.abort(new DOMException('Timed out', 'TimeoutError'));
+  else held.release();
+  await refresh.entered;
+  assert.equal(nodes.get('reviewSaveDialog').open, true);
+  assert.equal(nodes.get('reviewExportLink').href, undefined);
+  refresh.release();
+  assert.equal(await saved, !!afterCommit);
+  held.release();
+  assert.equal(nodes.get('reviewSaveDialog').open, !!refreshStatus);
+  assert.equal(unloadBlocked(), false);
+  if (refreshStatus) {
+    assert.equal(nodes.get('reviewSaveStatus').textContent, 'Connection lost — Reload');
+    assert.equal(nodes.get('reviewReload').hidden, false);
+    assert.equal(nodes.get('reviewExportLink').href, undefined);
+  } else {
+    assert.equal(nodes.get('reviewQueueMessage').textContent, afterCommit ? 'Your change was saved.' : 'Your change was not saved.');
+    assert.match(nodes.get('reviewQueueCurrent').innerHTML, afterCommit ? /Rejected/ : /Unreviewed/);
+    assert.ok(nodes.get('reviewExportLink').href);
+  }
+  assert.deepEqual(writes, afterCommit ? [['force', 'reject']] : []);
+  assert.equal(requests.filter(([method, path]) => method === 'POST' && path === endpoint).length, 1);
 }
 
 async function checkDetailNavigationSetup(html, job, request, writes) {
@@ -1717,7 +1859,7 @@ function checkClassPickerSetup(html, job, writes) {
   });
   rendered.document.addEventListener = (type, listener) => { if (type === 'click') dispatch = listener; };
   vm.runInContext(section(html, "document.addEventListener('click', event => {\n  const control", '// Detail Panel')
-    + section(html, 'function spanIds(', 'function annotationSpanForId('), rendered);
+, rendered);
   const tooltip = rendered.document.getElementById('tooltip');
   const picker = { addEventListener(_type, listener) { this.change = listener; }, focus() {} };
   let visible = false;
@@ -1785,7 +1927,7 @@ function checkOverlapSetup(html, job) {
   const context = vm.createContext({
     isReviewSet: () => true, escapeAttr: String, escapeHtml: String, httpUrl: value => value,
     _propertyDataById: propertyTags, _individualDataById: individualTags,
-    selectReviewQueueTag: () => true, _positionTooltip: () => {}, _loadIndividualClassDetail: () => {},
+    selectReviewQueueTag: () => true, canSelectReviewTag: () => true, _positionTooltip: () => {}, _loadIndividualClassDetail: () => {},
     getBranchColor: () => '#ff0000', document: { getElementById: () => tooltip },
   });
   const section = (start, end) => html.slice(html.indexOf(start), html.indexOf(end, html.indexOf(start)));
@@ -1793,7 +1935,7 @@ function checkOverlapSetup(html, job) {
     section('function overlapSpanState(', 'function showIndividualTooltip('),
     section('function showPropertyTooltip(', 'function annotationSpanForId('),
     section('function primaryIndividualClass(', 'function reviewCandidates('),
-    section('const reviewVerdictLabels', 'let reviewQueueJobId'),
+    section('const reviewVerdictLabels', 'let reviewExports'),
     section('function _showIndividualMultiOverlay(', 'function repositionTooltip('),
   ].join('\n'), context);
   const propertyIds = Object.keys(propertyTags);
@@ -1839,6 +1981,54 @@ async function checkOrdinaryFallbackSetup(html, job, request) {
   assert.deepEqual(structuredClone(detail.synonyms), ['Baked class alias']);
 }
 
+function checkModalLocators(html, job) {
+  const { nodes, rendered } = queueSetup(html, structuredClone(job));
+  vm.runInContext(section(html, 'const EXPORT_FORMATS', 'const SAMPLES')
+    + section(html, 'function renderExportButtons(', '// Synthetic Document Generator')
+    + '\nrenderExportButtons();', rendered);
+  const exportButtons = nodes.get('exportButtons').innerHTML;
+  const card = nodes.get('reviewQueueCurrent').innerHTML;
+  const generated = {
+    '#reviewQueueCurrent button[data-review-action="confirm"]': [card, /<button[^>]*data-review-action="confirm"/],
+    '#reviewQueueCurrent button[data-review-action="reject"]': [card, /<button[^>]*data-review-action="reject"/],
+    '#reviewQueueCurrent button[data-review-action="promote"]': [card, /<button[^>]*data-review-action="promote"/],
+    '#reviewQueueCurrent summary': [card, /<summary>Alternatives/],
+    '#reviewSetLinks a': [section(html, 'async function loadReviewSets(', 'function isReviewSet('), /createElement\('a'\)[\s\S]*links.append\(link\)/],
+    '#exportButtons button.export-btn': [exportButtons, /<button class="secondary export-btn" onclick="exportFormat\('json', '.json'\)"/],
+    '#annotatedText .annotation-span': [section(html, 'function _buildAnnotationSpan(', 'function overlapSpanState('), /<span class="annotation-span/],
+    '#annotatedText .property-span': [section(html, 'function _buildPropertySpan(', 'function _buildIndividualSpan('), /<span class="property-span/],
+    '#annotatedText .individual-span': [section(html, 'function _buildIndividualSpan(', 'function showIndividualTooltip('), /<span class="individual-span/],
+  };
+  for (const selector of modalControls) {
+    if (generated[selector]) assert.match(...generated[selector], selector);
+    else assert.ok(html.includes(`id="${selector.slice(1)}"`), selector);
+  }
+  assert.match(html, /<dialog id="reviewSaveDialog"[^>]*aria-labelledby="reviewSaveStatus"/);
+  assert.match(html, /<p id="reviewSaveStatus"[^>]*>Saving…<\/p>/);
+  assert.match(html, /<button id="reviewReload"[^>]*>Reload<\/button>/);
+  assert.match(html, /<dialog id="reviewNoteDialog"[^>]*aria-labelledby="reviewNoteDialogHeading"/);
+  assert.match(html, /<h3 id="reviewNoteDialogHeading">Unsaved note<\/h3>/);
+  assert.match(html, /<form method="dialog">\s*<button[^>]*value="cancel" autofocus>Keep editing/);
+  assert.match(html, /value="discard">Discard note/);
+  assert.match(html, /value="save">Save note/);
+  assert.match(html, /id="tabbtn-annotated"[^>]*>Annotated Text<\/div>/);
+  assert.match(html, /id="tabbtn-export"[^>]*>Export<\/div>/);
+  assert.match(html, /<div[^>]*id="tooltip" role="dialog"/);
+  assert.match(section(html, 'function reviewTagPicker(', 'let reviewExports'), /<select aria-label=/);
+  assert.match(section(html, 'function _showIndividualMultiOverlay(', 'function repositionTooltip('), /<div class="multi-pill"/);
+  assert.match(section(html, 'function renderDetailNotes(', 'function saveDetailNote('), /<textarea[^>]*id="detailFeedbackNote"/);
+  assert.match(section(html, 'function renderDetailNotes(', 'function saveDetailNote('), /data-feedback-rating="down"/);
+  assert.match(html, /<button[^>]*id="reviewSaveNote"/);
+  assert.match(html, /<span id="reviewUnsavedNote" role="status"/);
+  assert.equal(nodes.get('exportDismissedLabel').textContent, 'Include dismissed tags');
+  vm.runInContext(`
+    const force = accumulatedAnnotations.find(tag => tag.id === 'force');
+    force.state = force.reviewer_verdict = 'rejected';
+    renderReviewQueue();
+  `, rendered);
+  assert.match(nodes.get('reviewQueueCurrent').innerHTML, /data-review-action="restore">Restore/);
+}
+
 async function checkSetups() {
   for (const scenario of Object.keys(scenarios)) {
     let handler;
@@ -1852,7 +2042,8 @@ async function checkSetups() {
         handler = intercept;
       },
     };
-    const { job, writes, releaseCatalog, holdNextWrite } = await openFixture({ newPage: async () => page }, scenario);
+    const setup = await openFixture({ newPage: async () => page }, scenario);
+    const { job, writes, releaseCatalog, holdNextWrite } = setup;
     const request = (pathname, method = 'GET', body = null) => handler({
       request: () => ({
         url: () => base + pathname,
@@ -1866,6 +2057,7 @@ async function checkSetups() {
 
     const { body: html } = await request('/');
     assert.match(html, /function tryLoadJob\(/);
+    if (scenario === 'reviewSet') checkModalLocators(html, job);
     const catalog = request('/review-sets');
     assert.deepEqual((await request(origin)).json, job);
     releaseCatalog();
@@ -1928,7 +2120,8 @@ async function checkSetups() {
       assert.deepEqual((await swap()).json.annotation.class_links, []);
       assert.equal(targetId(person, 'individuals', 0), noClassId);
     }
-    if (rapidLayers[scenario]) await checkRapidSetup(html, job, request, writes, scenario);
+    if (rapidLayers[scenario] || scenario === 'rapidDoubleClick') await checkRapidSetup(html, job, request, writes, scenario);
+    if (recoveryScenarios[scenario] || scenario === 'reloadDuringWrite') await checkRecoverySetup(html, job, request, scenario, setup);
     if (scenario === 'detailNavigation') await checkDetailNavigationSetup(html, job, request, writes);
     if (scenario === 'popoverConflict') checkClassPickerSetup(html, job, writes);
     if (scenario === 'propertyCardPicker') checkPropertyCardPickerSetup(html, job);
@@ -1938,8 +2131,12 @@ async function checkSetups() {
       assert.match(html, /id="reviewReimportNotice"[^>]*>Re-import this review set/);
       assert.equal(nodes.get('reviewExportLink').hidden, true);
       assert.doesNotMatch(nodes.get('reviewQueueCurrent').innerHTML, /data-review-action/);
-      vm.runInContext('const EXPORT_FORMATS = [];' + section(html, 'function renderExportButtons(', '// Synthetic Document Generator')
-        + '\nrenderExportButtons();', rendered);
+      const exportCode = section(html, 'const EXPORT_FORMATS', 'const SAMPLES')
+        + section(html, 'function renderExportButtons(', '// Synthetic Document Generator') + '\nrenderExportButtons();';
+      vm.runInContext(exportCode, rendered);
+      const eligible = queueSetup(html, { ...job, reimport_required: false });
+      vm.runInContext(exportCode, eligible.rendered);
+      assert.match(eligible.nodes.get('exportButtons').innerHTML, /exportFormat\('json', '.json'\)/);
       assert.equal(nodes.get('exportOptions').hidden, true);
       assert.match(nodes.get('exportButtons').innerHTML, /role="status">Re-import this review set/);
       assert.doesNotMatch(nodes.get('exportButtons').innerHTML, /<button/);
@@ -1961,7 +2158,7 @@ async function checkSetups() {
     if (scenario === 'ordinaryIndividualFallback') await checkOrdinaryFallbackSetup(html, job, request);
     if (scenario === 'feedbackSnapshots') {
       const force = job.result.annotations.find(tag => tag.id === 'force');
-      await checkFeedbackSetup(html, job, request, writes, scenario, holdNextWrite);
+      await checkFeedbackSetup(html, job, request, writes, scenario);
       assert.equal(force.review_revision, 2);
     }
     if (job.review_capability?.can_write) {
@@ -2014,7 +2211,7 @@ async function checkRealExport() {
         return { entered: call('entered'), release: () => call('release') };
       },
       async readExport(href) {
-        const { status, json } = await request(new URL(href).pathname);
+        const { status, json } = await request(new URL(href).pathname + new URL(href).search);
         assert.equal(status, 200);
         return json;
       },
@@ -2039,8 +2236,9 @@ async function checkRealExport() {
   let browser;
   try { browser = await chromium.launch(); } catch (error) { console.error(error.message); process.exit(3); }
   try {
-    const { page, errors, writes, releaseCatalog, holdNextWrite } = await openFixture(browser, selectedScenario);
-    await scenarios[selectedScenario](page, writes, selectedScenario, releaseCatalog, holdNextWrite);
+    const setup = await openFixture(browser, selectedScenario);
+    const { page, errors, writes, releaseCatalog, holdNextWrite } = setup;
+    await scenarios[selectedScenario](page, writes, selectedScenario, releaseCatalog, holdNextWrite, setup);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

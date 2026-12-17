@@ -104,7 +104,8 @@ class HTMLExporter(ExporterBase):
 
         # Individual spans (top border style)
         for ind in job.result.individuals:
-            class_label = ind.class_links[0].folio_label if ind.class_links else ind.individual_type
+            primary = ind.primary_class_link
+            class_label = primary.folio_label if primary else ind.individual_type
             tooltip = _esc(f"{ind.name} ({class_label})")
             border_color = "#009688" if ind.individual_type == "legal_citation" else "#FF9800"
 

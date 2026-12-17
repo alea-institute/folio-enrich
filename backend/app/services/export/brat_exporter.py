@@ -65,8 +65,9 @@ class BratExporter(ExporterBase):
         # Individual annotations
         for ind in job.result.individuals:
             label = ind.individual_type.upper()
-            if ind.class_links and ind.class_links[0].folio_label:
-                label = ind.class_links[0].folio_label
+            primary = ind.primary_class_link
+            if primary and primary.folio_label:
+                label = primary.folio_label
 
             lines.append(
                 f"T{t_idx}\t{_type_token(label)} {ind.span.start} {ind.span.end}\t{_field(ind.mention_text)}"
@@ -76,7 +77,7 @@ class BratExporter(ExporterBase):
                 lines.append(f"A{a_idx}\tCanonicalName T{t_idx} {_field(ind.name)}")
                 a_idx += 1
 
-            for cl in ind.class_links:
+            for cl in ind.class_links if primary else ():
                 if cl.folio_iri:
                     lines.append(f"A{a_idx}\tFOLIO_IRI T{t_idx} {cl.folio_iri}")
                     a_idx += 1

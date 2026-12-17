@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from decimal import Decimal, InvalidOperation
 import json
 import logging
 
@@ -21,11 +22,22 @@ def _same_document(existing: Job, seed: Job) -> bool:
     return existing.input == seed.input and existing.result.canonical_text == seed.result.canonical_text
 
 
+def _round_trip_float(literal: str) -> float:
+    try:
+        exact = Decimal(literal)
+        converted = float(exact)
+        if Decimal(str(converted)) == exact:
+            return converted
+    except InvalidOperation:
+        pass
+    raise ValueError("number cannot round-trip through JSON storage")
+
+
 async def seed_review_sets(store: JobStore) -> list[dict[str, str]]:
     catalog = {}
     for path in sorted(settings.review_sets_dir.glob("*.json")):
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload = json.loads(path.read_text(encoding="utf-8"), parse_float=_round_trip_float)
             record = payload["cache"]["job"]
             if not isinstance(record, dict) or not record.get("id"):
                 raise ValueError("cache.job.id: required")
