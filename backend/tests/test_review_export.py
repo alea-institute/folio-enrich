@@ -1,6 +1,6 @@
 from app.api.routes import enrich, export
 from app.services.review_sets import seed_review_sets
-from tests.test_review_sets import JOB_ID, JOB_URL
+from tests.test_review_sets import JOB_ID, JOB_URL, review_precondition
 
 
 async def test_review_export_keeps_verdicts_and_original_candidates(client, job_store, monkeypatch):
@@ -14,16 +14,32 @@ async def test_review_export_keeps_verdicts_and_original_candidates(client, job_
     assert all(tag["reviewer_verdict"] == "unreviewed" for tag in initial.json()["tags"])
     assert initial.headers["content-disposition"] == f'attachment; filename="review-{JOB_ID}.json"'
 
-    second_swap = {"concept_index": 2, "expected_iri": "https://example.org/review/police-misconduct"}
-    for tag, action, payload in (
-        ("force", "promote", {"concept_index": 1}),
-        ("force", "promote", second_swap),
-        ("force", "promote", second_swap),  # Retry must keep the promoted concept.
+    second_swap = None
+    for tag, action, index in (
+        ("force", "promote", 1),
+        ("force", "promote", 2),
         ("log", "reject", None),
         ("complaint", "confirm", None),
     ):
+        job = (await client.get(JOB_URL)).json()
+        annotation = next(ann for ann in job["result"]["annotations"] if ann["id"] == tag)
+        payload = review_precondition(annotation)
+        if index is not None:
+            payload["concept_index"] = index
+        if index == 2:
+            second_swap = payload
         response = await client.post(f"{JOB_URL}/annotations/{tag}/{action}", json=payload)
         assert response.status_code == 200, response.text
+
+    # A retry from a stale view must still keep the promoted concept.
+    retry = await client.post(f"{JOB_URL}/annotations/force/promote", json=second_swap)
+    assert retry.status_code == 409
+    current = next(ann for ann in (await client.get(JOB_URL)).json()["result"]["annotations"] if ann["id"] == "force")
+    same_primary = await client.post(
+        f"{JOB_URL}/annotations/force/promote", json={**review_precondition(current), "concept_index": 0},
+    )
+    assert same_primary.status_code == 200
+    assert same_primary.json()["status"] == "already_primary"
 
     result = (await client.get(route)).json()
     assert result["job_id"] == result["document_id"] == JOB_ID

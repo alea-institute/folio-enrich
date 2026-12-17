@@ -106,6 +106,7 @@ class Annotation(ReviewableTag):
     dismissed_at: str | None = None  # ISO timestamp when user dismissed
     lineage: list[StageEvent] = Field(default_factory=list)
     feedback: list[FeedbackItem] = Field(default_factory=list)
+    review_revision: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
     review_original_concepts: list[ConceptMatch] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

@@ -10,6 +10,17 @@ const fixture = JSON.parse(read('review_sets/synthetic_force_claim.json'));
 const base = 'http://folio-enrich.test';
 const origin = '/enrich/' + fixture.cache.job.id;
 
+const oddTagId = `force,"reviewer's tag"`;
+const inertMarkup = '<b data-import-probe>Imported text</b>';
+
+function expectation(annotation) {
+  const { folio_iri = null, folio_label = null, concept_text } = annotation.concepts[0];
+  return {
+    review_revision: annotation.review_revision ?? 0,
+    expected_primary: { folio_iri, folio_label, concept_text },
+  };
+}
+
 async function openFixture(browser) {
   const page = await browser.newPage();
   const errors = [];
@@ -17,6 +28,21 @@ async function openFixture(browser) {
   page.on('pageerror', error => errors.push(error.message));
   const job = structuredClone(fixture.cache.job);
   job.review_set = fixture.title;
+  const force = job.result.annotations.find(tag => tag.id === 'force');
+  if (scenario === 'importedStrings') {
+    force.id = oddTagId;
+    const person = job.result.individuals[0];
+    person.class_links[0].annotation_id = oddTagId;
+    person.url = 'javascript:void(0)';
+    job.result.metadata.activity_log = [{ stage: inertMarkup, msg: inertMarkup }];
+    const overlapping = structuredClone(force);
+    overlapping.id = 'overlap';
+    overlapping.concepts[0].folio_label = 'Overlapping tag';
+    job.result.annotations.push(overlapping);
+  }
+  if (scenario === 'reviewConflict') force.concepts[1].folio_iri = null;
+  let writeRefused = false;
+  let madeStale = false;
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
     const json = body => route.fulfill({ json: body });
@@ -25,7 +51,8 @@ async function openFixture(browser) {
     if (url.pathname === '/review-sets') return json([{ job_id: job.id, title: job.review_set }]);
     if (url.pathname === origin) return json(job);
     if (url.pathname.startsWith(origin + '/annotations/')) {
-      const [, id, action] = url.pathname.slice(origin.length).split('/').filter(Boolean);
+      const [, encodedId, action] = url.pathname.slice(origin.length).split('/').filter(Boolean);
+      const id = decodeURIComponent(encodedId);
       const annotation = job.result.annotations.find(item => item.id === id);
       assert.ok(annotation, 'Unknown annotation: ' + id);
       if (action === 'lineage') {
@@ -38,15 +65,33 @@ async function openFixture(browser) {
       }
       assert.equal(route.request().method(), 'POST');
       assert.ok(['confirm', 'reject', 'promote'].includes(action), 'Unexpected annotation action: ' + action);
+      const payload = route.request().postDataJSON();
+      const { concept_index: index, ...precondition } = payload ?? {};
+      if (scenario === 'reviewAccess' && !writeRefused) {
+        writeRefused = true;
+        return route.fulfill({ status: 403, json: { detail: 'Valid X-Annotation-Token required' } });
+      }
+      if (scenario === 'reviewConflict' && !madeStale) {
+        assert.equal(action, 'promote');
+        assert.equal(index, 1);
+        assert.deepEqual(precondition, expectation(annotation));
+        madeStale = true;
+        [annotation.concepts[0], annotation.concepts[2]] = [annotation.concepts[2], annotation.concepts[0]];
+        annotation.review_revision = 1;
+        annotation.reviewer_verdict = 'swapped';
+        return route.fulfill({ status: 409, json: { detail: 'This tag changed. Review the current tag and try again.' } });
+      }
+      assert.deepEqual(precondition, expectation(annotation));
       writes.push([id, action]);
       if (action === 'promote') {
-        const index = route.request().postDataJSON().concept_index;
+        assert.ok(index > 0 && index < annotation.concepts.length);
         [annotation.concepts[0], annotation.concepts[index]] = [annotation.concepts[index], annotation.concepts[0]];
         annotation.concepts[0].state = 'confirmed';
         annotation.concepts[index].state = 'backup';
       }
       annotation.state = action === 'reject' ? 'rejected' : 'confirmed';
       annotation.reviewer_verdict = { promote: 'swapped', confirm: 'confirmed', reject: 'rejected' }[action];
+      annotation.review_revision = (annotation.review_revision ?? 0) + 1;
       return json({ annotation });
     }
     if (url.pathname === '/static/demos/rich_motion.json') return json(JSON.parse(read('demos/rich_motion.json')));
@@ -193,12 +238,65 @@ async function keyboardReview(page, writes) {
   if (screenshot) await page.screenshot({ path: screenshot });
 }
 
+async function importedStrings(page, writes) {
+  await page.goto(base + '/?job=' + fixture.cache.job.id);
+  const text = page.locator('#annotatedText');
+  const queue = page.getByRole('region', { name: 'Review queue' });
+  const tooltip = page.locator('#tooltip');
+  await text.locator('.annotation-span').first().waitFor();
+  assert.equal(await page.locator('[data-import-probe]').count(), 0);
+  assert.equal(await page.locator('.activity-stage').textContent(), inertMarkup);
+  assert.equal(await page.locator('.activity-msg').textContent(), inertMarkup);
+
+  const person = text.locator('[data-ind-id="vale"]');
+  await person.click();
+  await tooltip.getByText('Police Officer', { exact: true }).waitFor();
+  assert.equal(await tooltip.locator('[onclick]').count(), 0);
+  assert.equal(await tooltip.getByRole('link', { name: 'View source' }).count(), 0);
+  await tooltip.getByText('Police Officer', { exact: true }).click();
+  await queue.locator('strong').filter({ hasText: 'Excessive Force Claim' }).waitFor();
+  const picker = tooltip.getByRole('combobox', { name: 'Class tag' });
+  await picker.selectOption('overlap');
+  await queue.locator('strong').filter({ hasText: 'Overlapping tag' }).waitFor();
+  await picker.selectOption(oddTagId);
+  await queue.locator('strong').filter({ hasText: 'Excessive Force Claim' }).waitFor();
+  await text.locator('.review-queue-tag').first().waitFor();
+  const confirm = tooltip.getByRole('button', { name: 'Confirm' });
+  await confirm.focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(id => document.activeElement?.dataset.annId === id, oddTagId);
+  assert.deepEqual(writes, [[oddTagId, 'confirm']]);
+}
+
+async function reviewConflict(page, writes) {
+  await page.goto(base + '/?job=' + fixture.cache.job.id);
+  const queue = page.getByRole('region', { name: 'Review queue' });
+  const swap = queue.getByRole('button', { name: 'Swap to Civil Rights Claim' });
+  await swap.click();
+  await queue.getByRole('alert').getByText(/This tag changed/).waitFor();
+  await queue.locator('strong').filter({ hasText: 'Police Misconduct' }).waitFor();
+  assert.deepEqual(writes, []);
+  await swap.click();
+  await queue.getByRole('status').filter({ hasText: '1 of 4 reviewed' }).waitFor();
+  assert.deepEqual(writes, [['force', 'promote']]);
+}
+
+async function reviewAccess(page, writes) {
+  await page.goto(base + '/?job=' + fixture.cache.job.id);
+  const queue = page.getByRole('region', { name: 'Review queue' });
+  await queue.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await queue.getByRole('alert').getByText(/Annotation access is required/).waitFor();
+  assert.deepEqual(writes, []);
+  await queue.getByRole('button', { name: 'Annotation access', exact: true }).click();
+  await page.locator('#propositionAnnotationTokenInput:focus').waitFor();
+}
+
 (async () => {
   let browser;
   try { browser = await chromium.launch(); } catch (error) { console.error(error.message); process.exit(3); }
   try {
     const { page, errors, writes } = await openFixture(browser);
-    await ({ reviewSet, legacyDemo, keyboardReview }[scenario])(page, writes);
+    await ({ reviewSet, legacyDemo, keyboardReview, importedStrings, reviewConflict, reviewAccess }[scenario])(page, writes);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

@@ -114,11 +114,12 @@ class Job(BaseModel):
     # None = legacy job (no review, no push); set at submission by /enrich.
     post_job: PostJobState | None = None
     review_set: str | None = None  # Display title for an imported review job.
+    review_set_source: str | None = None  # File name that owns this review-set UUID.
 
     @model_serializer(mode="wrap")
     def _omit_optional_workflows(self, handler):
         data = handler(self)
-        for key in ("post_job", "review_set"):
+        for key in ("post_job", "review_set", "review_set_source"):
             if getattr(self, key) is None:
                 data.pop(key, None)
         return data

@@ -13,6 +13,18 @@ logger = logging.getLogger(__name__)
 REVIEW_SETS_DIR = Path(__file__).resolve().parents[3] / "frontend" / "review_sets"
 
 
+def _same_document(existing: Job, seed: Job) -> bool:
+    return existing.input == seed.input and existing.result.canonical_text == seed.result.canonical_text
+
+
+def _claim_legacy_source(existing: Job, seed: Job) -> bool:
+    if (existing.review_set_source is None and existing.review_set == seed.review_set
+            and _same_document(existing, seed)):
+        existing.review_set_source = seed.review_set_source
+        return True
+    return False
+
+
 async def seed_review_sets(store: JobStore) -> list[dict[str, str]]:
     catalog = {}
     for path in sorted(REVIEW_SETS_DIR.glob("*.json")):
@@ -26,12 +38,17 @@ async def seed_review_sets(store: JobStore) -> list[dict[str, str]]:
             if not isinstance(title, str) or not title.strip():
                 raise ValueError("Review set title must be nonempty text")
             job.review_set = title.strip()
+            job.review_set_source = path.name
             job.status = JobStatus.COMPLETED
             job.post_job = None
             if not await store.save_if_absent(job):
-                job = await store.load(job.id)
-            if job and job.review_set:
-                catalog[str(job.id)] = {"job_id": str(job.id), "title": job.review_set}
-        except (OSError, KeyError, TypeError, ValueError):
+                existing = await store.update(job.id, lambda saved: _claim_legacy_source(saved, job))
+                if (existing is None or not existing.review_set or existing.review_set_source != path.name
+                        or not _same_document(existing, job)):
+                    logger.warning("Review set %s conflicts with existing job %s", path.name, job.id)
+                    continue
+                job = existing
+            catalog[str(job.id)] = {"job_id": str(job.id), "title": job.review_set}
+        except (OSError, KeyError, TypeError, ValueError, RecursionError):
             logger.warning("Could not load review set %s", path.name, exc_info=True)
     return list(catalog.values())

@@ -14,7 +14,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import jwt
-from fastapi import Header, HTTPException
+from fastapi import Header, HTTPException, Request
 from jwt.algorithms import RSAAlgorithm
 
 
@@ -286,3 +286,15 @@ def require_annotation(
     if _matches_annotation_token(x_annotation_token) or _matches_annotation_token(x_admin_token):
         return
     _require_same_origin(annotation_origin, request_host)
+
+
+def require_annotation_request(request: Request) -> None:
+    """Apply the scoped annotation dependency to an already loaded job's request."""
+    require_annotation(
+        request.headers.get("x-annotation-token"),
+        request.headers.get("x-admin-token"),
+        request.cookies.get("folio_annotation_access"),
+        request.headers.get("origin"),
+        request.headers.get("host"),
+        request.headers.get("cf-access-jwt-assertion"),
+    )

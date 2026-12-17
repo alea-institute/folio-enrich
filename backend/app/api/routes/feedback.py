@@ -7,13 +7,14 @@ import logging
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from app.api.auth import require_admin_fail_closed
+from app.api.auth import require_admin_fail_closed, require_annotation_request
 from app.models.annotation import FeedbackItem
 from app.models.feedback import FeedbackEntry, InsightsSummary
+from app.models.job import Job
 from app.storage.feedback_store import FeedbackStore
 from app.storage.job_store import JobStore
 
@@ -98,7 +99,7 @@ async def remove_feedback_for_annotation(job_id: str, annotation_id: str) -> Non
 
 
 @router.post("", status_code=201)
-async def submit_feedback(req: FeedbackRequest) -> dict:
+async def submit_feedback(req: FeedbackRequest, request: Request) -> dict:
     if req.rating not in VALID_RATINGS:
         raise HTTPException(status_code=422, detail=f"rating must be one of {VALID_RATINGS}")
 
@@ -111,6 +112,9 @@ async def submit_feedback(req: FeedbackRequest) -> dict:
     job = await _job_store.load(job_uuid)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
+
+    if job.review_set:
+        require_annotation_request(request)
 
     annotation = None
     for ann in job.result.annotations:
@@ -127,7 +131,19 @@ async def submit_feedback(req: FeedbackRequest) -> dict:
         stage=req.stage,
         comment=req.comment,
     )
-    await _job_store.save(job)
+    if job.review_set:
+        def update_feedback(current: Job) -> bool:
+            for tag in current.result.annotations:
+                if tag.id == req.annotation_id:
+                    tag.feedback = annotation.feedback
+                    tag.review_revision += 1
+                    return True
+            raise HTTPException(status_code=404, detail="Annotation not found")
+
+        if await _job_store.update(job_uuid, update_feedback) is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+    else:
+        await _job_store.save(job)
 
     return {"id": entry_id, "status": "saved"}
 

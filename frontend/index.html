@@ -4198,6 +4198,10 @@
             <button type="button" id="reviewNext" class="secondary small" onclick="stepReviewQueue(1)">Next tag</button>
           </div>
           <div id="reviewQueueCurrent"></div>
+          <div id="reviewQueueNotice" hidden>
+            <span id="reviewQueueMessage" role="alert"></span>
+            <button id="reviewQueueAccess" type="button" class="secondary small" hidden>Annotation access</button>
+          </div>
         </section>
         <div class="empty-state" id="emptyState">
           <h3>No annotations yet</h3>
@@ -7618,11 +7622,24 @@ function closeSSE() {
 function renderActivityLog() {
   const container = document.getElementById('activityLog');
   if (!container) return;
-  container.innerHTML = activityEntries.map(e => {
-    const t = e.ts ? new Date(e.ts).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'}) : '';
-    const cls = e.stage === 'orchestrator' ? ' orchestrator' : '';
-    return `<div class="activity-entry"><span class="activity-ts">${t}</span><span class="activity-stage${cls}">${e.stage}</span><span class="activity-msg">${e.msg}</span></div>`;
-  }).join('');
+  const entries = document.createDocumentFragment();
+  for (const entry of activityEntries) {
+    const row = document.createElement('div');
+    row.className = 'activity-entry';
+    const fields = [
+      ['activity-ts', entry.ts ? new Date(entry.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''],
+      ['activity-stage' + (entry.stage === 'orchestrator' ? ' orchestrator' : ''), entry.stage],
+      ['activity-msg', entry.msg],
+    ];
+    for (const [className, value] of fields) {
+      const span = document.createElement('span');
+      span.className = className;
+      span.textContent = value ?? '';
+      row.append(span);
+    }
+    entries.append(row);
+  }
+  container.replaceChildren(entries);
   container.scrollTop = container.scrollHeight;
 }
 
@@ -8187,7 +8204,7 @@ async function openOverlapBridge(bridge) {
   const matches = annotations.filter(a => a.concepts?.some(c => isEndpoint(c.folio_iri) || isEndpoint(c.peer_iri)));
   const ids = new Set(matches.map(a => a.id));
   document.querySelectorAll('#annotatedText .annotation-span').forEach(el => {
-    el.classList.toggle('bridge-highlight', (el.dataset.annIds || '').split(',').some(id => ids.has(id)));
+    el.classList.toggle('bridge-highlight', spanIds(el.dataset.annIds).some(id => ids.has(id)));
   });
   document.querySelector('#annotatedText .bridge-highlight')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   const canon = matches.flatMap(a => a.concepts || []).find(c => [c.folio_iri, c.peer_iri].some(iri => ontologyForIri(iri || '') === 'canon' && iri?.split('/').pop() === bridge.canon_hash));
@@ -8217,7 +8234,7 @@ async function renderOverlapDetail(annId, primaryDetail) {
     host.innerHTML = `<h3>${c.drifted ? 'Shared, drifted' : 'In both'}</h3>` + [
       { iri: c.folio_iri, label: c.folio_label || primaryDetail.label, detail: primaryDetail, branches: c.branches },
       { iri: c.peer_iri, label: c.peer_label || peer?.label || '', detail: peer, branches: c.peer_branches },
-    ].map(item => `<section class="overlap-concept"><strong>${ontologyForIri(item.iri) === 'canon' ? 'Canon' : 'FOLIO'}: ${escapeHtml(item.label)}</strong><p><a href="${escapeAttr(item.iri)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.iri)}</a></p><p>${escapeHtml(branchText(item.detail, item.branches))}</p></section>`).join('');
+    ].map(item => `<section class="overlap-concept"><strong>${ontologyForIri(item.iri) === 'canon' ? 'Canon' : 'FOLIO'}: ${escapeHtml(item.label)}</strong><p>${renderIriLink(item.iri, item.iri)}</p><p>${escapeHtml(branchText(item.detail, item.branches))}</p></section>`).join('');
   }
   draw(_conceptDetailCache[c.peer_iri]);
   if (!_conceptDetailCache[c.peer_iri]) {
@@ -8453,7 +8470,7 @@ function _buildAnnotationSpan(ann, innerHtml, rawInner, allCoveringAnns) {
   const multiCount = allAnnIds.length;
   const dataAttrs = [
     `data-ann-id="${escapeAttr(ann.id || '')}"`,
-    `data-ann-ids="${escapeAttr(allAnnIds.join(','))}"`,
+    `data-ann-ids="${escapeAttr(JSON.stringify(allAnnIds))}"`,
     `data-multi-count="${multiCount}"`,
     `data-iri="${escapeAttr(c.folio_iri || '')}"`,
     `data-label="${escapeAttr(c.folio_label || c.concept_text)}"`,
@@ -8524,7 +8541,7 @@ function _buildIndividualSpan(ind, innerHtml, allCoveringInds) {
   const multiCount = allIndIds.length;
   const dataAttrs = [
     `data-ind-id="${escapeAttr(ind.id || '')}"`,
-    `data-ind-ids="${escapeAttr(allIndIds.join(','))}"`,
+    `data-ind-ids="${escapeAttr(JSON.stringify(allIndIds))}"`,
     `data-multi-ind-count="${multiCount}"`,
     `data-type="individual"`,
     `data-individual-type="${escapeAttr(ind.individual_type || 'named_entity')}"`,
@@ -8561,7 +8578,7 @@ function showIndividualTooltip(event, el) {
 
   // Multi-individual overlay: when multiple individuals overlap at this span
   const multiIndCount = parseInt(el.dataset.multiIndCount || '1', 10);
-  const allIndIds = (el.dataset.indIds || indId || '').split(',').filter(Boolean);
+  const allIndIds = spanIds(el.dataset.indIds);
   if (multiIndCount >= 2 && allIndIds.length >= 2) {
     _showIndividualMultiOverlay(tooltip, el, allIndIds);
     return;
@@ -8594,8 +8611,9 @@ function showIndividualTooltip(event, el) {
     normalizedLine = `<div style="font-size:10px;color:var(--text-dim);margin-top:2px">Normalized: ${escapeHtml(ind.normalized_form)}</div>`;
   }
   let urlLine = '';
-  if (ind.url) {
-    urlLine = `<div style="font-size:10px;margin-top:2px"><a href="${escapeAttr(ind.url)}" target="_blank" style="color:var(--accent)">View source</a></div>`;
+  const sourceUrl = httpUrl(ind.url);
+  if (sourceUrl) {
+    urlLine = `<div style="font-size:10px;margin-top:2px"><a href="${escapeAttr(sourceUrl)}" target="_blank" rel="noopener" style="color:var(--accent)">View source</a></div>`;
   }
 
   // Multi-class graph overlay for individuals with 2+ class links
@@ -8614,10 +8632,8 @@ function showIndividualTooltip(event, el) {
     const clBranch = cl.branch || '';
     const clColor = getBranchColor(clBranch);
     const annId = cl.annotation_id || '';
-    const onclick = annId
-      ? `onclick="navigateToAnnotation('${escapeAttr(annId)}')" style="cursor:pointer"`
-      : '';
-    badgeLine = `<div class="tooltip-branch" style="color:${clColor};background:${clColor}18" ${onclick}>${escapeHtml(label)}</div>`;
+    const linkTarget = annId ? `data-annotation-target="${escapeAttr(annId)}"` : '';
+    badgeLine = `<div class="tooltip-branch" style="color:${clColor};background:${clColor}18${annId ? ';cursor:pointer' : ''}" ${linkTarget}>${escapeHtml(label)}</div>`;
   } else {
     const badgeColor = indType === 'legal_citation' ? 'var(--individual-citation)' : 'var(--individual-entity)';
     badgeLine = `<div class="tooltip-branch" style="color:${badgeColor};background:${badgeColor}18">${typeBadge}</div>`;
@@ -8715,13 +8731,25 @@ function showPropertyTooltip(event, el) {
   _positionTooltip(tooltip, el);
 }
 
+function spanIds(value) {
+  return value ? JSON.parse(value) : [];
+}
+
+function annotationSpanForId(id) {
+  return [...document.querySelectorAll('#annotatedText .annotation-span')]
+    .find(span => spanIds(span.dataset.annIds).includes(id));
+}
+
 function navigateToAnnotation(annId) {
-  const el = document.querySelector(`.annotation-span[data-ann-id="${annId}"]`);
+  const el = annotationSpanForId(annId);
   if (el) {
+    const tab = document.querySelector('.tab[data-tab="annotated"]');
+    if (!tab.classList.contains('active')) switchTab(tab, 'annotated');
     el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     el.style.outline = '2px solid var(--accent)';
     setTimeout(() => { el.style.outline = ''; }, 2000);
-    showTooltip(null, el);
+    if (isReviewSet()) showReviewTagPopover(el, annId, false);
+    else showTooltip(null, el);
   }
 }
 
@@ -8775,8 +8803,8 @@ function markReviewQueueSelection() {
     const { annIds, propId, indIds } = span.dataset;
     let selected;
     if (inspected?.layer === 'Property') selected = propId === inspected.tag.id;
-    else if (inspected) selected = indIds?.split(',').includes(inspected.tag.id);
-    else selected = annIds?.split(',').includes(reviewQueueTagId);
+    else if (inspected) selected = spanIds(indIds).includes(inspected.tag.id);
+    else selected = spanIds(annIds).includes(reviewQueueTagId);
     span.classList.toggle('review-queue-tag', !!selected);
   });
 }
@@ -8809,12 +8837,16 @@ function renderReviewQueue(focus = false) {
     reviewQueueJobId = null;
     reviewQueueTagId = null;
     reviewQueueInspectedTag = null;
+    setReviewQueueNotice();
     return;
   }
   const tags = reviewQueueTags();
   const pending = tags.filter(tag => !tag.reviewer_verdict || tag.reviewer_verdict === 'unreviewed');
   const jobChanged = reviewQueueJobId !== currentJobId;
-  if (jobChanged) reviewQueueInspectedTag = null;
+  if (jobChanged) {
+    reviewQueueInspectedTag = null;
+    setReviewQueueNotice();
+  }
   if (jobChanged || !tags.some(tag => tag.id === reviewQueueTagId)) {
     reviewQueueJobId = currentJobId;
     reviewQueueTagId = (pending[0] || tags[0])?.id;
@@ -8829,7 +8861,7 @@ function renderReviewQueue(focus = false) {
   const progressBar = document.getElementById('reviewQueueProgressBar');
   progressBar.max = tags.length || 1;
   progressBar.value = reviewed;
-  document.getElementById('reviewExportLink').href = `${API}/enrich/${currentJobId}/review-export`;
+  document.getElementById('reviewExportLink').href = `${API}/enrich/${encodeURIComponent(currentJobId)}/review-export`;
   document.getElementById('reviewPrevious').disabled = index < 1;
   document.getElementById('reviewNext').disabled = index < 0 || index >= tags.length - 1;
   const host = document.getElementById('reviewQueueCurrent');
@@ -8847,7 +8879,7 @@ function renderReviewQueue(focus = false) {
       <div class="review-queue-excerpt">${escapeHtml(tag.span.text)}</div>
     </div>
     ${inspected ? '' : reviewTagActions(tag, { inQueue: true, alternativesOpen })}` : '';
-  host.querySelector('[data-review-tag]')?.addEventListener('click', reviewClassClick);
+  host.querySelector('[data-review-tag]')?.addEventListener('click', event => reviewClassClick(event, tag, true));
   markReviewQueueSelection();
   if (focus) document.getElementById('reviewQueueSelection')?.focus({ preventScroll: true });
 }
@@ -8856,18 +8888,18 @@ function stepReviewQueue(direction) {
   const tags = reviewQueueTags();
   const next = tags[tags.findIndex(tag => tag.id === reviewQueueTagId) + direction];
   if (!next) return;
+  setReviewQueueNotice();
   reviewQueueTagId = next.id;
   reviewQueueInspectedTag = null;
   _hideTooltip();
   renderReviewQueue(true);
 }
 
-function reviewClassClick(event) {
+function reviewClassClick(event, annotation, fromQueue = false) {
   const action = event.target.closest('button[data-review-action]');
   if (!action) return;
   const { reviewAction, reviewIndex } = action.dataset;
-  saveClassReview(action.closest('[data-review-tag]').dataset.reviewTag, reviewAction, Number(reviewIndex),
-    !!action.closest('#reviewQueue'));
+  saveClassReview(annotation, reviewAction, Number(reviewIndex), fromQueue);
 }
 
 function showReviewTagPopover(el, id = el.dataset.annId, scroll = true) {
@@ -8880,7 +8912,7 @@ function showReviewTagPopover(el, id = el.dataset.annId, scroll = true) {
   }
   const tooltip = document.getElementById('tooltip');
   _tooltipTrigger = el;
-  const ids = el.dataset.annIds.split(',');
+  const ids = spanIds(el.dataset.annIds);
   const picker = ids.length > 1 ? `<select aria-label="Class tag">
     ${ids.map(tagId => `<option value="${escapeAttr(tagId)}"${tagId === id ? ' selected' : ''}>
       ${escapeHtml(reviewConceptLabel(_annotationDataById[tagId].concepts[0]))}</option>`).join('')}
@@ -8895,7 +8927,7 @@ function showReviewTagPopover(el, id = el.dataset.annId, scroll = true) {
     showReviewTagPopover(el, event.target.value);
     tooltip.querySelector('select')?.focus();
   });
-  tooltip.querySelector('[data-review-tag]').addEventListener('click', reviewClassClick);
+  tooltip.querySelector('[data-review-tag]').addEventListener('click', event => reviewClassClick(event, annotation));
   tooltip.querySelector('details')?.addEventListener('toggle', () => _positionTooltip(tooltip, el));
   tooltip.classList.add('visible');
   _positionTooltip(tooltip, el);
@@ -8904,52 +8936,107 @@ function showReviewTagPopover(el, id = el.dataset.annId, scroll = true) {
 
 let reviewSaveInFlight = false;
 
-async function saveClassReview(id, action, index, fromQueue = false) {
-  if (!isReviewSet() || reviewSaveInFlight) return;
+function setReviewQueueNotice(message = '', needsAccess = false) {
+  document.getElementById('reviewQueueNotice').hidden = !message;
+  document.getElementById('reviewQueueAccess').hidden = !needsAccess;
+  document.getElementById('reviewQueueMessage').textContent = message;
+}
+
+const REVIEW_ACCESS_REQUIRED = 'Annotation access is required to save review changes.';
+
+document.getElementById('reviewQueueAccess').addEventListener('click', () => {
+  switchTab(document.querySelector('.tab[data-tab="propositions"]'), 'propositions');
+  setPropositionAccessState(REVIEW_ACCESS_REQUIRED, true);
+  const input = document.getElementById('propositionAnnotationTokenInput');
+  input.closest('details').open = true;
+  input.focus();
+});
+
+async function saveClassReview(displayed, action, index, fromQueue = false) {
+  if (!isReviewSet() || reviewSaveInFlight || !displayed?.concepts.length) return;
   const job = currentJob;
+  const id = displayed.id;
+  const primary = displayed.concepts[0];
+  const body = {
+    review_revision: displayed.review_revision ?? 0,
+    expected_primary: {
+      folio_iri: primary.folio_iri ?? null,
+      folio_label: primary.folio_label ?? null,
+      concept_text: primary.concept_text,
+    },
+  };
+  if (action === 'promote') body.concept_index = index;
   reviewSaveInFlight = true;
+  setReviewQueueNotice();
   try {
-    const options = { method: 'POST' };
-    if (action === 'promote') {
-      options.headers = { 'Content-Type': 'application/json' };
-      options.body = JSON.stringify({
-        concept_index: index,
-        expected_iri: _annotationDataById[id]?.concepts[index]?.folio_iri,
-      });
+    await window.__annotationAccessBootstrap;
+    if (currentJob !== job) return;
+    const jobUrl = `${API}/enrich/${encodeURIComponent(job.id)}`;
+    const response = await fetch(`${jobUrl}/annotations/${encodeURIComponent(id)}/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (currentJob !== job) return;
+    if (response.status === 403) {
+      setReviewQueueNotice(REVIEW_ACCESS_REQUIRED, true);
+      return;
     }
-    const response = await fetch(`${API}/enrich/${job.id}/annotations/${encodeURIComponent(id)}/${action}`, options);
-    if (!response.ok) throw new Error('Review update failed');
+    if (response.status === 409) {
+      try {
+        const fresh = await fetch(jobUrl, { cache: 'no-store' });
+        if (!fresh.ok) throw new Error();
+        const latest = await fresh.json();
+        const annotation = latest.result?.annotations.find(tag => tag.id === id);
+        if (!annotation?.concepts.length) throw new Error();
+        if (currentJob !== job) return;
+        updateReviewedTag(job, annotation, { fromQueue, conflict: true });
+        setReviewQueueNotice('This tag changed. Review the current tag and try again.');
+      } catch {
+        if (currentJob === job) setReviewQueueNotice('This tag changed. Reload the page to see the current tag.');
+      }
+      return;
+    }
+    if (!response.ok) throw new Error();
     const { annotation } = await response.json();
-    if (currentJob !== job || !annotation) return;
-    accumulatedAnnotations = accumulatedAnnotations.map(item => item.id === id ? annotation : item);
-    job.result.annotations = accumulatedAnnotations;
-    delete _dismissedCache[id];
-    _seedDismissedCache([annotation]);
-    const restoreFocus = document.getElementById('tooltip').contains(document.activeElement);
-    _hideTooltip();
-    if (reviewQueueTagId === id) {
-      const tags = reviewQueueTags();
-      const position = tags.findIndex(tag => tag.id === id);
-      const pending = [...tags.slice(position + 1), ...tags.slice(0, position)].find(
-        tag => !tag.reviewer_verdict || tag.reviewer_verdict === 'unreviewed'
-      );
-      if (pending) reviewQueueTagId = pending.id;
-    }
-    _rerenderAnnotatedTextNow();
-    renderReviewQueue(fromQueue);
-    renderConceptsList(accumulatedAnnotations, accumulatedIndividuals);
-    if (action === 'promote' && _currentDetailAnnId === id && annotation.concepts[0]?.folio_iri) {
-      loadConceptDetail(annotation.concepts[0].folio_iri, id);
-    }
-    if (restoreFocus) {
-      const span = [...document.querySelectorAll('.annotation-span')].find(el => el.dataset.annIds.split(',').includes(id));
-      span?.focus({ preventScroll: true });
-    }
-  } catch (error) {
-    if (currentJob === job) _showInfoToast('Review update failed');
+    if (currentJob === job && annotation) updateReviewedTag(job, annotation, { fromQueue });
+  } catch {
+    if (currentJob === job) setReviewQueueNotice('Review update failed');
   } finally {
     reviewSaveInFlight = false;
   }
+}
+
+function updateReviewedTag(job, annotation, { fromQueue, conflict = false }) {
+  const id = annotation.id;
+  accumulatedAnnotations = accumulatedAnnotations.map(item => item.id === id ? annotation : item);
+  job.result.annotations = accumulatedAnnotations;
+  delete _dismissedCache[id];
+  _seedDismissedCache([annotation]);
+  const tooltip = document.getElementById('tooltip');
+  const reopen = conflict && tooltip.querySelector('[data-review-tag]')?.dataset.reviewTag === id
+    && tooltip.classList.contains('visible');
+  const restoreFocus = tooltip.contains(document.activeElement);
+  _hideTooltip();
+  if (!conflict && reviewQueueTagId === id) {
+    const tags = reviewQueueTags();
+    const position = tags.findIndex(tag => tag.id === id);
+    const pending = [...tags.slice(position + 1), ...tags.slice(0, position)].find(
+      tag => !tag.reviewer_verdict || tag.reviewer_verdict === 'unreviewed'
+    );
+    if (pending) reviewQueueTagId = pending.id;
+  }
+  _rerenderAnnotatedTextNow();
+  renderReviewQueue(fromQueue);
+  renderConceptsList(accumulatedAnnotations, accumulatedIndividuals);
+  const span = annotationSpanForId(id);
+  if (reopen && span) showReviewTagPopover(span, id, false);
+  else if (_currentDetailAnnId === id) {
+    const iri = annotation.concepts[0]?.folio_iri;
+    if (iri) loadConceptDetail(iri, id);
+    else closeDetailPanel();
+  }
+  if (restoreFocus) span?.focus({ preventScroll: true });
 }
 
 function showTooltip(event, el) {
@@ -8964,7 +9051,7 @@ function showTooltip(event, el) {
   const conf = parseFloat(el.dataset.confidence);
   const annId = el.dataset.annId;
   const multiCount = parseInt(el.dataset.multiCount || '1', 10);
-  const allAnnIds = (el.dataset.annIds || annId || '').split(',').filter(Boolean);
+  const allAnnIds = spanIds(el.dataset.annIds);
 
   // Multi-branch: show graph overlay instead of standard tooltip
   if (multiCount >= 2 && allAnnIds.length >= 2) {
@@ -8996,7 +9083,7 @@ function showTooltip(event, el) {
     }
   }
   const bulkRemoveBtn = sameConceptCount > 0
-    ? `<button class="tooltip-dismiss-btn" onclick="confirmTagRemoval(this, '${escapeAttr(primaryIri)}', true)" title="Remove all instances of this concept">Remove all ${sameConceptCount + 1}</button>`
+    ? `<button class="tooltip-dismiss-btn" data-remove-concept="${escapeAttr(primaryIri)}" title="Remove all instances of this concept">Remove all ${sameConceptCount + 1}</button>`
     : '';
 
   const branchBadge = branch
@@ -9041,8 +9128,8 @@ function showTooltip(event, el) {
     </div>
     <div class="tooltip-remove-row">
       ${isRejected
-        ? `<button class="tooltip-dismiss-btn is-rejected" onclick="restoreAnnotation('${escapeAttr(annId)}')">Restore tag</button>`
-        : `<button class="tooltip-dismiss-btn" onclick="confirmTagRemoval(this, '${escapeAttr(annId)}')">Remove tag</button>`}
+        ? `<button class="tooltip-dismiss-btn is-rejected" data-restore-tag="${escapeAttr(annId)}">Restore tag</button>`
+        : `<button class="tooltip-dismiss-btn" data-remove-tag="${escapeAttr(annId)}">Remove tag</button>`}
       ${bulkRemoveBtn}
     </div>
     <div class="tooltip-note-slide${noteOpen}" id="tooltipNoteSlide">
@@ -9139,7 +9226,7 @@ function _showMultiBranchOverlay(tooltip, el, annIds) {
     const _origMC = el.dataset.multiCount;
     const _origIds = el.dataset.annIds;
     el.dataset.multiCount = '1';
-    el.dataset.annIds = annIds[0] || '';
+    el.dataset.annIds = JSON.stringify(annIds);
     el.dataset.annId = annIds[0] || '';
     // Ensure source count is available for the single tooltip path (lineage-based)
     const winData = _annotationDataById[annIds[0]];
@@ -9202,8 +9289,8 @@ function _showMultiBranchOverlay(tooltip, el, annIds) {
             <button class="tooltip-feedback-btn${existingRating === 'up' ? ' active-up' : ''}" onclick="submitFeedback(this, 'up')" data-rating="up" data-ann-id="${escapeAttr(aid)}">${_thumbUpIcon}</button>
             <button class="tooltip-feedback-btn${existingRating === 'down' ? ' active-down' : ''}" onclick="submitFeedback(this, 'down')" data-rating="down" data-ann-id="${escapeAttr(aid)}">${_thumbDownIcon}</button>
             ${aData.state === 'rejected' || _dismissedCache[aid]
-              ? `<button class="multi-pill-dismiss" onclick="restoreAnnotation('${escapeAttr(aid)}')">Restore tag</button>`
-              : `<button class="multi-pill-dismiss" onclick="confirmTagRemoval(this, '${escapeAttr(aid)}')" title="Remove this branch">Remove tag</button>`}
+              ? `<button class="multi-pill-dismiss" data-restore-tag="${escapeAttr(aid)}">Restore tag</button>`
+              : `<button class="multi-pill-dismiss" data-remove-tag="${escapeAttr(aid)}" title="Remove this branch">Remove tag</button>`}
           </div>
         </div>
       </div>`;
@@ -9334,7 +9421,7 @@ function _showIndividualMultiClassOverlay(tooltip, el, ind, uniqueLinks, name, c
     const clConf = cl.confidence ? clConfVal.toFixed(0) + '%' : '';
     const clConfTier = clConfVal >= 80 ? 'conf-high' : clConfVal >= 50 ? 'conf-mid' : 'conf-low';
     const annId = cl.annotation_id || '';
-    const navAction = annId ? `onclick="navigateToAnnotation('${escapeAttr(annId)}')"` : '';
+    const navAction = annId ? `data-annotation-target="${escapeAttr(annId)}"` : '';
 
     // Always show a pill badge: label + branch badge when branch exists, label AS badge when not
     const pillLabelHtml = branch
@@ -9496,16 +9583,16 @@ function repositionTooltip() {
 }
 
 // Full annotation data by ID (for tooltip access to backup concepts)
-const _annotationDataById = {};
+const _annotationDataById = Object.create(null);
 
 // Full individual data by ID
-const _individualDataById = {};
+const _individualDataById = Object.create(null);
 
 // Full property data by ID
-const _propertyDataById = {};
+const _propertyDataById = Object.create(null);
 
 // Track feedback already submitted this session (annId → rating)
-const _feedbackCache = {};
+const _feedbackCache = Object.create(null);
 
 // Global toggle: show stage lineage on all tooltips (persists across sessions)
 let _lineageExpanded = localStorage.getItem('lineageExpanded') === 'true';
@@ -9604,7 +9691,7 @@ async function syncTooltipNote(inputEl) {
 }
 
 // Track last-submitted note per annotation to avoid duplicate submissions
-const _noteCache = {};
+const _noteCache = Object.create(null);
 
 // Seed _feedbackCache and _noteCache from inline annotation feedback data
 function _seedFeedbackCaches(annotations) {
@@ -9625,7 +9712,9 @@ async function submitNote(annId) {
   const comment = noteEl.value.trim();
   if (comment === (_noteCache[annId] || '')) return;
 
-  _noteCache[annId] = comment;
+  const jobId = currentJobId;
+  const review = isReviewSet();
+  if (!review) _noteCache[annId] = comment;
 
   // Sync to tooltip note if open
   const tooltipNote = document.getElementById('tooltipNoteInput');
@@ -9641,14 +9730,17 @@ async function submitNote(annId) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        job_id: currentJobId,
+        job_id: jobId,
         annotation_id: annId,
         rating: rating,
         comment: comment,
       }),
     });
+    if (jobId !== currentJobId) return;
     if (resp.ok) {
       _noteCache[annId] = comment;
+    } else if (resp.status === 403 && review) {
+      setReviewQueueNotice(REVIEW_ACCESS_REQUIRED, true);
     }
   } catch (e) {
     // silent
@@ -9664,7 +9756,7 @@ const _thumbUpIcon = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none
 const _thumbDownIcon = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3H10zM17 2h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>`;
 
 // Track dismissed state locally for instant UI updates
-const _dismissedCache = {};
+const _dismissedCache = Object.create(null);
 
 function _seedDismissedCache(annotations) {
   (annotations || []).forEach(a => {
@@ -9681,7 +9773,7 @@ async function dismissAnnotation(annId) {
   _hideTooltip();
 
   try {
-    const resp = await fetch(`${API}/enrich/${currentJobId}/annotations/${annId}/reject`, { method: 'POST' });
+    const resp = await fetch(`${API}/enrich/${currentJobId}/annotations/${encodeURIComponent(annId)}/reject`, { method: 'POST' });
     if (!resp.ok) {
       // Revert on failure
       delete _dismissedCache[annId];
@@ -9719,7 +9811,7 @@ async function restoreAnnotation(annId) {
   _dismissUndoToast();
 
   try {
-    const resp = await fetch(`${API}/enrich/${currentJobId}/annotations/${annId}/restore`, { method: 'POST' });
+    const resp = await fetch(`${API}/enrich/${currentJobId}/annotations/${encodeURIComponent(annId)}/restore`, { method: 'POST' });
     if (!resp.ok) {
       _dismissedCache[annId] = true;
       _updateAnnotationSpanState(annId, 'rejected');
@@ -9988,7 +10080,7 @@ async function toggleLineage(annId) {
   // Fetch lineage from API
   if (!list.dataset.loaded) {
     try {
-      const resp = await fetch(`${API}/enrich/${currentJobId}/annotations/${annId}/lineage`);
+      const resp = await fetch(`${API}/enrich/${currentJobId}/annotations/${encodeURIComponent(annId)}/lineage`);
       if (resp.ok) {
         const data = await resp.json();
         let contextHtml = '';
@@ -10074,7 +10166,7 @@ function toggleAlternatives(annId) {
 
 async function promoteConcept(annId, conceptIndex) {
   if (isReviewSet()) {
-    await saveClassReview(annId, 'promote', conceptIndex);
+    await saveClassReview(_annotationDataById[annId], 'promote', conceptIndex);
     return;
   }
   if (!annId || !currentJobId) return;
@@ -10085,7 +10177,7 @@ async function promoteConcept(annId, conceptIndex) {
   const promotedLabel = annData.concepts[conceptIndex] ? annData.concepts[conceptIndex].folio_label : null;
 
   try {
-    const resp = await fetch(`${API}/enrich/${currentJobId}/annotations/${annId}/promote`, {
+    const resp = await fetch(`${API}/enrich/${currentJobId}/annotations/${encodeURIComponent(annId)}/promote`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ concept_index: conceptIndex }),
@@ -10184,14 +10276,16 @@ function showCascadeModal(annotations, oldIri, newIri, oldLabel, newLabel) {
     } else {
       contextHtml = `<span class="cascade-text">${escapeHtml(text)}</span>` + (sentence ? ` <span class="cascade-context">${escapeHtml(sentence)}</span>` : '');
     }
-    return `<label class="cascade-row" data-ann-ref="${escapeAttr(ann.id)}"
-        onmouseenter="highlightCascadeSpan('${escapeAttr(ann.id)}', true)"
-        onmouseleave="highlightCascadeSpan('${escapeAttr(ann.id)}', false)">
+    return `<label class="cascade-row" data-ann-ref="${escapeAttr(ann.id)}">
       <input type="checkbox" class="cascade-check" value="${escapeAttr(ann.id)}" checked>
       <span class="cascade-context">${contextHtml}</span>
     </label>`;
   }).join('');
 
+  list.querySelectorAll('[data-ann-ref]').forEach(row => {
+    row.addEventListener('mouseenter', () => highlightCascadeSpan(row.dataset.annRef, true));
+    row.addEventListener('mouseleave', () => highlightCascadeSpan(row.dataset.annRef, false));
+  });
   const selectAll = document.getElementById('cascadeSelectAll');
   selectAll.checked = true;
   selectAll.onchange = () => {
@@ -10235,16 +10329,39 @@ async function applyCascadeSelections() {
 }
 
 function highlightCascadeSpan(annId, on) {
-  const span = document.querySelector(`.annotation-span[data-ann-id="${annId}"]`);
+  const span = annotationSpanForId(annId);
   if (span) {
     if (on) { span.classList.add('cascade-highlight'); span.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
     else span.classList.remove('cascade-highlight');
   }
 }
 
-// Hide tooltip on click outside
-document.addEventListener('click', (e) => {
-  if (!e.target.closest('.annotation-span') && !e.target.closest('.concept-tooltip')) {
+// Delegate actions in rebuilt results and close the tooltip on outside clicks.
+document.addEventListener('click', event => {
+  const control = event.target.closest(
+    '[data-annotation-target], [data-individual-target], [data-ct-ind-id], [data-restore-tag], '
+    + '[data-remove-tag], [data-remove-concept], [data-concept-target], [data-ancestry-toggle], '
+    + '[data-concepts-toggle], [data-copy-detail-iri]'
+  );
+  if (control) {
+    const data = control.dataset;
+    if (data.annotationTarget !== undefined) navigateToAnnotation(data.annotationTarget);
+    else if (data.individualTarget !== undefined) navigateToIndividual(data.individualTarget);
+    else if (data.ctIndId !== undefined) scrollToConceptsTabIndividual(data.ctIndId);
+    else if (data.restoreTag !== undefined) restoreAnnotation(data.restoreTag);
+    else if (data.removeTag !== undefined) confirmTagRemoval(control, data.removeTag);
+    else if (data.removeConcept !== undefined) confirmTagRemoval(control, data.removeConcept, true);
+    else if (data.conceptTarget !== undefined) loadConceptDetail(data.conceptTarget);
+    else if (data.ancestryToggle !== undefined) toggleAncestryNode(data.ancestryToggle, event);
+    else if (data.conceptsToggle !== undefined) toggleConceptsTabNode(data.conceptsToggle, event);
+    else if (data.copyDetailIri !== undefined) {
+      navigator.clipboard.writeText(data.copyDetailIri);
+      control.textContent = 'Copied!';
+      setTimeout(() => { control.textContent = 'Copy'; }, 1500);
+    }
+    return;
+  }
+  if (!event.target.closest('.annotation-span, .concept-tooltip')) {
     document.getElementById('tooltip').classList.remove('visible');
   }
 });
@@ -10253,7 +10370,7 @@ document.addEventListener('click', (e) => {
 // Detail Panel — Right panel for concept details
 // ==============================================
 
-const _conceptDetailCache = {};  // full IRI → detail object
+const _conceptDetailCache = Object.create(null);  // full IRI → detail object
 
 // Append the active ontology to a concept endpoint path so tooltips / detail / graph
 // hydrate against the ontology the user is viewing (path may already carry a query).
@@ -10536,17 +10653,13 @@ async function toggleAltsInHierarchy(event) {
   }
 }
 
-function promoteFromHierarchy(annId, conceptIndex, event) {
-  if (event) { event.stopPropagation(); event.preventDefault(); }
-  promoteConcept(annId, conceptIndex);
-}
-
 // ---- Render entry point ----
 
 function renderAncestryTree(detail) {
   const container = document.getElementById('detailAncestry');
   const paths = detail.hierarchy_paths || [];
   const path = detail.hierarchy_path || [];
+  container.onclick = null;
   if (path.length === 0 && paths.length === 0) { container.innerHTML = ''; return; }
 
   const annData = _currentDetailAnnId ? _annotationDataById[_currentDetailAnnId] : null;
@@ -10579,6 +10692,14 @@ function renderAncestryTree(detail) {
   }
 
   container.innerHTML = html;
+  if (annData) container.onclick = event => {
+    const swap = event.target.closest('[data-hierarchy-promote]');
+    if (!swap) return;
+    event.stopPropagation();
+    const index = Number(swap.dataset.hierarchyPromote);
+    if (isReviewSet()) saveClassReview(annData, 'promote', index);
+    else promoteConcept(annData.id, index);
+  };
 }
 
 // ---- Single-concept tree (unchanged original behavior) ----
@@ -10600,7 +10721,7 @@ function renderSingleAncestryTree(detail, annData) {
 
   let html = '<div class="ancestry-tree">';
   html += `<div class="ancestry-branch-header" style="border-left-color:${branchColor};background:${branchColor}15;color:${branchColor}">`;
-  html += `<button class="ancestry-toggle" style="color:${branchColor}" onclick="toggleAncestryNode('${escapeAttr(rootKey)}', event)">${isRootCollapsed ? '\u25B6' : '\u25BC'}</button>`;
+  html += `<button class="ancestry-toggle" style="color:${branchColor}" data-ancestry-toggle="${escapeAttr(rootKey)}">${isRootCollapsed ? '\u25B6' : '\u25BC'}</button>`;
   html += `<span>${escapeHtml(root.label).toUpperCase()}</span>`;
   html += '</div>';
 
@@ -10635,15 +10756,15 @@ function renderSingleAncestryNodes(nodes, startIdx, detail, branchColor, confPct
     }
     html += '</div>';
   } else if (hasChildren) {
-    html += `<div class="ancestry-node clickable" onclick="loadConceptDetail('${escapeAttr(entry.iri || entry.iri_hash)}')">`;
-    html += `<button class="ancestry-toggle" onclick="toggleAncestryNode('${escapeAttr(nodeKey)}', event)">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
+    html += `<div class="ancestry-node clickable" data-concept-target="${escapeAttr(entry.iri || entry.iri_hash)}">`;
+    html += `<button class="ancestry-toggle" data-ancestry-toggle="${escapeAttr(nodeKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
     html += `<span>${escapeHtml(entry.label)}</span>`;
     html += '</div>';
     if (!isCollapsed) {
       html += renderSingleAncestryNodes(nodes, startIdx + 1, detail, branchColor, confPct, nodeKey);
     }
   } else {
-    html += `<div class="ancestry-node clickable" onclick="loadConceptDetail('${escapeAttr(entry.iri || entry.iri_hash)}')">`;
+    html += `<div class="ancestry-node clickable" data-concept-target="${escapeAttr(entry.iri || entry.iri_hash)}">`;
     html += `<span class="ancestry-toggle-spacer"></span>`;
     html += `<span>${escapeHtml(entry.label)}</span>`;
     html += '</div>';
@@ -10716,7 +10837,7 @@ function renderMultiParentTree(detail, annData) {
     const isCollapsed = !!_ancestryCollapsed[rootKey];
 
     html += `<div class="ancestry-branch-header" style="border-left-color:${branch.color};background:${branch.color}15;color:${branch.color}">`;
-    html += `<button class="ancestry-toggle" style="color:${branch.color}" onclick="toggleAncestryNode('${escapeAttr(rootKey)}', event)">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
+    html += `<button class="ancestry-toggle" style="color:${branch.color}" data-ancestry-toggle="${escapeAttr(rootKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
     html += `<span>${escapeHtml(branch.label).toUpperCase()}</span>`;
     html += '</div>';
 
@@ -10752,8 +10873,8 @@ function renderMultiParentNodes(children, parentKey, branchColor, confPct) {
       html += '</div>';
     } else if (hasChildren) {
       // Intermediate collapsible node
-      html += `<div class="ancestry-node clickable" onclick="loadConceptDetail('${escapeAttr(node.iri || iriHash)}')">`;
-      html += `<button class="ancestry-toggle" onclick="toggleAncestryNode('${escapeAttr(nodeKey)}', event)">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
+      html += `<div class="ancestry-node clickable" data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
+      html += `<button class="ancestry-toggle" data-ancestry-toggle="${escapeAttr(nodeKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
       html += `<span>${escapeHtml(node.label)}</span>`;
       html += '</div>';
       if (!isCollapsed) {
@@ -10761,7 +10882,7 @@ function renderMultiParentNodes(children, parentKey, branchColor, confPct) {
       }
     } else {
       // Leaf non-target — clickable
-      html += `<div class="ancestry-node clickable" onclick="loadConceptDetail('${escapeAttr(node.iri || iriHash)}')">`;
+      html += `<div class="ancestry-node clickable" data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
       html += `<span class="ancestry-toggle-spacer"></span>`;
       html += `<span>${escapeHtml(node.label)}</span>`;
       html += '</div>';
@@ -10845,7 +10966,6 @@ function buildMergedTree(primaryDetail, annData) {
 
 function renderMergedAncestryTree(primaryDetail, annData) {
   const branches = buildMergedTree(primaryDetail, annData);
-  const annId = _currentDetailAnnId;
 
   let html = '<div class="ancestry-tree">';
 
@@ -10854,7 +10974,7 @@ function renderMergedAncestryTree(primaryDetail, annData) {
     const isCollapsed = !!_ancestryCollapsed[rootKey];
 
     html += `<div class="ancestry-branch-header" style="border-left-color:${branch.color};background:${branch.color}15;color:${branch.color}">`;
-    html += `<button class="ancestry-toggle" style="color:${branch.color}" onclick="toggleAncestryNode('${escapeAttr(rootKey)}', event)">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
+    html += `<button class="ancestry-toggle" style="color:${branch.color}" data-ancestry-toggle="${escapeAttr(rootKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
     html += `<span>${escapeHtml(branch.label).toUpperCase()}</span>`;
     if (branch.conceptCount > 1) {
       html += `<span class="ancestry-branch-count">(${branch.conceptCount})</span>`;
@@ -10862,7 +10982,7 @@ function renderMergedAncestryTree(primaryDetail, annData) {
     html += '</div>';
 
     if (!isCollapsed) {
-      html += renderMergedTreeNodes(branch.children, rootKey, annId);
+      html += renderMergedTreeNodes(branch.children, rootKey);
     }
   }
 
@@ -10870,7 +10990,7 @@ function renderMergedAncestryTree(primaryDetail, annData) {
   return html;
 }
 
-function renderMergedTreeNodes(children, parentKey, annId) {
+function renderMergedTreeNodes(children, parentKey) {
   let html = '';
   for (const [iriHash, node] of children) {
     const nodeKey = `${parentKey}::${iriHash}`;
@@ -10883,25 +11003,25 @@ function renderMergedTreeNodes(children, parentKey, annId) {
     if (hasConcepts && !hasChildren) {
       // Pure leaf — render each concept as a bullet row
       for (const concept of node.concepts) {
-        html += renderConceptLeaf(node, concept, annId);
+        html += renderConceptLeaf(node, concept);
       }
     } else if (hasConcepts && hasChildren) {
       // Node is both a concept AND has children — show concept row(s) then children
       for (const concept of node.concepts) {
-        html += renderConceptLeaf(node, concept, annId);
+        html += renderConceptLeaf(node, concept);
       }
       if (!isCollapsed) {
-        html += renderMergedTreeNodes(node.children, nodeKey, annId);
+        html += renderMergedTreeNodes(node.children, nodeKey);
       }
     } else {
       // Intermediate node — collapsible
-      html += `<div class="ancestry-node clickable" onclick="loadConceptDetail('${escapeAttr(node.iri || iriHash)}')">`;
-      html += `<button class="ancestry-toggle" onclick="toggleAncestryNode('${escapeAttr(nodeKey)}', event)">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
+      html += `<div class="ancestry-node clickable" data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
+      html += `<button class="ancestry-toggle" data-ancestry-toggle="${escapeAttr(nodeKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
       html += `<span>${escapeHtml(node.label)}</span>`;
       html += '</div>';
 
       if (!isCollapsed) {
-        html += renderMergedTreeNodes(node.children, nodeKey, annId);
+        html += renderMergedTreeNodes(node.children, nodeKey);
       }
     }
 
@@ -10910,7 +11030,7 @@ function renderMergedTreeNodes(children, parentKey, annId) {
   return html;
 }
 
-function renderConceptLeaf(node, concept, annId) {
+function renderConceptLeaf(node, concept) {
   const confPct = concept.confidence != null ? (concept.confidence > 1 ? concept.confidence : concept.confidence * 100) : null;
   const confBg = confPct != null ? (confPct >= 80 ? 'var(--conf-high-bg)' : confPct >= 50 ? 'var(--conf-mid-bg)' : 'var(--conf-low-bg)') : '';
   const confFg = confPct != null ? (confPct >= 80 ? 'var(--conf-high)' : confPct >= 50 ? 'var(--conf-mid)' : 'var(--conf-low)') : '';
@@ -10927,7 +11047,7 @@ function renderConceptLeaf(node, concept, annId) {
     }
   } else {
     // Alternative: hollow bullet, muted, outline badge, hover-reveal promote icon
-    html += `<div class="ancestry-node alt-node" onclick="promoteFromHierarchy('${escapeAttr(annId)}', ${concept.conceptIndex}, event)" title="Click to promote to primary">`;
+    html += `<div class="ancestry-node alt-node" data-hierarchy-promote="${concept.conceptIndex}" title="Click to promote to primary">`;
     html += `<span class="ancestry-toggle-spacer"></span>`;
     html += `<span class="ancestry-bullet-char" style="color:${concept.branchColor}">\u25CB</span>`;
     html += `<span>${escapeHtml(node.label)}</span>`;
@@ -11193,7 +11313,7 @@ function renderConceptsTabTree(treeData) {
     const isCollapsed = !!_conceptsTabCollapsed[rootKey];
 
     html += `<div class="ancestry-branch-header" style="border-left-color:${branch.color};background:${branch.color}15;color:${branch.color}">`;
-    html += `<button class="ancestry-toggle" style="color:${branch.color}" onclick="toggleConceptsTabNode('${escapeAttr(rootKey)}', event)">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
+    html += `<button class="ancestry-toggle" style="color:${branch.color}" data-concepts-toggle="${escapeAttr(rootKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
     html += `<span>${escapeHtml(branch.label).toUpperCase()}</span>`;
     html += `<span class="ancestry-branch-count">(${branch.conceptCount})</span>`;
     html += '</div>';
@@ -11227,9 +11347,9 @@ function renderConceptsTabNodes(children, parentKey) {
       const confBg = confPct != null ? (confPct >= 80 ? 'var(--conf-high-bg)' : confPct >= 50 ? 'var(--conf-mid-bg)' : 'var(--conf-low-bg)') : '';
       const confFg = confPct != null ? (confPct >= 80 ? 'var(--conf-high)' : confPct >= 50 ? 'var(--conf-mid)' : 'var(--conf-low)') : '';
 
-      html += `<div class="ancestry-node current clickable" style="--current-node-accent:${branchColor};--current-node-bg:${branchColor}10" onclick="loadConceptDetail('${escapeAttr(node.iri || iriHash)}')">`;
+      html += `<div class="ancestry-node current clickable" style="--current-node-accent:${branchColor};--current-node-bg:${branchColor}10" data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
       if (hasChildren || hasIndividuals) {
-        html += `<button class="ancestry-toggle" onclick="toggleConceptsTabNode('${escapeAttr(nodeKey)}', event)">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
+        html += `<button class="ancestry-toggle" data-concepts-toggle="${escapeAttr(nodeKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
       } else {
         html += `<span class="ancestry-toggle-spacer"></span>`;
       }
@@ -11250,9 +11370,9 @@ function renderConceptsTabNodes(children, parentKey) {
       }
     } else if (isStub) {
       // Stub class node — dashed border, muted, for inferred individual classes
-      html += `<div class="ancestry-node current clickable ct-stub-node" style="--current-node-accent:var(--text-dim);--current-node-bg:var(--surface)" onclick="loadConceptDetail('${escapeAttr(node.iri || iriHash)}')">`;
+      html += `<div class="ancestry-node current clickable ct-stub-node" style="--current-node-accent:var(--text-dim);--current-node-bg:var(--surface)" data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
       if (hasChildren || hasIndividuals) {
-        html += `<button class="ancestry-toggle" onclick="toggleConceptsTabNode('${escapeAttr(nodeKey)}', event)">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
+        html += `<button class="ancestry-toggle" data-concepts-toggle="${escapeAttr(nodeKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
       } else {
         html += `<span class="ancestry-toggle-spacer"></span>`;
       }
@@ -11266,8 +11386,8 @@ function renderConceptsTabNodes(children, parentKey) {
       }
     } else {
       // Intermediate node — collapsible, clickable
-      html += `<div class="ancestry-node clickable" onclick="loadConceptDetail('${escapeAttr(node.iri || iriHash)}')">`;
-      html += `<button class="ancestry-toggle" onclick="toggleConceptsTabNode('${escapeAttr(nodeKey)}', event)">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
+      html += `<div class="ancestry-node clickable" data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
+      html += `<button class="ancestry-toggle" data-concepts-toggle="${escapeAttr(nodeKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
       html += `<span>${escapeHtml(node.label)}</span>`;
       html += '</div>';
 
@@ -11292,7 +11412,7 @@ function renderConceptsTabIndividuals(individuals) {
     const indId = ind.id || '';
 
     html += `<div class="ancestry-children">`;
-    html += `<div class="ct-individual-node" data-ct-ind-id="${escapeAttr(indId)}" onclick="scrollToConceptsTabIndividual('${escapeAttr(indId)}')">`;
+    html += `<div class="ct-individual-node" data-ct-ind-id="${escapeAttr(indId)}">`;
     html += `<span class="ancestry-toggle-spacer"></span>`;
     html += `<span class="ct-individual-icon" style="color:${iconColor}">\u25C6</span>`;
     html += `<span>${escapeHtml(ind.name || ind.mention_text || '')}</span>`;
@@ -11397,7 +11517,7 @@ function ctCollapseOneLevel() {
 }
 
 function scrollToConceptsTabIndividual(indId) {
-  const el = document.querySelector(`.individual-span[data-ind-id="${indId}"]`);
+  const el = document.querySelector(`.individual-span[data-ind-id="${CSS.escape(indId)}"]`);
   if (el) {
     switchTab(document.querySelector('.tab[data-tab="annotated"]'), 'annotated');
     el.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -11415,8 +11535,8 @@ function renderDetailInfo(detail) {
     <span class="detail-name">${escapeHtml(detail.label)}</span>
     ${detail.iri ? `<div class="detail-iri">
       <span>IRI:</span>
-      <a href="${escapeAttr(detail.iri)}/html" target="_blank" rel="noopener">${escapeHtml(iriHash)}</a>
-      <button class="detail-iri-copy" onclick="navigator.clipboard.writeText('${escapeAttr(detail.iri)}');this.textContent='Copied!';setTimeout(()=>this.textContent='Copy',1500)">Copy</button>
+      ${renderIriLink(detail.iri + '/html', iriHash)}
+      <button class="detail-iri-copy" data-copy-detail-iri="${escapeAttr(detail.iri)}">Copy</button>
     </div>` : ''}
   </div>`;
 
@@ -11479,7 +11599,7 @@ function renderDetailInfo(detail) {
   }
   if (detail.related && detail.related.length) {
     const pills = detail.related.map(r =>
-      `<span class="detail-trans-pill detail-seealso-pill" onclick="loadConceptDetail('${escapeAttr(r.iri || r.iri_hash)}')">${escapeHtml(r.label)}</span>`
+      `<span class="detail-trans-pill detail-seealso-pill" data-concept-target="${escapeAttr(r.iri || r.iri_hash)}">${escapeHtml(r.label)}</span>`
     ).join('');
     html += `<div class="detail-translations">
       <div class="detail-trans-header"><strong>See Also</strong><span class="detail-trans-count">(${detail.related.length})</span></div>
@@ -11512,7 +11632,7 @@ async function renderDetailLineage(annId) {
   stagesContainer.innerHTML = '';
 
   try {
-    const resp = await fetch(`${API}/enrich/${currentJobId}/annotations/${annId}/lineage`);
+    const resp = await fetch(`${API}/enrich/${currentJobId}/annotations/${encodeURIComponent(annId)}/lineage`);
     if (!resp.ok) throw new Error('Failed');
     const data = await resp.json();
 
@@ -11680,8 +11800,8 @@ function _buildDagSvg(detail, showSiblings, showChildren) {
       const textColor = isFocus ? 'var(--white)' : isMore ? 'var(--text-dim)' : 'var(--text)';
       const stroke = isFocus ? branchColor : 'var(--border)';
       const clickable = !isFocus && !isMore && item.iri_hash;
-      const onclick = clickable ? ` onclick="loadConceptDetail('${escapeAttr(item.iri || item.iri_hash)}')" style="cursor:pointer"` : '';
-      svg += `<g class="dag-pill"${onclick}>
+      const linkTarget = clickable ? ` data-concept-target="${escapeAttr(item.iri || item.iri_hash)}" style="cursor:pointer"` : '';
+      svg += `<g class="dag-pill"${linkTarget}>
         <rect x="${item.x}" y="${rl.y}" width="${item.w}" height="${PILL_H}" rx="13" fill="${fill}" stroke="${stroke}" stroke-width="1"/>
         <text class="dag-label" x="${item.x + item.w / 2}" y="${rl.y + PILL_H / 2 + 4}" text-anchor="middle" fill="${textColor}" font-size="${isMore ? '10' : '11'}">${escapeHtml(item.label.length > 22 ? item.label.slice(0, 20) + '\u2026' : item.label)}</text>
       </g>`;
@@ -11760,7 +11880,7 @@ function renderDetailIndividuals(annId) {
   for (const ind of linked) {
     const typeBadge = ind.individual_type === 'legal_citation' ? 'citation' : 'entity';
     const typeLabel = ind.individual_type === 'legal_citation' ? 'Citation' : 'Entity';
-    html += `<div class="ind-card" onclick="navigateToIndividual('${escapeAttr(ind.id)}')" style="cursor:pointer">
+    html += `<div class="ind-card" data-individual-target="${escapeAttr(ind.id)}" style="cursor:pointer">
       <span class="ind-type-badge ${typeBadge}">${typeLabel}</span>
       <span class="ind-name">${escapeHtml(ind.name)}</span>
     </div>`;
@@ -11769,7 +11889,7 @@ function renderDetailIndividuals(annId) {
 }
 
 function navigateToIndividual(indId) {
-  const el = document.querySelector(`.individual-span[data-ind-id="${indId}"]`);
+  const el = document.querySelector(`.individual-span[data-ind-id="${CSS.escape(indId)}"]`);
   if (el) {
     switchTab(document.querySelector('.tab[data-tab="annotated"]'), 'annotated');
     el.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -11788,17 +11908,17 @@ function renderDetailNotes(iriHash, annId) {
 
   let html = '<div class="detail-section-title">Notes</div>';
   html += '<div class="detail-notes-label">Concept notes (persisted locally)</div>';
-  html += `<textarea class="detail-notes-textarea" id="detailConceptNote" placeholder="Add notes about this concept..."
-    onblur="saveDetailNote('${escapeAttr(iriHash)}')">${escapeHtml(existingNote)}</textarea>`;
+  html += `<textarea class="detail-notes-textarea" id="detailConceptNote" placeholder="Add notes about this concept...">${escapeHtml(existingNote)}</textarea>`;
 
   if (annId) {
     html += '<div class="detail-notes-label" style="margin-top:8px">Annotation feedback note</div>';
     html += `<textarea class="detail-notes-textarea" id="detailFeedbackNote" placeholder="Annotation feedback note..."
-      onblur="submitNote('${escapeAttr(annId)}')"
       style="min-height:40px">${escapeHtml(feedbackNote)}</textarea>`;
   }
 
   container.innerHTML = html;
+  document.getElementById('detailConceptNote').addEventListener('blur', () => saveDetailNote(iriHash));
+  document.getElementById('detailFeedbackNote')?.addEventListener('blur', () => submitNote(annId));
 }
 
 function saveDetailNote(iriHash) {
@@ -12755,15 +12875,15 @@ function renderTriples(triples, isFirstClass) {
     let predBadges = '';
     if (isFirstClass) {
       for (const link of (t.subject_links || [])) {
-        if (link.entity_type === 'individual') subjBadges += `<span style="font-size:9px;background:var(--individual-citation);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Individual: ${escapeHtml(link.folio_label || '')}">IND</span>`;
-        else if (link.entity_type === 'concept') subjBadges += `<span style="font-size:9px;background:var(--accent);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Concept: ${escapeHtml(link.folio_label || '')}">CLS</span>`;
+        if (link.entity_type === 'individual') subjBadges += `<span style="font-size:9px;background:var(--individual-citation);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Individual: ${escapeAttr(link.folio_label || '')}">IND</span>`;
+        else if (link.entity_type === 'concept') subjBadges += `<span style="font-size:9px;background:var(--accent);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Concept: ${escapeAttr(link.folio_label || '')}">CLS</span>`;
       }
       for (const link of (t.object_links || [])) {
-        if (link.entity_type === 'individual') objBadges += `<span style="font-size:9px;background:var(--individual-citation);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Individual: ${escapeHtml(link.folio_label || '')}">IND</span>`;
-        else if (link.entity_type === 'concept') objBadges += `<span style="font-size:9px;background:var(--accent);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Concept: ${escapeHtml(link.folio_label || '')}">CLS</span>`;
+        if (link.entity_type === 'individual') objBadges += `<span style="font-size:9px;background:var(--individual-citation);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Individual: ${escapeAttr(link.folio_label || '')}">IND</span>`;
+        else if (link.entity_type === 'concept') objBadges += `<span style="font-size:9px;background:var(--accent);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Concept: ${escapeAttr(link.folio_label || '')}">CLS</span>`;
       }
       for (const link of (t.predicate_links || [])) {
-        if (link.entity_type === 'property') predBadges += `<span style="font-size:9px;background:var(--property-underline);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Property: ${escapeHtml(link.folio_label || '')}">PROP</span>`;
+        if (link.entity_type === 'property') predBadges += `<span style="font-size:9px;background:var(--property-underline);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Property: ${escapeAttr(link.folio_label || '')}">PROP</span>`;
       }
     }
 
@@ -12929,7 +13049,7 @@ function renderMetadata(metadata, job) {
     html += `<div class="meta-key">Type Confidence</div><div class="meta-value"><span class="confidence-badge ${dtcTier}">${dtcPct}%</span></div>`;
   }
 
-  const ruler = metadata.ruler_concepts || [];
+  const ruler = Array.isArray(metadata.ruler_concepts) ? metadata.ruler_concepts : [];
   html += `<div class="meta-key">EntityRuler Matches</div><div class="meta-value">${ruler.length}</div>`;
   html += `<div class="meta-key">Unique Concepts</div><div class="meta-value">${new Set(countedConceptAnnotations(job.result?.annotations).map(a => a.concepts[0].folio_iri)).size}</div>`;
   html += `<div class="meta-key">Total Annotations</div><div class="meta-value">${(job.result?.annotations || []).length}</div>`;
@@ -12943,7 +13063,7 @@ function renderMetadata(metadata, job) {
     html += `<div class="meta-key">Named Entities</div><div class="meta-value">${entities}</div>`;
   }
 
-  const triplesCount = (job.result?.triples || []).length || (metadata.spo_triples || []).length;
+  const triplesCount = job.result?.triples?.length || (Array.isArray(metadata.spo_triples) ? metadata.spo_triples.length : 0);
   if (triplesCount) {
     html += `<div class="meta-key">SPO Triples</div><div class="meta-value">${triplesCount}</div>`;
   }
@@ -13038,7 +13158,7 @@ function renderIndividualsTab(individuals) {
   list.querySelectorAll('.ind-card').forEach(card => {
     card.addEventListener('click', () => {
       const indId = card.dataset.indId;
-      const el = document.querySelector(`.individual-span[data-ind-id="${indId}"]`);
+      const el = document.querySelector(`.individual-span[data-ind-id="${CSS.escape(indId)}"]`);
       if (el) {
         switchTab(document.querySelector('.tab[data-tab="annotated"]'), 'annotated');
         el.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -13061,8 +13181,8 @@ function _renderIndividualCard(ind) {
       ind.class_links.map(cl => {
         const label = cl.folio_label || '';
         const annId = cl.annotation_id || '';
-        const onclick = annId ? `onclick="event.stopPropagation(); navigateToAnnotation('${escapeAttr(annId)}')"` : '';
-        return `<span class="ind-class-chip" ${onclick}>${escapeHtml(label)}</span>`;
+        const linkTarget = annId ? `data-annotation-target="${escapeAttr(annId)}"` : '';
+        return `<span class="ind-class-chip" ${linkTarget}>${escapeHtml(label)}</span>`;
       }).join('') + '</div>';
   }
 
@@ -13133,7 +13253,7 @@ function renderPropertiesTab(properties) {
   list.querySelectorAll('.prop-card').forEach(card => {
     card.addEventListener('click', () => {
       const propId = card.dataset.propId;
-      const el = document.querySelector(`.property-span[data-prop-id="${propId}"]`);
+      const el = document.querySelector(`.property-span[data-prop-id="${CSS.escape(propId)}"]`);
       if (el) {
         switchTab(document.querySelector('.tab[data-tab="annotated"]'), 'annotated');
         el.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -13914,8 +14034,9 @@ async function postJobRequest(path, options) {
       ...options,
     });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.detail || r.statusText);
     if (jobId !== currentJobId) return; // the user moved on to another job
+    if (r.status === 403 && isReviewSet()) setReviewQueueNotice(REVIEW_ACCESS_REQUIRED, true);
+    if (!r.ok) throw new Error(data.detail || r.statusText);
     postJobBusy = false;
     postJobOptimistic = null;
     postJobPollCount = 0;
@@ -15188,6 +15309,22 @@ function toggleTranslations(id) {
       `<button class="detail-trans-toggle" onclick="toggleTranslations('${id}')">collapse</button>`;
     wrap.setAttribute('data-expanded', 'true');
   }
+}
+
+function httpUrl(value) {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function renderIriLink(iri, label) {
+  const url = httpUrl(iri);
+  return url ? `<a href="${escapeAttr(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`
+    : escapeHtml(label);
 }
 
 function escapeHtml(s) {

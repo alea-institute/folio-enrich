@@ -6,6 +6,7 @@ import logging
 import re
 import tempfile
 from _thread import LockType
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
@@ -141,12 +142,24 @@ class JobStore:
         elif current is not None:
             _POST_JOB_LATEST[key] = current.model_copy(deep=True)
 
-    async def load(self, job_id: UUID) -> Job | None:
-        path = self._job_path(job_id)
+    def _read_job(self, path: Path) -> Job | None:
         if not path.exists():
             return None
         data = path.read_text()
         return Job.model_validate_json(data)
+
+    async def load(self, job_id: UUID) -> Job | None:
+        return self._read_job(self._job_path(job_id))
+
+    async def update(self, job_id: UUID, mutate: Callable[[Job], bool]) -> Job | None:
+        """Read and update the current job under the same lock as save."""
+        path = self._job_path(job_id)
+        with _job_lock(path):
+            job = self._read_job(path)
+            if job is not None and mutate(job):
+                self._merge_post_job(job)
+                _write_job_atomically(path, job.model_dump_json(indent=2))
+            return job
 
     async def list_jobs(self) -> list[Job]:
         jobs = []
