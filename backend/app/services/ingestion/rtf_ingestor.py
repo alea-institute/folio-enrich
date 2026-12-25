@@ -11,7 +11,14 @@ from app.services.ingestion.base import IngestorBase
 _RTF_HEADER_CODE_PAGE = re.compile(
     rb"\{\\rtf[0-9]+(?:\s|\\[a-z]+-?[0-9]*)*?\\ansicpg([0-9]+)"
 )
-_SURROGATE_PAIR = re.compile(r"[\ud800-\udbff][\udc00-\udfff]")
+
+
+def _join_surrogates(text: str) -> str:
+    """Join the UTF-16 halves that striprtf emits for emoji and rare characters.
+
+    A half without its partner becomes U+FFFD, since no store can encode it.
+    """
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
 
 
 def _decode_rtf_source(source: bytes) -> str:
@@ -33,7 +40,7 @@ class RTFIngestor(IngestorBase):
 
         content = doc.content
         if content.lstrip().startswith("{\\rtf"):
-            return rtf_to_text(content)
+            return _join_surrogates(rtf_to_text(content))
 
         try:
             source = base64.b64decode(content).lstrip()
@@ -42,9 +49,4 @@ class RTFIngestor(IngestorBase):
         if not source.startswith(b"{\\rtf"):
             return content
 
-        text = rtf_to_text(_decode_rtf_source(source))
-        # striprtf emits separate UTF-16 code units for supplementary characters.
-        return _SURROGATE_PAIR.sub(
-            lambda pair: pair[0].encode("utf-16-le", "surrogatepass").decode("utf-16-le"),
-            text,
-        )
+        return _join_surrogates(rtf_to_text(_decode_rtf_source(source)))
