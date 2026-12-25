@@ -5203,16 +5203,64 @@ function reviewedState(result) {
 }
 
 // This tab's copy shows at once, but another tab may have changed the job since.
-async function refreshRestoredJob(job) {
+async function refreshRestoredJob(job, busy = () => false) {
   const restored = reviewedState(job.result);
   const latest = await fetchJob(job.id);
-  if (currentJob !== job || latest?.status !== 'completed' || latest.review_set) return;
+  if (currentJob !== job || latest?.status !== 'completed' || latest.review_set) return false;
   // A change made while the answer was on its way is newer than the answer.
-  if (reviewedState(job.result) !== restored || reviewedState(latest.result) === restored) return;
+  if (reviewedState(job.result) !== restored) return false;
+  if (reviewedState(latest.result) === restored) return true;
   // So is a note the server has not saved. The redraw would erase it, so the next reload asks again.
-  if (_unsavedNotes.size || document.activeElement?.matches('#tooltip textarea, #detailNotes textarea')) return;
+  if (_unsavedNotes.size || document.activeElement?.matches('#tooltip textarea, #detailNotes textarea') || busy()) return false;
   updateReviewedTag(job, null, null, false, latest.result);
   cacheState();
+  return true;
+}
+
+// Tabs that show the same job tell each other about saved edits. Without this, a tab
+// left open keeps showing, and saving, what it loaded.
+const _otherTabs = 'BroadcastChannel' in window ? new BroadcastChannel('folio-enrich-edits') : null;
+let _editedElsewhere = null;
+let _otherTabsTimer = 0;
+let _otherTabsWait = 1000;
+_otherTabs?.addEventListener('message', ({ data }) => {
+  if (!data || data !== currentJobId) return;
+  _editedElsewhere = data;
+  _otherTabsWait = 1000;
+  followOtherTabs();
+});
+document.addEventListener('visibilitychange', followOtherTabs);
+
+function followOtherTabs() {
+  clearTimeout(_otherTabsTimer);
+  if (_editedElsewhere && !document.hidden) _otherTabsTimer = setTimeout(showOtherTabsEdits, 200);
+}
+
+async function showOtherTabsEdits() {
+  const jobId = _editedElsewhere;
+  if (jobId !== currentJobId || currentJob?.status !== 'completed' || isReviewSet() || isDemoMode) return;
+  // The redraw closes an open popover and erases an unsaved note. Wait for the reader
+  // before asking, because a long document's job is many megabytes.
+  const busy = () => _unsavedNotes.size > 0 || document.getElementById('tooltip').classList.contains('visible')
+    || !!document.activeElement?.matches('#detailNotes textarea');
+  let wait = 1000;
+  if (!busy()) {
+    _editedElsewhere = null;
+    if (await refreshRestoredJob(currentJob, busy) || jobId !== currentJobId) return;
+    _editedElsewhere = jobId;
+    // No answer, or the reader started something else. Ask less and less often.
+    wait = _otherTabsWait;
+    _otherTabsWait = Math.min(wait * 2, 60000);
+  }
+  clearTimeout(_otherTabsTimer);
+  if (!document.hidden) _otherTabsTimer = setTimeout(showOtherTabsEdits, wait);
+}
+
+// Keep a saved edit for a reload of this tab, and let the job's other tabs show it.
+function cacheEdit() {
+  cacheState();
+  _otherTabs?.postMessage(currentJobId);
+  followOtherTabs();
 }
 
 function clearCache() {
@@ -10697,7 +10745,9 @@ async function submitFeedback(btn, rating) {
   }
 
   const jobId = currentJobId;
-  if (await saveFeedback(annId, rating, comment) || jobId !== currentJobId) return;
+  // Send the note only when it changed here, so an older copy never replaces a newer note.
+  const changedNote = noteNeedsSaving(annId, comment) ? comment : undefined;
+  if (await saveFeedback(annId, rating, changedNote) || jobId !== currentJobId) return;
   if (previousRating) _feedbackCache[annId] = previousRating;
   else delete _feedbackCache[annId];
   showRating(previousRating);
@@ -10709,6 +10759,7 @@ async function submitFeedback(btn, rating) {
 const _unsavedNotes = new Set();
 
 // Save a rating and its note on an ordinary job, and keep both for a page reload.
+// Without a comment, the server keeps the note it has.
 async function saveFeedback(annId, rating, comment) {
   const jobId = currentJobId;
   try {
@@ -10722,9 +10773,10 @@ async function saveFeedback(annId, rating, comment) {
     return false;
   }
   if (currentJobId !== jobId) return true;
-  if (comment === (_noteCache[annId] || '')) _unsavedNotes.delete(annId);
-  _editTags([annId], tag => { tag.feedback = [{ rating, comment }]; });
-  cacheState();
+  const note = _noteCache[annId] || '';
+  if (comment === note) _unsavedNotes.delete(annId);
+  _editTags([annId], tag => { tag.feedback = [{ rating, comment: comment ?? note }]; });
+  cacheEdit();
   return true;
 }
 
@@ -10840,7 +10892,7 @@ async function dismissAnnotation(annId) {
   if (currentJobId !== jobId) return;
   // The page may have re-fetched this job, from before the save, while it was in flight.
   if (currentJob !== job) _updateAnnotationSpanState([annId], 'rejected');
-  cacheState();
+  cacheEdit();
 
   // Update detail panel dismiss button if visible
   _updateDetailDismissBtn(annId);
@@ -10882,7 +10934,7 @@ async function restoreAnnotation(annId) {
   if (currentJobId !== jobId) return;
   if (currentJob !== job) _updateAnnotationSpanState([annId], 'confirmed');
   _showRestoredRating(annId, data.feedback);
-  cacheState();
+  cacheEdit();
   _updateDetailDismissBtn(annId);
   await _saveRestoredNote(annId, data.feedback);
 }
@@ -10924,7 +10976,7 @@ async function bulkDismiss(folioIri, job = currentJob) {
 
   const removed = data.rejected_ids || [];
   _updateAnnotationSpanState(removed, 'rejected');
-  cacheState();
+  cacheEdit();
   removed.forEach(_updateDetailDismissBtn);
   _showUndoToast(`${data.updated_count} tag${data.updated_count > 1 ? 's' : ''} removed`, () => restoreAnnotations(removed), null, 0);
 }
@@ -10955,7 +11007,7 @@ async function restoreAnnotations(annIds) {
     _showUndoToast(`${left.length} of ${annIds.length} tags were not restored`, () => restoreAnnotations(left), null, 0);
   }
   for (const [annId, feedback] of restored) _showRestoredRating(annId, feedback);
-  cacheState();
+  cacheEdit();
   annIds.forEach(_updateDetailDismissBtn);
   for (const [annId, feedback] of restored) {
     if (currentJobId !== jobId) return;
@@ -11019,7 +11071,7 @@ function _showSwappedConcept(annIds, iri) {
     tag.concepts = concepts;
   });
   _renderEditedTags();
-  cacheState();
+  cacheEdit();
 }
 
 function _updateDetailDismissBtn(annId) {
