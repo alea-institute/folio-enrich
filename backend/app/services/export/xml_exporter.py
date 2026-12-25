@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import xml.etree.ElementTree as ET
 
 from app.models.annotation import UNION_CONCEPT_FIELDS
@@ -42,7 +43,8 @@ class XMLExporter(ExporterBase):
             if not k.startswith("_"):
                 field = ET.SubElement(meta_elem, "field")
                 field.set("name", k)
-                field.text = str(v)
+                # Structured values as JSON: a consumer cannot parse Python's repr.
+                field.text = json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else str(v)
 
         anns_elem = ET.SubElement(root, "annotations_list")
         for ann in job.result.annotations:
@@ -136,6 +138,10 @@ class XMLExporter(ExporterBase):
                 for link in t.subject_links:
                     if link.folio_iri:
                         ET.SubElement(t_elem, "subject_iri").text = link.folio_iri
+            if t.predicate_links:
+                for link in t.predicate_links:
+                    if link.folio_iri:
+                        ET.SubElement(t_elem, "predicate_iri").text = link.folio_iri
             if t.object_links:
                 for link in t.object_links:
                     if link.folio_iri:

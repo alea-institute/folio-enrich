@@ -1,10 +1,6 @@
 from __future__ import annotations
 
-import logging
-
 from app.services.llm.base import LLMProvider
-
-logger = logging.getLogger(__name__)
 
 CLASSIFY_PROMPT = """You are a legal document classifier. Given the beginning of a document, classify its type.
 
@@ -32,18 +28,14 @@ class DocumentClassifier:
     async def classify(self, text: str) -> dict:
         snippet = text[:500]
         prompt = CLASSIFY_PROMPT.replace("{text}", snippet)
-        try:
-            return await self.llm.structured(
-                prompt,
-                schema={
-                    "type": "object",
-                    "properties": {
-                        "document_type": {"type": "string"},
-                        "confidence": {"type": "number"},
-                        "reasoning": {"type": "string"},
-                    },
+        return await self.llm.structured(
+            prompt,
+            schema={
+                "type": "object",
+                "properties": {
+                    "document_type": {"type": "string"},
+                    "confidence": {"type": "number"},
+                    "reasoning": {"type": "string"},
                 },
-            )
-        except Exception:
-            logger.exception("Document classification failed")
-            return {"document_type": "Unknown", "confidence": 0.0, "reasoning": "error"}
+            },
+        )

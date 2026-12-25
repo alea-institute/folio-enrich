@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timezone
 
 from app.models.annotation import Individual, IndividualClassLink, StageEvent
@@ -13,10 +14,25 @@ logger = logging.getLogger(__name__)
 _SOURCE_PRIORITY = {
     "eyecite": 100,
     "citeurl": 95,
+    # A merged record. Its winner came from a library or rule extractor, so it
+    # must outrank an LLM mention when the LLM stage deduplicates again.
+    "hybrid": 90,
     "regex": 80,
     "spacy_ner": 70,
     "llm": 50,
 }
+
+
+# "$5" is not "$5 million", and "if" is not "even if": for these classes one name
+# containing another says nothing about identity.
+_EXACT_NAME_LABELS = frozenset({
+    "Monetary Amount", "Date", "Duration", "Percentage", "Condition", "Constraint",
+})
+
+# Text beside a contained name that makes it a fragment of a longer token:
+# "$5" in "$5,000", "§ 609" in "§ 609.02", "if" in "California".
+_JOINED_BEFORE = re.compile(r"\w[.,:/\-–]?$")
+_JOINED_AFTER = re.compile(r"[.,:/\-–(]?\w")
 
 
 def _priority(source: str) -> int:
@@ -28,26 +44,42 @@ def _spans_overlap(a: Individual, b: Individual) -> bool:
     return a.span.start < b.span.end and b.span.start < a.span.end
 
 
+def _is_short_form(shorter: str, longer: str) -> bool:
+    """True if *shorter* appears in *longer* as whole words ("Smith" in "John Smith")."""
+    start = longer.find(shorter) if shorter else -1
+    while start >= 0:
+        end = start + len(shorter)
+        if not (
+            _JOINED_BEFORE.search(longer[max(0, start - 2):start])
+            or _JOINED_AFTER.match(longer, end)
+        ):
+            return True
+        start = longer.find(shorter, start + 1)
+    return False
+
+
+def _needs_exact_name(ind: Individual) -> bool:
+    return any(link.folio_label in _EXACT_NAME_LABELS for link in ind.class_links)
+
+
 def _names_match(a: Individual, b: Individual) -> bool:
     """Check if two individuals refer to the same entity by name."""
     a_name = a.name.lower().strip()
     b_name = b.name.lower().strip()
 
     # Exact match
-    if a_name == b_name:
+    if a_name and a_name == b_name:
         return True
 
-    # One is a substring of the other (e.g., "Smith" vs "John Smith")
-    if a_name in b_name or b_name in a_name:
+    # One is a short form of the other (e.g., "Smith" vs "John Smith")
+    short_form = _is_short_form(a_name, b_name) or _is_short_form(b_name, a_name)
+    if short_form and not (_needs_exact_name(a) or _needs_exact_name(b)):
         return True
 
     # Mention text match
     a_mention = a.mention_text.lower().strip()
     b_mention = b.mention_text.lower().strip()
-    if a_mention == b_mention:
-        return True
-
-    return False
+    return bool(a_mention) and a_mention == b_mention
 
 
 def _merge_class_links(

@@ -6,6 +6,7 @@ import math
 from datetime import datetime, timezone
 
 from app.models.job import Job, JobStatus
+from app.pipeline.failures import record_failure
 from app.pipeline.stages.base import PipelineStage
 from app.services.llm.base import LLMProvider
 from app.services.llm.prompts.contextual_rerank import build_contextual_rerank_prompt
@@ -52,12 +53,13 @@ class ContextualRerankStage(PipelineStage):
         try:
             raw = await self.llm.complete(prompt, temperature=0.0)
             scores_map = self._parse_scores(raw)
-        except Exception:
+        except Exception as err:
             logger.warning(
                 "Contextual rerank LLM call failed for job %s — skipping",
                 job.id,
                 exc_info=True,
             )
+            record_failure(job, self.name, "Contextual rerank failed", err)
             return job
 
         # Blend 50/50 with pipeline score
