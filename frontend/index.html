@@ -5762,16 +5762,21 @@ function loadDemoExemplar(slug, options) {
   return runReviewTransition(() => loadDemoExemplarForTransition(slug, options));
 }
 
+// Counts choices of what to show, so a demo still loading gives way to a later one.
+let _demoChoice = 0;
+
 async function loadDemoExemplarForTransition(slug, { pushUrl = true, ontology = activeOntology } = {}) {
+  const choice = ++_demoChoice;
   const target = OVERLAP_EXEMPLAR_DEMO_SLUGS.has(slug) ? 'both' : (ontology === 'both' ? 'folio' : ontology);
   if (target !== activeOntology && !isReviewSet()) applyOntologyForTransition(target, { push: false, persist: false });
   const originJobId = currentJobId;
+  const stillChosen = () => choice === _demoChoice && currentJobId === originJobId;
   try {
     const resp = await fetch(demoUrl(slug, target));
-    if (currentJobId !== originJobId) return;
+    if (!stillChosen()) return;
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const payload = await resp.json();
-    if (currentJobId !== originJobId) return;
+    if (!stillChosen()) return;
     const cache = payload.cache;
     if (!cache || !cache.job) throw new Error('malformed demo payload');
     if (payload.demo) cache._demoMeta = payload.demo;
@@ -5797,7 +5802,7 @@ async function loadDemoExemplarForTransition(slug, { pushUrl = true, ontology = 
     }
     return true;
   } catch (e) {
-    if (currentJobId !== originJobId) return;
+    if (!stillChosen()) return;
     console.warn('Demo load failed for', slug, e);
     showDemoToast('Demo unavailable — loading the document text instead.');
     prefillSample(slug);
@@ -7761,6 +7766,7 @@ async function submitEnrichmentForTransition() {
   // captured below, but the /settings PUT + /enrich POST awaits happen first, so a
   // switch in that window could mismatch backend ontology vs painted palette.
   // Re-enabled by the normal end path (closeSSE / stopPolling).
+  _demoChoice++;
   setOntologySwitcherDisabled(true);
   showRunningButton();
   setStatus('Submitting...', 'running');
@@ -16407,6 +16413,9 @@ function toggleUncertain() {
 
 function prefillSample(name) {
   if (reviewBusy()) return;
+  _demoChoice++;
+  // A demo's results describe the text this replaces.
+  if (isDemoMode) exitDemoMode({ clearResults: true });
   dropUpload();
   const ta = document.getElementById('docInput');
   ta.value = window.OVERLAP_SAMPLES?.[name] || window.CANON_SAMPLES?.[name] || SAMPLES[name] || '';
@@ -16433,12 +16442,7 @@ function loadCanonSample(slug) {
     loadDemoExemplar(slug);
     return;
   }
-  // Otherwise prefill the document input from the Canon source text (mirrors prefillSample).
-  dropUpload();
-  const ta = document.getElementById('docInput');
-  ta.value = (window.CANON_SAMPLES && window.CANON_SAMPLES[slug]) || '';
-  uploadedFilename = null;
-  applyDebugTruncation();
+  prefillSample(slug);
 }
 
 function clearAll() {
@@ -16446,6 +16450,7 @@ function clearAll() {
 }
 
 function clearWorkspace({ preserveUrl = false } = {}) {
+  _demoChoice++;
   reviewNoteDraft = null;
   clearCache();
   // Fully reset demo mode (Clear exits any active demo).
