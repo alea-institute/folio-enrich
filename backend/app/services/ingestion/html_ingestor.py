@@ -7,6 +7,13 @@ from bs4.element import CData, NavigableString, PageElement, Tag
 
 from app.models.document import DocumentInput, TextElement
 from app.services.ingestion.base import IngestorBase
+from app.services.ingestion.html_numbering import (
+    StyleSheet,
+    number_in_style,
+    parse_declarations,
+    read_style_sheet,
+    write_counters,
+)
 
 _HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 _LIST_TAGS = {"li"}
@@ -21,16 +28,9 @@ _BLOCK_TAGS = _ELEMENT_TAGS | {
 _HIDDEN_STYLE = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", re.IGNORECASE)
 _NOTE_MARK = re.compile(r"[(\[]?(?:\d{1,3}|[*\u2020\u2021]{1,3}|[a-z])[)\]]?")
 _LISTS = ["ol", "ul", "menu"]
-_LIST_STYLE = re.compile(r"(?:^|;)\s*list-style(?:-type)?\s*:([^;]*)", re.IGNORECASE)
-_CSS_NUMBERS = {
-    "none": "", "disc": "", "circle": "", "square": "", "decimal": "1", "lower-alpha": "a", "lower-latin": "a",
-    "upper-alpha": "A", "upper-latin": "A", "lower-roman": "i", "upper-roman": "I",
-}
+_TYPES = {"1": "decimal", "a": "lower-alpha", "A": "upper-alpha", "i": "lower-roman", "I": "upper-roman"}
+_FLOATS = re.compile(r"(?:^|;)\s*float\s*:\s*(?:left|right)\b", re.IGNORECASE)
 _TYPED_NUMBER = re.compile(r"\s*[(\[]?(\w+)(?:[.)\]](?!\d)|(?:\.\d+)+\.?\s+[A-Z])")
-_ROMAN = (
-    (1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"),
-    (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i"),
-)
 _HTML_WHITESPACE = re.compile(r"[ \t\r\n\f]+")
 
 
@@ -41,6 +41,7 @@ def extract_html_text(content: str) -> str:
 
 def _parse_html(content: str) -> BeautifulSoup:
     soup = BeautifulSoup(content, "html.parser")
+    sheet = read_style_sheet("\n".join(style.get_text() for style in soup("style")))
     for element in soup(["script", "style", "head", "template"]):
         element.decompose()
     for element in soup.find_all(_is_hidden):
@@ -48,7 +49,11 @@ def _parse_html(content: str) -> BeautifulSoup:
         if not element.decomposed:
             element.decompose()
     _drop_note_marks(soup)
-    _number_lists(soup)
+    # LibreOffice floats a list's number beside its text, with no space between them.
+    for label in soup.find_all("span", style=_FLOATS):
+        label.append(" ")
+    numbered = write_counters(soup, sheet) if sheet.counts else set()
+    _number_lists(soup, sheet, numbered)
     return soup
 
 
@@ -82,7 +87,7 @@ def _drop_note_marks(soup: BeautifulSoup) -> None:
             raised.clear()  # Taking the tag itself out would search all its neighbors.
 
 
-def _number_lists(soup: BeautifulSoup) -> None:
+def _number_lists(soup: BeautifulSoup, sheet: StyleSheet, numbered: set[int]) -> None:
     """Write each number that a browser shows before a list item into the item's text."""
     # The nearest list or item around each tag, itself included. One pass finds them
     # all, because asking each tag for its parents takes too long in a deep list.
@@ -106,12 +111,12 @@ def _number_lists(soup: BeautifulSoup) -> None:
         owners[id(node)] = owner
         if owner is not None and owner.name == "ol" and not in_menu[id(owner)]:
             items.setdefault(id(owner), (owner, []))[1].append(node)
-    for owner, numbered in items.values():
+    for owner, own_items in items.values():
         backward = owner.has_attr("reversed")
-        count = _whole_number(owner.get("start"), len(numbered) if backward else 1)
-        for item in numbered:
+        count = _whole_number(owner.get("start"), len(own_items) if backward else 1)
+        for item in own_items:
             count = _whole_number(item.get("value"), count)
-            marker = _marker(item, owner, count)
+            marker = "" if id(item) in numbered else _marker(item, owner, count, sheet)
             count += -1 if backward else 1
             text = texts.get(id(item))
             if marker and text is not None and not _is_numbered(text, marker):
@@ -127,27 +132,19 @@ def _is_numbered(text: str, marker: str) -> bool:
     return typed is not None and typed[1] == marker
 
 
-def _marker(item: Tag, owner: Tag, count: int) -> str:
-    """The number in the style that the item or its list asks for. "" means none."""
+def _marker(item: Tag, owner: Tag, count: int, sheet: StyleSheet) -> str:
+    """The number in the style that the item, its list, or the style sheet asks for. "" means none."""
+    kind = ""
     for tag in (item, owner):
-        styles = _LIST_STYLE.findall(tag.get("style") or "")
-        named = next((word for style in styles for word in style.lower().split() if word in _CSS_NUMBERS), None)
-        kind = _CSS_NUMBERS[named] if named else tag.get("type")
-        if kind is not None:
+        style = sheet.styles(tag)[0] | parse_declarations(tag.get("style") or "")
+        if tag is item and style.get("display", "list-item").lower() != "list-item":
+            return ""  # Only a list item has a number.
+        named = f"{style.get('list-style', '')} {style.get('list-style-type', '')}".lower().split()
+        kind = next((word for word in reversed(named) if number_in_style(1, word) is not None), "")
+        kind = kind or _TYPES.get(tag.get("type") or "", "")
+        if kind:
             break
-    if kind == "" or count < 1:
-        return "" if kind == "" else str(count)
-    if kind in ("a", "A") and count <= 26 * 27:
-        high, low = divmod(count - 1, 26)
-        letters = (chr(96 + high) if high else "") + chr(97 + low)
-    elif kind in ("i", "I") and count < 4000:
-        letters, rest = "", count
-        for value, digits in _ROMAN:
-            letters += digits * (rest // value)
-            rest %= value
-    else:
-        return str(count)
-    return letters.upper() if kind.isupper() else letters
+    return number_in_style(count, kind) or ""
 
 
 def _whole_number(value: str | None, default: int) -> int:
