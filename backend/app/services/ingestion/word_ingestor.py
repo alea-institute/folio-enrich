@@ -126,6 +126,12 @@ class WordIngestor(IngestorBase):
                 return True
         return False
 
+    def _is_hidden(self, run) -> bool:
+        """Whether the run itself is set as hidden text (Font > Hidden)."""
+        w = self._W_NS
+        vanish = run.find(f"{{{w}}}rPr/{{{w}}}vanish")
+        return vanish is not None and vanish.get(f"{{{w}}}val", "1") not in ("0", "false", "off")
+
     def _para_text(self, para) -> str:
         """Collect a paragraph's text, skipping any descendant ``w:p``.
 
@@ -143,6 +149,8 @@ class WordIngestor(IngestorBase):
                     continue  # nested paragraph handled by its own visit
                 if tag == f"{{{w}}}moveFrom":
                     continue  # tracked move: the text now sits in w:moveTo
+                if tag == f"{{{w}}}r" and self._is_hidden(child):
+                    continue
                 if tag == f"{{{w}}}t":
                     if child.text:
                         parts.append(child.text)
