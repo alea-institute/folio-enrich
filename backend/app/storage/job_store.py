@@ -8,7 +8,7 @@ import re
 import tempfile
 from _thread import LockType
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -76,13 +76,13 @@ def _edit_revision(tag: Annotation) -> tuple[int, str]:
     return len(_user_events(tag)), max((item.created_at for item in tag.feedback), default="")
 
 
-def _thread_lock(path: Path) -> LockType:
+def _thread_lock(path: Path, locks: WeakValueDictionary[Path, LockType] = _JOB_LOCKS) -> LockType:
     key = path.parent.resolve() / path.name
     with _JOB_LOCKS_GUARD:
-        lock = _JOB_LOCKS.get(key)
+        lock = locks.get(key)
         if lock is None:
             lock = Lock()
-            _JOB_LOCKS[key] = lock
+            locks[key] = lock
         return lock
 
 
@@ -161,6 +161,19 @@ class JobSnapshot:
 # Held weakly, so a snapshot lives only while a stream is watching the job.
 _SNAPSHOTS: WeakValueDictionary[Path, JobSnapshot] = WeakValueDictionary()
 
+# One parse at a time per job file, so that viewers who see a change together
+# share its snapshot. Apart from _JOB_LOCKS, because save() waits for those on
+# the event loop and must not wait for a parse.
+_SNAPSHOT_LOCKS: WeakValueDictionary[Path, LockType] = WeakValueDictionary()
+
+
+def _file_stamp(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    return st.st_ino, st.st_mtime_ns, st.st_size
+
 
 class ReviewOperationMismatch(Exception):
     """An operation receipt cannot be replayed for this request."""
@@ -234,13 +247,37 @@ class JobStore:
                 tag.concepts = edit.concepts
 
     def _read_job(self, path: Path) -> Job | None:
-        if not path.exists():
+        try:
+            data = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
             return None
-        data = path.read_text(encoding="utf-8")
         return Job.model_validate_json(data)
 
+    def _read_job_in_thread(self, path: Path) -> Job | None:
+        # Windows refuses to replace or delete a file that another thread is
+        # reading, which would fail a save. So a save there waits for the read.
+        with _thread_lock(path) if fcntl is None else nullcontext():
+            return self._read_job(path)
+
     async def load(self, job_id: UUID) -> Job | None:
+        """Return a copy of the job for a caller that changes it and saves it.
+
+        This parses on the event loop on purpose: it never yields, so no other
+        request can save the job between the read and the caller's change. A
+        large job takes a second, so use :meth:`load_to_read` when nothing is
+        saved afterwards.
+        """
         return self._read_job(self._job_path(job_id))
+
+    async def load_to_read(self, job_id: UUID) -> Job | None:
+        """Return a private copy of the job, parsed off the event loop.
+
+        Do not save it: another request can change the job in the meantime.
+        """
+        return await asyncio.to_thread(self._read_job_in_thread, self._job_path(job_id))
+
+    def exists(self, job_id: UUID) -> bool:
+        return self._job_path(job_id).exists()
 
     async def load_snapshot(self, job_id: UUID) -> JobSnapshot | None:
         """Return the current job for reading only.
@@ -249,19 +286,26 @@ class JobStore:
         the file, so its stamp shows a change without a parse.
         """
         path = self._job_path(job_id)
-        try:
-            st = path.stat()
-        except FileNotFoundError:
+        stamp = _file_stamp(path)
+        if stamp is None:
             return None
-        stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
         snapshot = _SNAPSHOTS.get(path)
         if snapshot is None or snapshot.stamp != stamp:
-            job = self._read_job(path)
-            if job is None:
+            snapshot = await asyncio.to_thread(self._parse_snapshot, path)
+        return snapshot
+
+    def _parse_snapshot(self, path: Path) -> JobSnapshot | None:
+        with _thread_lock(path, _SNAPSHOT_LOCKS):
+            stamp = _file_stamp(path)
+            snapshot = _SNAPSHOTS.get(path)
+            if snapshot is not None and snapshot.stamp == stamp:
+                return snapshot
+            job = self._read_job_in_thread(path)
+            if stamp is None or job is None:
                 return None
             snapshot = JobSnapshot(stamp, job)
             _SNAPSHOTS[path] = snapshot
-        return snapshot
+            return snapshot
 
     async def update(self, job_id: UUID, mutate: Callable[[Job], bool]) -> Job | None:
         """Read and update the current job under the same lock as save."""

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 
+from app.models.document import DocumentFormat
 from app.models.job import Job, JobStatus
 from app.pipeline.stages.base import PipelineStage
 from app.services.ingestion import registry as ingestion
@@ -17,6 +18,15 @@ class IngestionStage(PipelineStage):
         job.status = JobStatus.INGESTING
         # PDF/DOCX/HTML parsing is CPU-bound — keep it off the event loop.
         raw_text, elements = await asyncio.to_thread(ingestion.ingest_with_elements, job.input)
+        if not raw_text.strip():
+            # Finishing with nothing found would tell the user the document holds
+            # no concepts, when the service never saw its words.
+            if job.input.format == DocumentFormat.PDF:
+                raise ValueError(
+                    "no text found in the PDF; a scanned document needs "
+                    "text recognition (OCR) first"
+                )
+            raise ValueError("no text found in the document")
         # Store raw text temporarily for next stage
         job.result.metadata["_raw_text"] = raw_text
         # Store text elements for structural tracking

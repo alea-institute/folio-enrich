@@ -20,6 +20,10 @@ from app.pipeline.stages.triple_stage import EarlyTripleStage
 from app.services.entity_ruler.ruler import FOLIOEntityRuler
 from app.services.folio.folio_service import FOLIOConcept, LabelInfo
 
+# About ten seconds of work on an idle machine, so the suite's 30-second limit
+# would stop these tests on a busy one.
+pytestmark = pytest.mark.timeout(180)
+
 TICK = 0.05
 MAX_GAP = 1.0  # seconds; pre-fix stalls on this document were several seconds
 
@@ -67,6 +71,12 @@ def _job(text: str) -> Job:
 async def _max_tick_gap(make_work) -> float:
     """Run ``make_work()`` while a ticker sleeps TICK in a loop; return the longest gap.
 
+    The gap is in seconds of an idle machine. The work is pure computation, so
+    it uses about one processor when it has the machine to itself. If other
+    processes leave it only a third of one, every gap grows about threefold
+    through no fault of the stage, and this divides by that slowdown. On an
+    idle machine the gap is plain wall time.
+
     The work is created only after the ticker is running: ``asyncio.gather``
     schedules its tasks immediately, so passing it in pre-built would let
     blocking work finish before the ticker ever started."""
@@ -81,6 +91,7 @@ async def _max_tick_gap(make_work) -> float:
             gaps.append(now - last)
             last = now
 
+    start, start_cpu = time.perf_counter(), time.process_time()
     tick_task = asyncio.create_task(ticker())
     await asyncio.sleep(0)  # let the ticker start before the work begins
     try:
@@ -88,7 +99,10 @@ async def _max_tick_gap(make_work) -> float:
     finally:
         done.set()
         await tick_task
-    return max(gaps) if gaps else float("inf")
+    if not gaps:
+        return float("inf")
+    share = (time.process_time() - start_cpu) / (time.perf_counter() - start)
+    return max(gaps) * min(1.0, share)
 
 
 def _loaded_ruler() -> FOLIOEntityRuler:

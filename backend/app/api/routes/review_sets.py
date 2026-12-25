@@ -22,7 +22,7 @@ from app.api.routes.enrich import (
     apply_class_review,
     get_job_store,
     load_job_for_write,
-    load_job_or_404,
+    read_job_or_404,
 )
 from app.api.routes.feedback import JobFeedbackRequest, save_job_feedback
 from app.config import settings
@@ -184,7 +184,7 @@ async def cancel_review_operation(job_id: UUID, op_id: UUID, request: Request) -
 
 @router.get("/enrich/{job_id}/review-export")
 async def export_review(job_id: UUID, revision: str | None = None) -> JSONResponse:
-    job = await load_job_or_404(job_id)
+    job = await read_job_or_404(job_id)
     require_review_candidates(job)
     require_displayed_review_revision(job, revision)
     identity = {
