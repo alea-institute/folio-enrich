@@ -5170,6 +5170,8 @@ async function refreshRestoredJob(job) {
   if (currentJob !== job || latest?.status !== 'completed' || latest.review_set) return;
   // A change made while the answer was on its way is newer than the answer.
   if (reviewedState(job.result) !== restored || reviewedState(latest.result) === restored) return;
+  // So is a note the server has not saved. The redraw would erase it, so the next reload asks again.
+  if (_unsavedNotes.size || document.activeElement?.matches('#tooltip textarea, #detailNotes textarea')) return;
   updateReviewedTag(job, null, null, false, latest.result);
   cacheState();
 }

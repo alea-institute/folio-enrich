@@ -60,6 +60,30 @@ async function newerWorkHereStays(browser) {
   assert.deepEqual(errors, []);
 }
 
+// The answer brings another tab's removal while a note here is typed, or waits for a rating.
+async function unsentNoteStays(browser) {
+  for (const { field, leave } of [
+    { field: '#tooltipNoteInput' }, { field: '#detailFeedbackNote' }, { field: '#detailFeedbackNote', leave: true },
+  ]) {
+    const { page, errors, settled, state, reload, note } = await openJob(browser);
+    state.server.result.annotations[1].state = 'rejected';
+    let answer;
+    state.wait = new Promise(resolve => { answer = resolve; });
+    await reload();
+    await note();
+    await page.locator('#detailFeedbackNote').waitFor();
+    await page.evaluate(selector => document.querySelector(selector).focus(), field);
+    await page.keyboard.type('Ask the landlord');
+    if (leave) await page.evaluate(() => document.activeElement.blur());
+    answer();
+    await settled();
+    assert.equal(await page.locator(field).inputValue(), 'Ask the landlord', `${field}${leave ? ', left' : ''}`);
+    if (!leave) assert.ok(await page.locator(field).evaluate(element => element === document.activeElement), `${field} lost focus`);
+    assert.deepEqual(errors, []);
+    await page.context().close();
+  }
+}
+
 async function unchangedJobIsNotRedrawn(browser) {
   const { page, errors, settled, state, reload } = await openJob(browser);
   let answer;
@@ -72,4 +96,4 @@ async function unchangedJobIsNotRedrawn(browser) {
   assert.deepEqual(errors, []);
 }
 
-run({ reloadShowsAnotherTabsWork, newerWorkHereStays, unchangedJobIsNotRedrawn });
+run({ reloadShowsAnotherTabsWork, newerWorkHereStays, unsentNoteStays, unchangedJobIsNotRedrawn });
