@@ -1296,7 +1296,7 @@
   }
   .graph-modal-header button:hover { border-color: var(--accent); color: var(--text); }
   .graph-viewport {
-    position: relative; flex: 1; overflow: hidden;
+    position: relative; flex: 1; overflow: hidden; touch-action: none;
     background: var(--bg); cursor: grab;
   }
   .graph-viewport.grabbing { cursor: grabbing; }
@@ -13569,48 +13569,56 @@ _themeObserver.observe(document.documentElement, {
 
 // --- Pan/zoom ---
 
-let _graphPanning = false;
-let _graphPanStart = { x: 0, y: 0 };
-let _graphPanStartTransform = { x: 0, y: 0 };
+// Where each pressed button or finger is, by pointer id. One moves the graph, two zoom it.
+const _graphPointers = new Map();
 
-function _graphOnWheel(e) {
-  e.preventDefault();
-  const vp = document.getElementById('graphViewport');
-  const rect = vp.getBoundingClientRect();
-  const mx = e.clientX - rect.left;
-  const my = e.clientY - rect.top;
-
+function _zoomGraphAt(clientX, clientY, factor) {
+  const rect = document.getElementById('graphViewport').getBoundingClientRect();
+  const mx = clientX - rect.left;
+  const my = clientY - rect.top;
   const oldScale = _graphTransform.scale;
-  const zoomFactor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-  const newScale = Math.max(0.1, Math.min(3.0, oldScale * zoomFactor));
+  const newScale = Math.max(0.1, Math.min(3.0, oldScale * factor));
 
   _graphTransform.x = mx - (mx - _graphTransform.x) * (newScale / oldScale);
   _graphTransform.y = my - (my - _graphTransform.y) * (newScale / oldScale);
   _graphTransform.scale = newScale;
+}
+
+function _graphOnWheel(e) {
+  e.preventDefault();
+  _zoomGraphAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.12 : 1 / 1.12);
   applyGraphTransform();
   renderMinimap();
 }
 
-function _graphOnMouseDown(e) {
+function _graphOnPointerDown(e) {
   if (e.button !== 0) return;
-  _graphPanning = true;
-  _graphPanStart = { x: e.clientX, y: e.clientY };
-  _graphPanStartTransform = { x: _graphTransform.x, y: _graphTransform.y };
+  _graphPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   document.getElementById('graphViewport').classList.add('grabbing');
 }
 
-function _graphOnMouseMove(e) {
-  if (!_graphPanning) return;
-  _graphTransform.x = _graphPanStartTransform.x + (e.clientX - _graphPanStart.x);
-  _graphTransform.y = _graphPanStartTransform.y + (e.clientY - _graphPanStart.y);
+// The middle of the pressed pointers, and how far apart the first two are.
+function _graphGrip() {
+  const points = [..._graphPointers.values()].slice(0, 2);
+  const [first, last] = [points[0], points[points.length - 1]];
+  return { x: (first.x + last.x) / 2, y: (first.y + last.y) / 2, spread: Math.hypot(first.x - last.x, first.y - last.y) };
+}
+
+function _graphOnPointerMove(e) {
+  if (!_graphPointers.has(e.pointerId)) return;
+  const before = _graphGrip();
+  _graphPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  const after = _graphGrip();
+  _graphTransform.x += after.x - before.x;
+  _graphTransform.y += after.y - before.y;
+  if (before.spread && after.spread) _zoomGraphAt(after.x, after.y, after.spread / before.spread);
   applyGraphTransform();
   renderMinimap();
 }
 
-function _graphOnMouseUp() {
-  _graphPanning = false;
-  const vp = document.getElementById('graphViewport');
-  if (vp) vp.classList.remove('grabbing');
+function _graphOnPointerUp(e) {
+  _graphPointers.delete(e.pointerId);
+  if (!_graphPointers.size) document.getElementById('graphViewport')?.classList.remove('grabbing');
 }
 
 function applyGraphTransform(animate) {
@@ -13629,19 +13637,23 @@ function initGraphPanZoom() {
   const vp = document.getElementById('graphViewport');
   if (!vp) return;
   vp.addEventListener('wheel', _graphOnWheel, { passive: false });
-  vp.addEventListener('mousedown', _graphOnMouseDown);
-  window.addEventListener('mousemove', _graphOnMouseMove);
-  window.addEventListener('mouseup', _graphOnMouseUp);
+  vp.addEventListener('pointerdown', _graphOnPointerDown);
+  window.addEventListener('pointermove', _graphOnPointerMove);
+  window.addEventListener('pointerup', _graphOnPointerUp);
+  window.addEventListener('pointercancel', _graphOnPointerUp);
 }
 
 function removeGraphPanZoom() {
   const vp = document.getElementById('graphViewport');
   if (vp) {
     vp.removeEventListener('wheel', _graphOnWheel);
-    vp.removeEventListener('mousedown', _graphOnMouseDown);
+    vp.removeEventListener('pointerdown', _graphOnPointerDown);
+    vp.classList.remove('grabbing');
   }
-  window.removeEventListener('mousemove', _graphOnMouseMove);
-  window.removeEventListener('mouseup', _graphOnMouseUp);
+  window.removeEventListener('pointermove', _graphOnPointerMove);
+  window.removeEventListener('pointerup', _graphOnPointerUp);
+  window.removeEventListener('pointercancel', _graphOnPointerUp);
+  _graphPointers.clear();
 }
 
 // --- Graph interaction ---
