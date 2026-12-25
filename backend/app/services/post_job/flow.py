@@ -454,7 +454,7 @@ async def recover_on_startup(store) -> dict[str, int]:
     counts = {"interrupted": 0, "resumed": 0, "settled_failed": 0}
     for path in sorted(store.base_dir.glob("*.json")):
         try:
-            text = path.read_text()
+            text = path.read_text(encoding="utf-8")
             if '"post_job"' not in text:
                 continue
             data = json.loads(text)

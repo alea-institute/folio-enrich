@@ -8,6 +8,7 @@ import logging
 from folio_propositions import WORKING_TAXONOMY, ActorRef, AdjudicatorRef, Proposition
 
 from app.models.job import Job
+from app.pipeline.failures import record_failure
 from app.pipeline.stages.base import PipelineStage
 from app.services.llm.base import LLMProvider
 from app.services.proposition.extractor import PropositionExtractor
@@ -44,8 +45,9 @@ class EarlyPropositionStage(PipelineStage):
         if self.llm is not None and job.result.canonical_text is not None:
             try:
                 candidates.extend(await self._assist(job))
-            except Exception:
+            except Exception as err:
                 logger.warning("Proposition LLM assist failed", exc_info=True)
+                record_failure(job, self.name, "LLM proposition pass failed", err)
 
         deduplicated: dict[tuple[int | None, int | None, str], Proposition] = {}
         for candidate in candidates:

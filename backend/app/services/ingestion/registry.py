@@ -12,7 +12,7 @@ from app.services.ingestion.pdf_ingestor import PDFIngestor
 from app.services.ingestion.plain_text import PlainTextIngestor
 from app.services.ingestion.word_ingestor import WordIngestor
 from app.services.ingestion.rtf_ingestor import RTFIngestor
-from app.services.ingestion.email_ingestor import EmailIngestor
+from app.services.ingestion.email_ingestor import KEPT_HEADERS, EmailIngestor
 
 _INGESTORS: dict[DocumentFormat, type[IngestorBase]] = {
     DocumentFormat.PLAIN_TEXT: PlainTextIngestor,
@@ -84,6 +84,42 @@ def get_ingestor(fmt: DocumentFormat) -> IngestorBase:
     return cls()
 
 
+_HEADER_FIELD = re.compile(r"([!-9;-~]+):(?:\s|$)")
+_TRANSPORT_HEADERS = frozenset({
+    "content-type", "delivered-to", "message-id", "mime-version", "received", "return-path",
+})
+
+
+def _looks_like_email(text: str) -> bool:
+    """True if *text* opens with the headers of a real message.
+
+    A pasted memo ("TO: ... FROM: ... RE: ...") opens the same way, and email
+    parsing would drop its RE line and any other "Word: value" line. So require
+    a header that only mail software writes, or an address among headers that
+    the email ingestor keeps in full.
+    """
+    names: list[str] = []
+    header_lines: list[str] = []
+    for line in text.splitlines():
+        if not line.strip():
+            break
+        if not (names and line[0] in " \t"):
+            field = _HEADER_FIELD.match(line)
+            if field is None:
+                return False
+            names.append(field[1].lower())
+        header_lines.append(line)
+    if not _TRANSPORT_HEADERS.isdisjoint(names):
+        return True
+    kept = {header.lower() for header in KEPT_HEADERS}
+    return (
+        "from" in names
+        and kept.issuperset(names)
+        and len(set(names)) == len(names)
+        and any("@" in line for line in header_lines)
+    )
+
+
 def detect_format(filename: str | None, content: str) -> DocumentFormat:
     if filename:
         ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
@@ -135,7 +171,7 @@ def detect_format(filename: str | None, content: str) -> DocumentFormat:
         return DocumentFormat.RTF
 
     # Email (RFC 2822 headers)
-    if re.match(r"^(From|Subject|Date|To|Message-ID):\s", stripped, re.IGNORECASE):
+    if _looks_like_email(stripped):
         return DocumentFormat.EMAIL
 
     # HTML

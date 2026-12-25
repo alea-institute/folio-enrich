@@ -45,6 +45,7 @@ class JSONExporter(ExporterBase):
             },
             "annotations": [
                 {
+                    "id": a.id,
                     "span": {
                         "start": a.span.start,
                         "end": a.span.end,

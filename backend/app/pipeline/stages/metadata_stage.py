@@ -5,6 +5,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 
 from app.models.job import Job, JobStatus
+from app.pipeline.failures import record_failure
 from app.pipeline.stages.base import PipelineStage
 from app.services.llm.base import LLMProvider
 from app.services.metadata.classifier import DocumentClassifier
@@ -206,14 +207,24 @@ class MetadataStage(PipelineStage):
                 "confidence": job.result.metadata.get("document_type_confidence", 0.0),
             }
         else:
-            classification = await self.classifier.classify(full_text)
+            try:
+                classification = await self.classifier.classify(full_text)
+            except Exception as err:
+                logger.exception("Document classification failed")
+                record_failure(job, self.name, "Document classification failed", err)
+                classification = {"document_type": "Unknown", "confidence": 0.0}
             doc_type = classification.get("document_type", "Unknown")
 
         # Phase 2: Build structured context from pipeline outputs
         context = _build_context(job)
 
         # Phase 3: Extract structured fields using pipeline context
-        fields = await self.extractor.extract(context, doc_type)
+        try:
+            fields = await self.extractor.extract(context, doc_type)
+        except Exception as err:
+            logger.exception("Metadata extraction failed")
+            record_failure(job, self.name, "Metadata extraction failed", err)
+            fields = {}
 
         # Phase 4: Promote annotations to metadata (runs after annotations exist)
         if job.result.annotations:
@@ -225,7 +236,7 @@ class MetadataStage(PipelineStage):
         elements = job.result.canonical_text.elements
         pages = [e.page for e in elements if e.page is not None]
         if pages:
-            fields["page_count"] = str(max(pages) + 1)
+            fields["page_count"] = str(max(pages))
         fields["source_format"] = job.result.canonical_text.source_format.value
 
         # Store in job metadata

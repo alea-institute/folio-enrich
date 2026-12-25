@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import logging
+from functools import partial
 from typing import Any
 
 from app.services.llm.base import LLMProvider
+from app.services.llm.batch import gather_bounded
 from app.services.llm.prompts.templates import get_branch_detail
-
-logger = logging.getLogger(__name__)
 
 _BRANCH_JUDGE_TEMPLATE = """You are a legal ontology expert. Given a concept that appears in a sentence, determine which FOLIO ontology branch it **best** belongs to.
 
@@ -91,34 +90,28 @@ class BranchJudge:
             .replace("{folio_context}", folio_context)
         )
 
-        try:
-            result = await self.llm.structured(
-                prompt,
-                schema={
-                    "type": "object",
-                    "properties": {
-                        "branch": {"type": "string"},
-                        "confidence": {"type": "number"},
-                        "reasoning": {"type": "string"},
-                    },
+        result = await self.llm.structured(
+            prompt,
+            schema={
+                "type": "object",
+                "properties": {
+                    "branch": {"type": "string"},
+                    "confidence": {"type": "number"},
+                    "reasoning": {"type": "string"},
                 },
-            )
-            return result
-        except Exception:
-            logger.exception("Branch Judge failed for concept: %s", concept_text)
-            return {
-                "branch": candidate_branches[0] if candidate_branches else "",
-                "confidence": 0.5,
-                "reasoning": "fallback",
-            }
+            },
+        )
+        if not isinstance(result, dict):
+            raise TypeError(f"LLM reply is a {type(result).__name__}, not an object")
+        return result
 
     async def judge_batch(
         self, items: list[dict], *, document_type: str = "", ontology_id: str = "folio"
-    ) -> list[dict]:
-        import asyncio
-
-        tasks = [
-            self.judge(
+    ) -> list[dict | Exception]:
+        """Judge every item, yielding the exception in place of a failed verdict."""
+        return await gather_bounded(
+            partial(
+                self.judge,
                 item["concept_text"],
                 item["sentence"],
                 item.get("candidate_branches", []),
@@ -126,5 +119,4 @@ class BranchJudge:
                 ontology_id=ontology_id,
             )
             for item in items
-        ]
-        return await asyncio.gather(*tasks, return_exceptions=False)
+        )
