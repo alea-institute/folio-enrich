@@ -5,6 +5,7 @@ import binascii
 import email
 import email.policy
 import re
+from collections.abc import Iterator
 from email.message import EmailMessage
 
 from app.models.document import DocumentInput
@@ -16,6 +17,9 @@ KEPT_HEADERS = ("From", "To", "Cc", "Bcc", "Subject", "Date")
 
 # A part's opening line: the boundary that the message's own header got wrong.
 _PART_START = re.compile(rb'^--([^\r\n"\\]{1,70}?)[ \t]*\r?\n(?=Content-)', re.MULTILINE | re.IGNORECASE)
+# How much of a file's attached messages to parse again, in bytes: this many times the
+# file, and at least this much. What is left goes into the text as it stands.
+_PARSE_AGAIN_TIMES, _PARSE_AGAIN_LEAST = 4, 8_000_000
 _HTML_START = re.compile(r"\s*<(?:!doctype|html|body|div|p|table)\b", re.IGNORECASE)
 
 
@@ -39,7 +43,28 @@ class EmailIngestor(IngestorBase):
         # "decodes" into garbage; decode strictly and keep only real headers.
         raw_eml = _decode_b64_eml(content)
         source = content.encode("utf-8", "replace") if raw_eml is None else raw_eml
-        msg = email.message_from_bytes(source, policy=email.policy.default)
+        # Each message comes before the ones attached to it. A loop, because a long
+        # thread of forwarded messages is deeper than Python's calls can go.
+        texts = []
+        allowance = len(source) + max(_PARSE_AGAIN_TIMES * len(source), _PARSE_AGAIN_LEAST)
+        waiting: list[tuple[EmailMessage | None, bytes, bool]] = [(None, source, raw_eml is None)]
+        while waiting:
+            msg, source, decoded = waiting.pop()
+            if msg is None:
+                allowance -= len(source)
+                msg = _parse(source) if allowance >= 0 else None
+            if msg is None:
+                texts.append(source.decode("utf-8", "replace") if decoded else _decode_unlabeled(source))
+                continue
+            texts.append(self._message_text(msg, source, decoded=decoded))
+            waiting.extend(reversed([
+                (attached, own_source, decoded and not encoded)
+                for attached, own_source, encoded in _attached_messages(msg)
+            ]))
+        return _join_messages(texts)
+
+    def _message_text(self, msg: EmailMessage, source: bytes, *, decoded: bool) -> str:
+        """The headers and body of one message. *source* is empty when it is part of another's."""
         parts = []
 
         # Add headers
@@ -54,7 +79,7 @@ class EmailIngestor(IngestorBase):
         # Extract body text
         body = msg.get_body(preferencelist=("plain", "html"))
         if body is not None:
-            body_content = _body_text(body, decoded=raw_eml is None)
+            body_content = _body_text(body, decoded=decoded)
             if body.get_content_type() == "text/html":
                 body_content = extract_html_text(body_content)
             parts.append(body_content)
@@ -62,14 +87,14 @@ class EmailIngestor(IngestorBase):
             # A multipart message whose boundary is missing or wrong has no
             # parts. Take everything after the headers, from the source, because
             # the parser has already replaced any accented bytes.
-            rest = re.split(rb"\r?\n\r?\n", source, maxsplit=1)[-1]
+            rest = re.split(rb"\r?\n\r?\n", source or msg.as_bytes(), maxsplit=1)[-1]
             opening = _PART_START.search(rest)
             if opening:
                 # Read the parts, or their headers and encoded files would be text.
                 header = b'Content-Type: multipart/mixed; boundary="' + opening[1] + b'"\n\n'
-                inner = email.message_from_bytes(header + rest, policy=email.policy.default)
-                part = inner.get_body(preferencelist=("plain", "html"))
-                text = "" if part is None else _body_text(part, decoded=raw_eml is None)
+                inner = _parse(header + rest)
+                part = None if inner is None else inner.get_body(preferencelist=("plain", "html"))
+                text = "" if part is None else _body_text(part, decoded=decoded)
                 is_html = part is not None and part.get_content_type() == "text/html"
             else:
                 text = _decode_unlabeled(rest)
@@ -98,12 +123,16 @@ class EmailIngestor(IngestorBase):
         msg_bytes = base64.b64decode(content)
 
         with olefile.OleFileIO(io.BytesIO(msg_bytes)) as ole:
-            sender = _msg_str(ole, "0C1A")  # PidTagSenderName
-            to = _msg_str(ole, "0E04")  # PidTagDisplayTo
-            cc = _msg_str(ole, "0E03")  # PidTagDisplayCc
-            subject = _msg_str(ole, "0037")  # PidTagSubject
-            date = _msg_date(ole)  # PidTagClientSubmitTime
-            body = _msg_str(ole, "1000") or _msg_html_body(ole)  # PidTagBody
+            return _join_messages([self._msg_text(ole, folder) for folder in _msg_folders(ole)])
+
+    def _msg_text(self, ole, folder: str) -> str:
+        """The headers and body of the message whose properties are in *folder*."""
+        sender = _msg_str(ole, "0C1A", folder)  # PidTagSenderName
+        to = _msg_str(ole, "0E04", folder)  # PidTagDisplayTo
+        cc = _msg_str(ole, "0E03", folder)  # PidTagDisplayCc
+        subject = _msg_str(ole, "0037", folder)  # PidTagSubject
+        date = _msg_date(ole, folder)  # PidTagClientSubmitTime
+        body = _msg_str(ole, "1000", folder) or _msg_html_body(ole, folder)  # PidTagBody
 
         parts = []
         if sender:
@@ -167,18 +196,65 @@ def _body_text(part: EmailMessage, *, decoded: bool) -> str:
         return _decode_unlabeled(raw)
 
 
-def _msg_html_body(ole) -> str | None:
+def _parse(source: bytes) -> EmailMessage | None:
+    """The message, or None when it holds more levels than Python's parser can follow."""
+    try:
+        return email.message_from_bytes(source, policy=email.policy.default)
+    except RecursionError:
+        return None
+
+
+def _join_messages(texts: list[str]) -> str:
+    """Put a blank line between a message and the ones attached to it."""
+    texts = [text for text in texts if text.strip()] or [""]
+    return "\n\n".join([*(text.rstrip("\r\n") for text in texts[:-1]), texts[-1]])
+
+
+def _attached_messages(msg: EmailMessage) -> Iterator[tuple[EmailMessage | None, bytes, bool]]:
+    """Yield each message attached to *msg*, or its source to parse, and whether it was encoded.
+
+    Mail programs attach one as message/rfc822, or as a file named "*.eml". A
+    message inside an attached one is left for that one's own turn.
+    """
+    if msg.get_content_type() == "message/rfc822" or not msg.is_multipart():
+        return
+    waiting = msg.get_payload()[::-1]
+    while waiting:
+        part = waiting.pop()
+        encoded = str(part.get("Content-Transfer-Encoding", "")).strip().lower() in ("base64", "quoted-printable")
+        if part.get_content_type() == "message/rfc822":
+            attached = part.get_payload(0)
+            source = None
+            if encoded and not attached.is_multipart():
+                # Encoding is against the standard here, so the parser took it for text.
+                source = _decode_b64_eml(attached.as_bytes().decode("ascii", "replace"))
+            yield (attached, b"", False) if source is None else (None, source, True)
+        elif (part.get_filename() or "").lower().endswith(".eml"):
+            yield None, part.get_payload(decode=True) or b"", encoded
+        elif part.is_multipart():
+            waiting.extend(reversed(part.get_payload()))
+
+
+def _msg_folders(ole) -> list[str]:
+    """The folder of an Outlook message, then those of the messages attached to it."""
+    return ["", *sorted(
+        "/".join(folder) + "/" for folder in ole.listdir(streams=False, storages=True)
+        if folder[-1] == "__substg1.0_3701000D"  # PidTagAttachDataObject
+    )]
+
+
+def _msg_html_body(ole, folder: str = "") -> str | None:
     """Text of an HTML-only message (PidTagHtml, PT_BINARY)."""
-    stream = "__substg1.0_10130102"
+    stream = f"{folder}__substg1.0_10130102"
     if not ole.exists(stream):
         return None
     return extract_html_text(_decode_unlabeled(ole.openstream(stream).read())) or None
 
 
-def _msg_str(ole, prop_id: str) -> str | None:
+def _msg_str(ole, prop_id: str, folder: str = "") -> str | None:
     """Read a MAPI string property, preferring Unicode (``001F``) over ASCII (``001E``)."""
     for type_suffix, encoding in (("001F", "utf-16-le"), ("001E", "cp1252")):
-        stream = f"__substg1.0_{prop_id}{type_suffix}"
+        stream = f"{folder}__substg1.0_{prop_id}{type_suffix}"
         if ole.exists(stream):
             raw = ole.openstream(stream).read()
             try:
@@ -189,23 +265,24 @@ def _msg_str(ole, prop_id: str) -> str | None:
     return None
 
 
-def _msg_date(ole) -> str | None:
+def _msg_date(ole, folder: str = "") -> str | None:
     """Best-effort ISO date from PidTagClientSubmitTime (0x0039, PT_SYSTIME).
 
     Fixed-width properties are stored 16 bytes each in the top-level
-    ``__properties_version1.0`` stream (32-byte header, then entries of
+    ``__properties_version1.0`` stream (32-byte header, or 24 bytes in an attached
+    message, then entries of
     ``[tag u32][flags u32][value u64]``). Returns ``None`` if absent/unparseable.
     """
     import datetime
     import struct
 
-    stream = "__properties_version1.0"
+    stream = f"{folder}__properties_version1.0"
     if not ole.exists(stream):
         return None
     try:
         data = ole.openstream(stream).read()
         target_tag = 0x00390040  # id 0x0039 (submit time) | type 0x0040 (PT_SYSTIME)
-        pos = 32
+        pos = 24 if folder else 32
         while pos + 16 <= len(data):
             tag = struct.unpack_from("<I", data, pos)[0]
             if tag == target_tag:
