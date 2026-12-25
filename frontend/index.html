@@ -198,7 +198,7 @@
     --conf-high-bg: rgba(76,175,124,0.12);
     --conf-mid: #e8a54c;
     --conf-mid-bg: rgba(232,165,76,0.12);
-    --conf-low: #e05555;
+    --conf-low: #e87070;
     --conf-low-bg: rgba(224,85,85,0.12);
 
     /* Feedback */
@@ -241,20 +241,20 @@
     --branch-document-artifact: #e8a54c;
     --branch-document-metadata: #d4956a;
     --branch-engagement-terms: #4caf7c;
-    --branch-event: #e05555;
+    --branch-event: #e87070;
     --branch-financial-concepts: #f0c040;
     --branch-folio-type: #e8a54c;
     --branch-forums-venues: #e887a0;
     --branch-governmental-body: #6c8cff;
     --branch-industry: #4caf7c;
     --branch-language: #e8a54c;
-    --branch-legal-authorities: #e05555;
+    --branch-legal-authorities: #e87070;
     --branch-legal-entity: #7bed9f;
     --branch-legal-use-cases: #b07ee8;
     --branch-location: #5ec4d4;
     --branch-matter-narrative: #b07ee8;
     --branch-matter-narrative-format: #5ec4d4;
-    --branch-objectives: #e05555;
+    --branch-objectives: #e87070;
     --branch-service: #50c8ff;
     --branch-standards-compatibility: #8b8fa3;
     --branch-status: #e8a54c;
@@ -324,7 +324,7 @@
     --conf-high-bg: rgba(22,163,74,0.10);
     --conf-mid: #92400e;
     --conf-mid-bg: rgba(217,119,6,0.10);
-    --conf-low: #dc2626;
+    --conf-low: #c81e1e;
     --conf-low-bg: rgba(220,38,38,0.10);
 
     /* Feedback */
@@ -446,7 +446,7 @@
     --conf-high-bg: rgba(76,175,124,0.12);
     --conf-mid: #e8a54c;
     --conf-mid-bg: rgba(232,165,76,0.12);
-    --conf-low: #e05555;
+    --conf-low: #e87070;
     --conf-low-bg: rgba(224,85,85,0.12);
 
     /* Feedback */
@@ -489,20 +489,20 @@
     --branch-document-artifact: #e8a54c;
     --branch-document-metadata: #d4956a;
     --branch-engagement-terms: #4caf7c;
-    --branch-event: #e05555;
+    --branch-event: #e87070;
     --branch-financial-concepts: #f0c040;
     --branch-folio-type: #e8a54c;
     --branch-forums-venues: #e887a0;
     --branch-governmental-body: #6c8cff;
     --branch-industry: #4caf7c;
     --branch-language: #e8a54c;
-    --branch-legal-authorities: #e05555;
+    --branch-legal-authorities: #e87070;
     --branch-legal-entity: #7bed9f;
     --branch-legal-use-cases: #b07ee8;
     --branch-location: #5ec4d4;
     --branch-matter-narrative: #b07ee8;
     --branch-matter-narrative-format: #5ec4d4;
-    --branch-objectives: #e05555;
+    --branch-objectives: #e87070;
     --branch-service: #50c8ff;
     --branch-standards-compatibility: #8b8fa3;
     --branch-status: #e8a54c;
@@ -549,7 +549,7 @@
     --conf-high-bg: rgba(22,163,74,0.10);
     --conf-mid: #92400e;
     --conf-mid-bg: rgba(217,119,6,0.10);
-    --conf-low: #dc2626;
+    --conf-low: #c81e1e;
     --conf-low-bg: rgba(220,38,38,0.10);
     --feedback-positive: #16a34a;
     --feedback-positive-bg: rgba(22,163,74,0.10);
@@ -774,8 +774,7 @@
      toggle. The popover mirrors .system-popover's anchored, fixed, viewport-clamped
      styling; rows are role="menuitemradio". No animation on the palette swap. */
   .ontology-btn { gap: 5px; }
-  .ontology-btn .ont-caret { font-size: 9px; opacity: 0.9; }
-  .ontology-btn:hover .ont-caret { opacity: 1; }
+  .ontology-btn .ont-caret { font-size: 9px; }
   .ontology-btn[aria-expanded="true"] .ont-caret { transform: rotate(180deg); }
   .ontology-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .ontology-btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; pointer-events: none; }
@@ -1101,8 +1100,8 @@
   .ancestry-node.alt-node:hover {
     background: color-mix(in srgb, var(--accent) 8%, transparent); color: var(--text);
   }
-  .ancestry-node.alt-node:hover .ancestry-conf-badge { opacity: 1; }
-  .ancestry-node.alt-node:hover .alt-promote-icon { opacity: 1; }
+  .ancestry-node.alt-node:is(:hover, :focus-visible) .ancestry-conf-badge { opacity: 1; }
+  .ancestry-node.alt-node:is(:hover, :focus-visible) .alt-promote-icon { opacity: 1; }
 
   /* ---- Concepts Tab Tree ---- */
   .ct-summary-line {
@@ -1319,6 +1318,13 @@
     transition: box-shadow 0.15s, border-color 0.15s;
     display: flex; align-items: center; gap: 6px;
   }
+  .graph-node:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+  .graph-key-hint {
+    display: none; position: absolute; bottom: 12px; left: 12px; padding: 4px 10px; border-radius: 6px;
+    max-width: calc(100% - 216px); box-sizing: border-box;  /* clear of the minimap */
+    background: var(--surface); border: 1px solid var(--border); color: var(--text); font-size: 11px;
+  }
+  .graph-viewport:has(.graph-node:focus-visible) .graph-key-hint { display: block; }
   .graph-node:hover { box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 35%, transparent); border-color: var(--accent-dim); }
   .graph-node.focus { border-color: var(--accent); background: var(--surface2); font-weight: bold; }
   .graph-node.branch-root-ultimate { border-color: var(--red); border-width: 3px; }
@@ -1340,6 +1346,11 @@
     .graph-modal-legend { flex-wrap: wrap; gap: 6px 14px; padding: 8px 12px; }
   }
   .graph-legend-item { display: flex; align-items: center; gap: 6px; }
+  .graph-touch-hint { display: none; }
+  @media (pointer: coarse) {
+    .graph-mouse-hint { display: none; }
+    .graph-touch-hint { display: inline; }
+  }
   .graph-legend-line {
     width: 20px; height: 2px; display: inline-block;
   }
@@ -1460,10 +1471,7 @@
   }
   .status-chip.clickable .chip-gear {
     font-size: 10px;
-    opacity: 0.85;
-    transition: opacity 0.2s;
   }
-  .status-chip.clickable:hover .chip-gear { opacity: 1; }
 
   /* ── Consolidated System status chip + anchored popover (Phase 03) ──
      Box metrics inherit .status-chip verbatim (padding:3px 10px; gap:5px;
@@ -1519,10 +1527,9 @@
      Mirrors the System chip disclosure: anchored fixed popover, viewport-clamped
      in JS. Box metrics inherit .status-chip; the caret reads as expandable. */
   .annotations-chip .chip-caret {
-    font-size: 9px; opacity: 0.9; margin-left: 1px;
-    transition: opacity 0.2s, transform 0.2s;
+    font-size: 9px; margin-left: 1px;
+    transition: transform 0.2s;
   }
-  .annotations-chip:hover .chip-caret { opacity: 1; }
   .annotations-chip[aria-expanded="true"] .chip-caret { transform: rotate(180deg); }
   /* Keyboard focus ring — never bare outline:none (WCAG 2.4.7) */
   .annotations-chip:focus-visible {
@@ -1568,16 +1575,16 @@
   /* 6px dot (svg 8px × r=6 in 16-unit viewBox), matching the amber LLM dot. */
   .system-status-icon svg { width: 8px; height: 8px; display: block; }
   .system-status-name { font-size: 13px; font-weight: 600; color: var(--text); }
-  .system-status-detail { font-size: 12px; font-weight: 400; color: var(--text-dim); }
+  .system-status-detail { font-size: 12px; font-weight: 400; color: color-mix(in srgb, var(--text-dim) 60%, var(--text)); }
   .system-status-annotation {
-    font-size: 11px; font-weight: 600; color: var(--text-dim);
+    font-size: 11px; font-weight: 600; color: color-mix(in srgb, var(--text-dim) 60%, var(--text));
   }
   .system-status-annotation:empty { display: none; }
   /* FOLIO Manage action (D-08) — accent text link, right-aligned in its row. */
   .system-status-action {
     margin-left: auto;
     background: none; border: none; padding: 2px 4px;
-    font-size: 11px; font-weight: 600; color: var(--accent);
+    font-size: 11px; font-weight: 600; color: color-mix(in srgb, var(--accent) 60%, var(--text));
     cursor: pointer; white-space: nowrap; border-radius: 3px;
   }
   .system-status-action:hover { text-decoration: underline; }
@@ -2031,6 +2038,9 @@
     border-color: var(--red); background: var(--feedback-negative-bg); color: var(--red);
   }
   .concept-tooltip .tooltip-dismiss-btn svg { flex-shrink: 0; }
+  .concept-tooltip .tooltip-kinds { display: flex; gap: 4px; margin-bottom: 6px; }
+  .concept-tooltip .tooltip-kinds .tooltip-dismiss-btn:hover { border-color: var(--accent); background: var(--surface2); color: var(--text); }
+  .concept-tooltip .tooltip-kinds .tooltip-dismiss-btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
   /* Restore variant — green tint */
   .concept-tooltip .tooltip-dismiss-btn.is-rejected {
     border-color: var(--green); background: var(--feedback-positive-bg); color: var(--conf-high);
@@ -2212,7 +2222,7 @@
     width: 6px; height: 6px; border-radius: 50%; display: inline-block;
   }
   /* Concepts chip */
-  .layer-chip[data-layer="concepts"]          { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
+  .layer-chip[data-layer="concepts"]          { background: color-mix(in srgb, var(--accent) 15%, transparent); color: color-mix(in srgb, var(--accent) 60%, var(--text)); }
   .layer-chip[data-layer="concepts"] .chip-dot { background: var(--accent); }
   .layer-chip[data-layer="concepts"]:not(.active) { background: var(--surface2); color: var(--text-dim); border-color: transparent; }
   .layer-chip[data-layer="concepts"]:not(.active) .chip-dot { background: transparent; }
@@ -2222,12 +2232,12 @@
   .layer-chip[data-layer="individuals"]:not(.active) { background: var(--surface2); color: var(--text-dim); border-color: transparent; }
   .layer-chip[data-layer="individuals"]:not(.active) .chip-dot { background: transparent; }
   /* Properties chip */
-  .layer-chip[data-layer="properties"]          { background: color-mix(in srgb, var(--layer-properties) 15%, transparent); color: var(--purple); }
+  .layer-chip[data-layer="properties"]          { background: color-mix(in srgb, var(--layer-properties) 15%, transparent); color: color-mix(in srgb, var(--purple) 60%, var(--text)); }
   .layer-chip[data-layer="properties"] .chip-dot { background: var(--purple); }
   .layer-chip[data-layer="properties"]:not(.active) { background: var(--surface2); color: var(--text-dim); border-color: transparent; }
   .layer-chip[data-layer="properties"]:not(.active) .chip-dot { background: transparent; }
 
-  .layer-chip[data-layer="pos"]          { background: color-mix(in srgb, var(--layer-pos) 15%, transparent); color: var(--layer-pos); }
+  .layer-chip[data-layer="pos"]          { background: color-mix(in srgb, var(--layer-pos) 15%, transparent); color: color-mix(in srgb, var(--layer-pos) 60%, var(--text)); }
   .layer-chip[data-layer="pos"] .chip-dot { background: var(--layer-pos); }
   .layer-chip[data-layer="pos"]:not(.active) { background: var(--surface2); color: var(--text-dim); border-color: transparent; }
   .layer-chip[data-layer="pos"]:not(.active) .chip-dot { background: transparent; }
@@ -4009,11 +4019,11 @@
           <button class="ppl-expand" id="pplExpand" type="button" aria-pressed="false"
                   aria-label="Show all pipeline stages" title="Show all stages" onclick="togglePplExpand()">⤢</button>
         </div>
-        <div class="ppl-track" id="pplTrack" role="progressbar" aria-valuemin="0" aria-valuemax="8"
-             aria-valuenow="0" aria-label="Pipeline progress">
-          <div class="ppl-rail" aria-hidden="true"></div>
+        <div class="ppl-track">
+          <div class="ppl-rail" id="pplTrack" role="progressbar" aria-valuemin="0" aria-valuemax="8"
+               aria-valuenow="0" aria-label="Pipeline progress"></div>
           <div class="ppl-fill" id="pplFill" aria-hidden="true"></div>
-          <ol class="ppl-steps" id="pplSteps" aria-hidden="true"></ol>
+          <div class="ppl-steps" id="pplSteps" role="group" aria-label="Pipeline stages"></div>
         </div>
         <div class="ppl-status">
           <span class="ppl-desc" id="pplDesc"></span>
@@ -4758,8 +4768,9 @@
     </defs></svg>
     <div class="graph-transform" id="graphTransform">
       <svg class="graph-edges" id="graphEdgesSvg"></svg>
-      <div class="graph-nodes" id="graphNodesContainer"></div>
+      <div class="graph-nodes" id="graphNodesContainer" role="group" aria-label="Concepts" aria-describedby="graphKeyHint"></div>
     </div>
+    <div class="graph-key-hint" id="graphKeyHint">Arrow keys move &bull; Enter expands &bull; Shift+Enter navigates</div>
     <canvas class="graph-minimap" id="graphMinimap" width="180" height="120"></canvas>
   </div>
   <div class="graph-modal-legend">
@@ -4768,7 +4779,7 @@
     <div class="graph-legend-item"><span style="display:inline-block;width:12px;height:12px;border-radius:50%;border:3px solid var(--accent);background:var(--bg)"></span> Focus</div>
     <div class="graph-legend-item"><span style="display:inline-block;width:12px;height:12px;border-radius:50%;border:3px solid var(--red);background:var(--bg)"></span> Ultimate Ancestor</div>
     <div class="graph-legend-item"><span style="display:inline-block;width:12px;height:12px;border-radius:50%;border:3px solid #6b7280;background:var(--bg)"></span> Ancillary Ancestor</div>
-    <div class="graph-legend-item" style="margin-left:auto;color:var(--text-dim)">Click to expand &bull; Double-click to navigate &bull; Scroll to zoom &bull; Drag to pan</div>
+    <div class="graph-legend-item" style="margin-left:auto;color:var(--text-dim)"><span class="graph-mouse-hint">Click to expand &bull; Double-click to navigate &bull; Scroll to zoom &bull; Drag to pan</span><span class="graph-touch-hint">Tap to expand &bull; Double-tap to navigate &bull; Pinch to zoom &bull; Drag to pan</span></div>
   </div>
 </div>
 
@@ -4996,8 +5007,7 @@ function resetPropositionSessionState() {
 // activeOntology is seeded from the <html data-ontology> attribute that the
 // pre-paint resolver already set (URL param > localStorage > 'folio'). ONTOLOGIES
 // and ONTOLOGY_ALLOW start with a static FOLIO+Canon fallback and are replaced
-// once GET /ontologies hydrates. _finalJobTimer holds the orphaned post-complete
-// re-fetch so an ontology switch can cancel it.
+// once GET /ontologies hydrates.
 let activeOntology = document.documentElement.getAttribute('data-ontology') || 'folio';
 let ONTOLOGIES = {
   folio: { display_name: 'FOLIO', default: true, iri_roots: ['https://folio.openlegalstandard.org/'] },
@@ -5008,7 +5018,6 @@ let ONTOLOGY_ALLOW = new Set(['folio', 'canon', 'both']);
 let _canonFontInjected = false;
 let _ontologyPopoverOpen = false;
 let _ontologyOutsideClickHandler = null;
-let _finalJobTimer = null;
 
 function _localKeyName(provider) { return 'folio_enrich_api_key_' + (provider || ''); }
 function loadLocalKey(provider) {
@@ -5645,6 +5654,10 @@ function isLlmConfigured() {
   const dot = chip.querySelector('.chip-dot');
   // The chip dot color is set via CSS class (chip-dot green), not an inline
   // style — green means a provider is configured (cloud key set or Ollama up).
+  // Gray means the check has not answered yet: only a missing browser key is certain.
+  if (dot?.classList.contains('gray')) {
+    return !_requireUserKey || !!document.getElementById('apiKeyInput').value;
+  }
   return !!dot && dot.classList.contains('green');
 }
 
@@ -6048,12 +6061,29 @@ async function settleReviewOnLoad(params, pending) {
   return true;
 }
 
+// A long document takes seconds to arrive. "No annotations yet" would read as lost work.
+function showJobLoading() {
+  const text = 'Loading document…';
+  const status = document.getElementById('statusText');
+  const [heading, hint] = document.querySelectorAll('#emptyState > *');
+  const [oldStatus, oldHeading] = [status.textContent, heading.textContent];
+  status.textContent = heading.textContent = text;
+  hint.hidden = true;
+  return () => {
+    if (status.textContent === text) status.textContent = oldStatus;
+    heading.textContent = oldHeading;
+    hint.hidden = false;
+  };
+}
+
 async function loadJobForTransition(params, { snapshot, keepUrl = false } = {}) {
   const jobId = params.get('job');
   const originJobId = currentJobId;
+  let doneLoading;
   try {
     let job = snapshot;
     if (!job) {
+      doneLoading = showJobLoading();
       const resp = await fetch(`${API}/enrich/${encodeURIComponent(jobId)}`, { cache: 'no-store' });
       if (currentJobId !== originJobId) return false;
       if (!resp.ok) {
@@ -6131,6 +6161,8 @@ async function loadJobForTransition(params, { snapshot, keepUrl = false } = {}) 
     console.warn('Failed to load job:', error);
     showDemoToast('Job unavailable — opening the enrichment workspace instead.');
     return false;
+  } finally {
+    doneLoading?.();
   }
 }
 
@@ -6744,6 +6776,13 @@ function populateModelSelect(sel, provider) {
   }
 }
 
+// The server's saved model may be missing from the known list: newer, or run locally.
+// Without its own option the select falls blank, and the next save erases it.
+function selectModel(sel, model) {
+  if (![...sel.options].some(option => option.value === model)) sel.add(new Option(model, model));
+  sel.value = model;
+}
+
 async function fetchDynamicModels() {
   const provider = document.getElementById('providerSelect').value;
   const apiKey = document.getElementById('apiKeyInput').value;
@@ -6793,9 +6832,7 @@ async function loadSettings() {
     if (llmProvider) {
       document.getElementById('providerSelect').value = llmProvider;
       onProviderChange();
-      if (llmModel) {
-        document.getElementById('modelSelect').value = llmModel;
-      }
+      if (llmModel) selectModel(document.getElementById('modelSelect'), llmModel);
     }
     // BYOK: re-hydrate the inline key from this browser (the server holds none).
     restoreLocalKeyForProvider();
@@ -6889,7 +6926,7 @@ function populateSettingsCards() {
     // Try to set the current model if this is the active provider
     if (name === activeProvider) {
       const currentModel = document.getElementById('modelSelect').value;
-      if (currentModel) sel.value = currentModel;
+      if (currentModel) selectModel(sel, currentModel);
     }
     updateSettingsCost(name);
   }
@@ -7036,7 +7073,7 @@ async function saveSettings() {
     // Update inline config
     document.getElementById('providerSelect').value = provider;
     onProviderChange();
-    document.getElementById('modelSelect').value = model;
+    if (model) selectModel(document.getElementById('modelSelect'), model);
 
     // Sync inline API key with the key for the current provider
     const inlineKey = document.getElementById('apiKeyInput');
@@ -7717,6 +7754,17 @@ async function readUpload(file) {
   return (await r.json()).text || '';
 }
 
+// What the reader can do about a file that did not load.
+function uploadNextStep(name, reason) {
+  if (reason === 'no text found in the file') {
+    return /\.pdf$/i.test(name) ? 'If it is a scan, run text recognition (OCR) on it, then upload it again.' : 'Upload another file or paste the text.';
+  }
+  if (reason === 'this file type is not supported') return 'Save it as PDF, DOCX, or TXT, then upload it again.';
+  if (reason === 'the server could not be reached') return 'Check your connection, then upload it again.';
+  if (reason === 'the text below changed while the file was read') return 'Upload it again to replace the text.';
+  return 'Upload it again, or paste its text.';
+}
+
 async function processFile(file) {
   if (reviewBusy()) return;
   const upload = _upload = { name: file.name };
@@ -7738,7 +7786,7 @@ async function processFile(file) {
     const kept = ta.value.trim() ? ' The text below was kept.' : '';
     const reason = e instanceof TypeError ? 'the server could not be reached'
       : e instanceof DOMException ? 'the browser could not read the file' : e.message;
-    setInputNotice(`Could not load ${file.name}: ${reason.replace(/\.$/, '')}.${kept}`, true);
+    setInputNotice(`Could not load ${file.name}: ${reason.replace(/\.$/, '')}.${kept} ${uploadNextStep(file.name, reason)}`, true);
   } finally {
     if (_upload === upload) _upload = null;
   }
@@ -7848,12 +7896,16 @@ async function submitEnrichmentForTransition() {
     // server they stay in THIS browser (localStorage) and are only sent
     // per-request below — never written to the shared server settings. A local
     // install saves them as server defaults; that PUT is best-effort because the
-    // request below carries the choice either way.
-    if (_requireUserKey) {
+    // request below carries the choice either way. Before the page has loaded the
+    // choice there is nothing to remember, and saving blanks would erase it.
+    if (!provider) {
+      // Keep what is saved.
+    } else if (_requireUserKey) {
       saveLocalLLMChoice(provider, model);
       if (apiKey) saveLocalKey(provider, apiKey);
     } else {
-      const settingsBody = { llm_provider: provider, llm_model: model };
+      const settingsBody = { llm_provider: provider };
+      if (model) settingsBody.llm_model = model;
       if (apiKey) {
         const keyField = _providerKeyField(provider);
         if (keyField) settingsBody[keyField] = apiKey;
@@ -7898,8 +7950,8 @@ async function submitEnrichmentForTransition() {
 
     if (reviewing && currentJobId !== originJobId) return;
     if (!r.ok) {
-      const err = await r.json().catch(() => ({ detail: r.statusText }));
-      throw new Error(errorDetail(err, r.statusText));
+      const reason = errorDetail(await r.json().catch(() => ({})), `the server answered ${r.status}`).replace(/\.$/, '');
+      throw new Error(r.status === 429 || r.status >= 500 ? `${reason}. Try again in a minute.` : reason);
     }
 
     const data = await r.json();
@@ -7917,7 +7969,7 @@ async function submitEnrichmentForTransition() {
     startSSE();
   } catch (e) {
     if (reviewing && currentJobId !== originJobId) return;
-    setStatus(`Error: ${e.message}`, 'failed');
+    setStatus(`Error: ${e instanceof TypeError ? 'the server could not be reached. Check your connection, then try again.' : e.message}`, 'failed');
     resetButton();
     // Submit failed before any stream/poll started — nothing will re-enable the
     // switcher via the normal end path, so release the lock here.
@@ -7998,8 +8050,12 @@ function stopPolling() {
   setOntologySwitcherDisabled(false);
 }
 
+// Disabling the button drops its focus, so a keyboard reader gets it back after the run.
+let _runButtonHadFocus = false;
+
 function showRunningButton() {
   const btn = document.getElementById('enrichBtn');
+  _runButtonHadFocus = document.activeElement === btn;
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner"></span> Processing...';
 }
@@ -8008,6 +8064,8 @@ function resetButton() {
   const btn = document.getElementById('enrichBtn');
   btn.disabled = false;
   btn.textContent = 'Enrich Document';
+  if (_runButtonHadFocus && document.activeElement === document.body) btn.focus({ preventScroll: true });
+  _runButtonHadFocus = false;
 }
 
 // ==============================================
@@ -8079,7 +8137,7 @@ function startSSE() {
       accumulatedIndividuals.push(data);
     }
     rerenderAnnotatedText();
-    renderIndividualsTab(accumulatedIndividuals);
+    scheduleRerender(renderIndividualsNow);
   });
 
   eventSource.addEventListener('property_added', (e) => {
@@ -8091,7 +8149,7 @@ function startSSE() {
       accumulatedProperties.push(data);
     }
     rerenderAnnotatedText();
-    renderPropertiesTab(accumulatedProperties);
+    scheduleRerender(renderPropertiesNow);
   });
 
   eventSource.addEventListener('proposition_added', (e) => {
@@ -8099,7 +8157,7 @@ function startSSE() {
     const existingIdx = accumulatedPropositions.findIndex(p => p.id === data.id);
     if (existingIdx >= 0) accumulatedPropositions[existingIdx] = data;
     else accumulatedPropositions.push(data);
-    if (document.querySelector('.tab[data-tab="propositions"]')?.classList.contains('active')) renderPropositionsTab();
+    scheduleRerender(renderPropositionsNow);
   });
 
   eventSource.addEventListener('triple_added', (e) => {
@@ -8110,7 +8168,7 @@ function startSSE() {
     } else {
       accumulatedTriples.push(data);
     }
-    renderTriples(accumulatedTriples, true);
+    scheduleRerender(renderTriplesNow);
   });
 
   // A later stage can merge or drop what an earlier one found.
@@ -8123,16 +8181,16 @@ function startSSE() {
   });
   dropFrom('individual_removed', () => accumulatedIndividuals, () => {
     rerenderAnnotatedText();
-    renderIndividualsTab(accumulatedIndividuals);
+    scheduleRerender(renderIndividualsNow);
   });
   dropFrom('property_removed', () => accumulatedProperties, () => {
     rerenderAnnotatedText();
-    renderPropertiesTab(accumulatedProperties);
+    scheduleRerender(renderPropertiesNow);
   });
   dropFrom('proposition_removed', () => accumulatedPropositions, () => {
-    if (document.querySelector('.tab[data-tab="propositions"]')?.classList.contains('active')) renderPropositionsTab();
+    scheduleRerender(renderPropositionsNow);
   });
-  dropFrom('triple_removed', () => accumulatedTriples, () => renderTriples(accumulatedTriples, true));
+  dropFrom('triple_removed', () => accumulatedTriples, () => scheduleRerender(renderTriplesNow));
 
   eventSource.addEventListener('pos_ready', (e) => {
     const data = JSON.parse(e.data);
@@ -8163,10 +8221,7 @@ function startSSE() {
     // Fetch final job for full render (concepts list, metadata, triples, exports)
     fetchFinalJob();
     if (propositionAnnotationMode) setTimeout(() => ensurePropositionSession(false), 0);
-    // Re-fetch after delay to pick up post-pipeline assessments (e.g., areas of law).
-    // Store the handle so an ontology switch / clearAll can cancel a stale repaint.
-    if (_finalJobTimer) clearTimeout(_finalJobTimer);
-    _finalJobTimer = setTimeout(() => { _finalJobTimer = null; fetchFinalJob(); }, 4000);
+
   });
 
   eventSource.addEventListener('error', (e) => {
@@ -8189,12 +8244,6 @@ function closeSSE() {
   if (eventSource) {
     eventSource.close();
     eventSource = null;
-  }
-  // Cancel any pending post-complete re-fetch so a stale job can't repaint after
-  // the stream ends (e.g. after an ontology switch).
-  if (_finalJobTimer) {
-    clearTimeout(_finalJobTimer);
-    _finalJobTimer = null;
   }
   // The stream is done — the ontology can be changed again (AC-7).
   setOntologySwitcherDisabled(false);
@@ -8285,23 +8334,42 @@ function updateAnnotationInView(data) {
 let _rerenderScheduled = false;
 let _nextRerenderAt = 0;
 let _rerenderTimer = 0, _rerenderFrame = 0;
-function rerenderAnnotatedText() {
+const _pendingDraws = new Set();
+function scheduleRerender(draw) {
+  _pendingDraws.add(draw);
   if (_rerenderScheduled) return;
   _rerenderScheduled = true;
   _rerenderTimer = setTimeout(() => { _rerenderFrame = requestAnimationFrame(() => {
     _rerenderScheduled = false;
+    const draws = [..._pendingDraws];
+    _pendingDraws.clear();
     const start = performance.now();
-    _rerenderAnnotatedTextNow();
+    for (const drawNow of draws) drawNow();
     const end = performance.now();
     const cost = end - start;
     _nextRerenderAt = cost < 50 ? 0 : end + cost * 4;
   }); }, Math.max(0, _nextRerenderAt - performance.now()));
 }
 
+const renderTextNow = () => _rerenderAnnotatedTextNow();
+function rerenderAnnotatedText() {
+  scheduleRerender(renderTextNow);
+}
+
+// The lists beside the text grow by one item per event. Redrawing a whole list for
+// each item froze the page for minutes on a long document, so lists share the text's pace.
+const renderTriplesNow = () => renderTriples(accumulatedTriples, true);
+const renderIndividualsNow = () => renderIndividualsTab(accumulatedIndividuals);
+const renderPropertiesNow = () => renderPropertiesTab(accumulatedProperties);
+const renderPropositionsNow = () => {
+  if (document.querySelector('.tab[data-tab="propositions"]')?.classList.contains('active')) renderPropositionsTab();
+};
+
 // A finished job replaces the streamed tags. A redraw still waiting would paint them back.
 function cancelPendingRerender() {
   clearTimeout(_rerenderTimer);
   cancelAnimationFrame(_rerenderFrame);
+  _pendingDraws.clear();
   _rerenderScheduled = false;
 }
 
@@ -8451,9 +8519,9 @@ const PipelineJourney = {
     if (!stepsEl) return;
     stepsEl.innerHTML = PPL_STAGES.map(s => {
       const name = STAGE_LABELS[s.key] || s.key;
-      return `<li class="ppl-step todo" data-key="${s.key}" role="button" tabindex="0" aria-expanded="false"`
+      return `<div class="ppl-step todo" data-key="${s.key}" role="button" tabindex="0" aria-expanded="false"`
         + ` aria-label="${escapeHtml(name + ': show what this stage did')}"><span class="ppl-node"></span>`
-        + `<span class="ppl-step-label">${escapeHtml(s.label)}</span></li>`;
+        + `<span class="ppl-step-label">${escapeHtml(s.label)}</span></div>`;
     }).join('');
     // Wire click/keyboard once (event delegation survives innerHTML rebuilds of the <li>s).
     if (!this._wired) {
@@ -8998,7 +9066,8 @@ function renderAnnotatedText(text, annotations, individuals, properties) {
     const coveringInds = indsAt(segStart);
     const coveringProps = propsAt(segStart);
 
-    const segText = escapeHtml(text.slice(segStart, segEnd));
+    const words = text.slice(segStart, segEnd);
+    const segText = escapeHtml(words);
 
     if (coveringAnns.length === 0 && coveringInds.length === 0 && coveringProps.length === 0) {
       pieces.push(segText);
@@ -9012,9 +9081,9 @@ function renderAnnotatedText(text, annotations, individuals, properties) {
 
     // Build from innermost to outermost: property → individual → annotation
     let html = segText;
-    if (prop) html = _buildPropertySpan(prop, html, reviewSet ? coveringProps : []);
-    if (ind) html = _buildIndividualSpan(ind, html, coveringInds);
-    if (ann) html = _buildAnnotationSpan(ann, html, ind || prop ? true : false, coveringAnns, reviewSet ? `${segStart}:${segEnd}` : '');
+    if (prop) html = _buildPropertySpan(prop, html, words, reviewSet ? coveringProps : []);
+    if (ind) html = _buildIndividualSpan(ind, html, words, coveringInds);
+    if (ann) html = _buildAnnotationSpan(ann, html, words, coveringAnns, reviewSet ? `${segStart}:${segEnd}` : '');
     pieces.push(html);
   }
 
@@ -9067,12 +9136,13 @@ function _ensureSpanClickDelegation(container) {
   container.addEventListener('click', (e) => {
     // Innermost wins (property → individual → annotation), mirroring the old
     // per-span stopPropagation order for nested spans.
-    const propEl = e.target.closest('.property-span');
-    if (propEl && container.contains(propEl)) { e.stopPropagation(); showPropertyTooltip(e, propEl); return; }
-    const indEl = e.target.closest('.individual-span');
-    if (indEl && container.contains(indEl)) { e.stopPropagation(); showIndividualTooltip(e, indEl); return; }
-    const annEl = e.target.closest('.annotation-span');
-    if (annEl && container.contains(annEl)) { e.stopPropagation(); showTooltip(e, annEl); return; }
+    const kind = NESTED_TAG_KINDS.find(({ selector }) => container.contains(e.target.closest(selector)));
+    if (!kind) return;
+    e.stopPropagation();
+    kind.show(e, e.target.closest(kind.selector));
+    addNestedTagSwitch(e.target, kind);
+    // A click made with the keyboard reports no detail. Take the reader to the switch.
+    if (e.detail === 0) document.querySelector('#tooltip .tooltip-kinds [aria-pressed="true"]')?.focus();
   });
   container.addEventListener('keydown', event => {
     if (event.key !== 'Enter' && event.key !== ' ') return;
@@ -9081,6 +9151,43 @@ function _ensureSpanClickDelegation(container) {
     showPropertyTooltip(event, event.target);
     document.querySelector('#tooltip.visible select')?.focus();
   });
+}
+
+const NESTED_TAG_KINDS = [
+  { name: 'Property', selector: '.property-span', show: (event, el) => showPropertyTooltip(event, el) },
+  { name: 'Individual', selector: '.individual-span', show: (event, el) => showIndividualTooltip(event, el) },
+  { name: 'Concept', selector: '.annotation-span', show: (event, el) => showTooltip(event, el) },
+];
+
+// The same words can carry a concept, an individual, and a property, each drawn inside
+// the next. A click opens the innermost one, so its popover offers the others.
+function addNestedTagSwitch(target, shown) {
+  const tooltip = document.getElementById('tooltip');
+  if (isReviewSet() || !tooltip.classList.contains('visible')) return;
+  const kinds = NESTED_TAG_KINDS
+    .map(kind => ({ kind, el: target.closest(kind.selector) }))
+    .filter(({ el }) => el && !el.matches('.layer-off, .ann-hidden'));
+  if (kinds.length < 2) return;
+  const row = document.createElement('div');
+  row.className = 'tooltip-kinds';
+  row.setAttribute('role', 'group');
+  row.setAttribute('aria-label', 'Tags on these words');
+  for (const { kind, el } of kinds.reverse()) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'tooltip-dismiss-btn';
+    button.textContent = kind.name;
+    button.setAttribute('aria-pressed', String(kind === shown));
+    button.addEventListener('click', event => {
+      event.stopPropagation();
+      if (kind === shown) return;
+      kind.show(event, el);
+      addNestedTagSwitch(target, kind);
+      tooltip.querySelector('.tooltip-kinds [aria-pressed="true"]')?.focus();
+    });
+    row.append(button);
+  }
+  tooltip.prepend(row);
 }
 
 /** Count unique pipeline stages that created or confirmed this annotation (from lineage). */
@@ -9093,7 +9200,14 @@ function _countConfirmingStages(ann) {
   return stages.size;
 }
 
-function _buildAnnotationSpan(ann, innerHtml, rawInner, allCoveringAnns, segment) {
+// A tag's name replaces its words for a screen reader, so it starts with the words themselves.
+// Where tags overlap, a tag is drawn in pieces, and each piece names only its own words.
+function tagName(words, label) {
+  const read = (words || '').replace(/\s+/g, ' ').trim();
+  return !read || read.toLowerCase() === label.toLowerCase() ? label : `${read}: ${label}`;
+}
+
+function _buildAnnotationSpan(ann, innerHtml, words, allCoveringAnns, segment) {
   const c = ann.concepts[0];
   const branch = (c.branches && c.branches.length > 0) ? c.branches[0] : (c.branch || '');
   const state = overlapSpanState(ann, allCoveringAnns);
@@ -9145,7 +9259,7 @@ function _buildAnnotationSpan(ann, innerHtml, rawInner, allCoveringAnns, segment
   const regionConcept = [...multiAnns].sort((a, b) => (a.span.end - a.span.start) - (b.span.end - b.span.start))[0]?.concepts?.[0];
   const regions = [...new Set(multiAnns.map(a => regionName(a.concepts?.[0])).filter(Boolean))];
   const regionAttrs = regions.length ? ` data-region="${escapeAttr(regionConcept.region)}" data-drifted="${!!regionConcept.drifted}" data-region-glyph="${regionGlyph(regionConcept)}" aria-label="${escapeAttr(regions.join('; ') + ': ' + (c.folio_label || c.concept_text || ''))}"` : '';
-  const labelAttr = regions.length ? '' : ` aria-label="${escapeAttr(c.folio_label || c.concept_text || 'Concept tag')}"`;
+  const labelAttr = regions.length ? '' : ` aria-label="${escapeAttr(tagName(words, c.folio_label || c.concept_text || 'Concept tag'))}"`;
   const extraCls = multiCount >= 2 ? ' multi-branch' : '';
   return `<span class="annotation-span${extraCls}" tabindex="0" role="button" aria-haspopup="dialog" ${dataAttrs}${segmentAttr}${regionAttrs}${labelAttr}${confStyle ? ` style="${confStyle}"` : ''}>${innerHtml}</span>`;
 }
@@ -9156,7 +9270,7 @@ function overlapSpanState(primary, tags = []) {
     && tags.some(tag => tag.state !== 'rejected') ? '' : state;
 }
 
-function _buildPropertySpan(prop, innerHtml, covering = []) {
+function _buildPropertySpan(prop, innerHtml, words, covering = []) {
   const confVal = typeof prop.confidence === 'number' ? (prop.confidence > 1 ? prop.confidence / 100 : prop.confidence) : 1;
   const confTier = confVal < 0.5 ? 'low' : confVal < 0.8 ? 'mid' : 'high';
   const dataAttrs = [
@@ -9172,11 +9286,11 @@ function _buildPropertySpan(prop, innerHtml, covering = []) {
   ].join(' ');
   const ids = covering.length > 1 ? ` data-prop-ids="${escapeAttr(JSON.stringify(covering.map(tag => tag.id)))}"
     role="button" aria-haspopup="dialog" aria-label="Property tag" tabindex="0"`
-    : ` role="button" tabindex="0" data-key-click aria-haspopup="dialog" aria-label="${escapeAttr(prop.folio_label || prop.property_text || 'Tag')}, property"`;
+    : ` role="button" tabindex="0" data-key-click aria-haspopup="dialog" aria-label="${escapeAttr(tagName(words, prop.folio_label || prop.property_text || 'Tag'))}, property"`;
   return `<span class="property-span" ${dataAttrs}${ids}>${innerHtml}</span>`;
 }
 
-function _buildIndividualSpan(ind, innerHtml, allCoveringInds) {
+function _buildIndividualSpan(ind, innerHtml, words, allCoveringInds) {
   const confVal = typeof ind.confidence === 'number' ? (ind.confidence > 1 ? ind.confidence / 100 : ind.confidence) : 1;
   const confTier = confVal < 0.5 ? 'low' : confVal < 0.8 ? 'mid' : 'high';
   const primary = primaryIndividualClass(ind);
@@ -9215,7 +9329,7 @@ function _buildIndividualSpan(ind, innerHtml, allCoveringInds) {
     confStyle += `--multi-ind-dots:${indColors.join(',')};`;
   }
   const extraCls = multiCount >= 2 ? ' multi-individual' : '';
-  return `<span class="individual-span${extraCls}" role="button" tabindex="0" data-key-click aria-haspopup="dialog" aria-label="${escapeAttr(ind.name || 'Tag')}, individual" ${dataAttrs}${confStyle ? ` style="${confStyle}"` : ''}>${innerHtml}</span>`;
+  return `<span class="individual-span${extraCls}" role="button" tabindex="0" data-key-click aria-haspopup="dialog" aria-label="${escapeAttr(tagName(words, ind.name || 'Tag'))}, individual" ${dataAttrs}${confStyle ? ` style="${confStyle}"` : ''}>${innerHtml}</span>`;
 }
 
 function showIndividualTooltip(event, el) {
@@ -11401,6 +11515,10 @@ function toggleAlternatives(annId) {
   }
 }
 
+function focusAlternatives() {
+  document.querySelector('.hierarchy-alts-toggle')?.focus({ preventScroll: true });
+}
+
 async function promoteConcept(annId, conceptIndex) {
   if (!annId || !currentJobId || isReviewSet()) return;
   const jobId = currentJobId;
@@ -11409,6 +11527,7 @@ async function promoteConcept(annId, conceptIndex) {
   const oldPrimaryIri = annData.concepts[0] ? annData.concepts[0].folio_iri : null;
   const oldPrimaryLabel = annData.concepts[0] ? annData.concepts[0].folio_label : null;
   const promotedLabel = annData.concepts[conceptIndex] ? annData.concepts[conceptIndex].folio_label : null;
+  const fromRow = document.activeElement?.matches('[data-hierarchy-promote]');
 
   try {
     const resp = await fetch(`${API}/enrich/${jobId}/annotations/${encodeURIComponent(annId)}/promote`, {
@@ -11430,7 +11549,10 @@ async function promoteConcept(annId, conceptIndex) {
       const newIdent = newAnn.concepts[0].folio_iri || null;
       if (newIdent) {
         delete _conceptDetailCache[newIdent]; // force fresh fetch
-        loadConceptDetail(newIdent, annId);
+        await loadConceptDetail(newIdent, annId);
+        if (currentJobId !== jobId) return;
+        // The chosen row is gone. Its neighbor takes the focus, and gets it back after the dialog.
+        if (fromRow && document.activeElement === document.body) focusAlternatives();
       }
     }
 
@@ -11951,7 +12073,11 @@ function renderAncestryTree(detail) {
     html += renderSingleAncestryTree(detail, annData);
   }
 
+  // The redraw replaces a focused control, so move the focus to its new copy.
+  const focused = container.contains(document.activeElement) ? document.activeElement : null;
   container.innerHTML = html;
+  if (focused?.matches('.hierarchy-alts-toggle')) focusAlternatives();
+  else if (focused?.dataset.ancestryToggle) container.querySelector(`[data-ancestry-toggle="${CSS.escape(focused.dataset.ancestryToggle)}"]`)?.focus({ preventScroll: true });
   if (annData && !isReviewSet()) container.onclick = event => {
     const swap = event.target.closest('[data-hierarchy-promote]');
     if (!swap) return;
@@ -12306,7 +12432,7 @@ function renderConceptLeaf(node, concept) {
   } else {
     // Alternative: hollow bullet, muted, outline badge, hover-reveal promote icon
     const writable = !isReviewSet();
-    const target = writable ? ` data-hierarchy-promote="${concept.conceptIndex}" title="Click to promote to primary"`
+    const target = writable ? ` role="button" tabindex="0" data-key-click aria-label="Use ${escapeAttr(node.label)} instead" data-hierarchy-promote="${concept.conceptIndex}" title="Use this concept instead"`
       : ` data-annotation-target="${escapeAttr(_currentDetailAnnId)}"`;
     html += `<div class="ancestry-node alt-node"${target}>`;
     html += `<span class="ancestry-toggle-spacer"></span>`;
@@ -13410,6 +13536,7 @@ async function layoutAndRender() {
 function renderGraph(elkResult, data) {
   const container = document.getElementById('graphNodesContainer');
   const svg = document.getElementById('graphEdgesSvg');
+  const focusedId = container.contains(document.activeElement) ? document.activeElement.dataset.iriHash : null;
   container.innerHTML = '';
   svg.innerHTML = '';
   _graphNodePositions = {};
@@ -13444,6 +13571,8 @@ function renderGraph(elkResult, data) {
     div.style.width = elkNode.width + 'px';
     div.style.height = elkNode.height + 'px';
     div.dataset.iriHash = elkNode.id;
+    div.setAttribute('role', 'button');
+    div.tabIndex = -1;
     div.title = nd.definition || nd.label;
 
     const span = document.createElement('span');
@@ -13465,10 +13594,14 @@ function renderGraph(elkResult, data) {
       div.appendChild(countSpan);
     }
 
-    div.addEventListener('click', () => handleGraphNodeClick(elkNode.id));
-    div.addEventListener('dblclick', (e) => { e.stopPropagation(); handleGraphNodeDblClick(elkNode.id); });
     container.appendChild(div);
   });
+
+  // The graph is one Tab stop. Arrow keys move it, and it survives a redraw.
+  const nodes = [...container.children];
+  const stop = nodes.find(node => node.dataset.iriHash === focusedId) || container.querySelector('.focus') || nodes[0];
+  if (stop) stop.tabIndex = 0;
+  if (focusedId) stop?.focus({ preventScroll: true });
 
   // Render edges
   const edgeMap = {};
@@ -13747,8 +13880,31 @@ async function handleGraphNodeClick(iriHash) {
   }
 }
 
+// The first click of two expands its concept, and the redraw can move another one, or
+// nothing, under the second. So listen on the viewport, and act on the concept clicked first.
+// A redraw during the second click also stops the dblclick event, so its press is enough.
+let _graphClickedId = null;
+function _moveToClickedConcept() {
+  const id = _graphClickedId;
+  _graphClickedId = null;
+  if (id) handleGraphNodeDblClick(id);
+}
+document.getElementById('graphViewport').addEventListener('mousedown', event => {
+  if (event.detail === 2) _moveToClickedConcept();
+});
+document.getElementById('graphViewport').addEventListener('click', event => {
+  if (event.detail > 1) return;  // part of a double-click
+  _graphClickedId = event.target.closest('.graph-node')?.dataset.iriHash ?? null;
+  if (_graphClickedId) void handleGraphNodeClick(_graphClickedId);
+});
+document.getElementById('graphViewport').addEventListener('dblclick', _moveToClickedConcept);
+
+// Its details load behind this dialog, so show the move here too. Opening the graph
+// drops the expansion that the first of the two clicks asked for.
 function handleGraphNodeDblClick(iriHash) {
-  loadConceptDetail(_graphNodeIri(iriHash));
+  const iri = _graphNodeIri(iriHash);
+  loadConceptDetail(iri);
+  void openGraphModal(iri);
 }
 
 function mergeGraphData(extra) {
@@ -13794,7 +13950,63 @@ function fitGraph() {
   _graphTransform.y = vpH / 2 - cy * scale;
   applyGraphTransform(true);
   setTimeout(renderMinimap, 400);
+  revealFocusedGraphNode();
 }
+
+// Bring the keyboard's node into view, large enough to read.
+function revealFocusedGraphNode() {
+  const node = document.querySelector('.graph-node:focus-visible');
+  const at = node && _graphNodePositions[node.dataset.iriHash];
+  if (!at) return;
+  const vp = document.getElementById('graphViewport');
+  const scale = Math.max(_graphTransform.scale, 0.7);
+  const left = at.x * scale + _graphTransform.x;
+  const top = at.y * scale + _graphTransform.y;
+  const inside = left >= 0 && top >= 0 && left + at.w * scale <= vp.clientWidth && top + at.h * scale <= vp.clientHeight;
+  if (scale === _graphTransform.scale && inside) return;
+  _graphTransform.scale = scale;
+  _graphTransform.x = vp.clientWidth / 2 - (at.x + at.w / 2) * scale;
+  _graphTransform.y = vp.clientHeight / 2 - (at.y + at.h / 2) * scale;
+  applyGraphTransform(true);
+  setTimeout(renderMinimap, 400);
+}
+
+// The nearest node that way, preferring one straight ahead.
+function nextGraphNode(id, key) {
+  const middle = ({ x, y, w, h }) => ({ x: x + w / 2, y: y + h / 2 });
+  const from = middle(_graphNodePositions[id]);
+  const sign = key === 'ArrowRight' || key === 'ArrowDown' ? 1 : -1;
+  const [along, across] = key === 'ArrowLeft' || key === 'ArrowRight' ? ['x', 'y'] : ['y', 'x'];
+  let best = null;
+  for (const [other, position] of Object.entries(_graphNodePositions)) {
+    const to = middle(position);
+    const ahead = (to[along] - from[along]) * sign;
+    const cost = ahead + 2 * Math.abs(to[across] - from[across]);
+    if (ahead > 1 && (!best || cost < best.cost)) best = { id: other, cost };
+  }
+  return best?.id;
+}
+
+document.getElementById('graphNodesContainer').addEventListener('focusin', event => {
+  // A mouse can focus any node, so move the one Tab stop to it.
+  for (const node of event.currentTarget.children) node.tabIndex = node === event.target ? 0 : -1;
+  revealFocusedGraphNode();
+});
+document.getElementById('graphNodesContainer').addEventListener('keydown', event => {
+  const node = event.target.closest('.graph-node');
+  if (!node) return;
+  const id = node.dataset.iriHash;
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    if (event.shiftKey) handleGraphNodeDblClick(id);
+    else void handleGraphNodeClick(id);
+  } else if (/^Arrow/.test(event.key)) {
+    event.preventDefault();
+    const next = nextGraphNode(id, event.key);
+    const target = next && [...node.parentElement.children].find(other => other.dataset.iriHash === next);
+    target?.focus({ preventScroll: true });
+  }
+});
 
 async function toggleGraphDirection() {
   _graphDirection = _graphDirection === 'TB' ? 'LR' : 'TB';
@@ -16481,8 +16693,8 @@ async function downloadExport(path, filename, verdict = false) {
       return;
     }
     if (!r.ok) {
-      const err = await r.json().catch(() => ({ detail: r.statusText }));
-      throw new Error(err.detail || 'Export failed');
+      const err = await r.json().catch(() => ({}));
+      throw new Error(err.detail || `the server answered ${r.status}. Try again in a minute.`);
     }
     const blob = await r.blob();
     if (job) {
@@ -16519,7 +16731,7 @@ async function downloadExport(path, filename, verdict = false) {
   } catch (e) {
     if (!stillDisplayed()) discarded();
     else if (job) setReviewQueueNotice(e.message ? `Export failed: ${e.message}` : 'Export failed. Try again.');
-    else alert(`Export failed: ${e.message}`);
+    else alert(`Export failed: ${e instanceof TypeError ? 'the server could not be reached. Check your connection, then try again.' : e.message}`);
   } finally {
     release();
   }
