@@ -37,6 +37,7 @@ from app.services.proposition.source import (
     validate_source_uri,
 )
 from app.services.streaming.sse import job_event_stream
+from app.storage.job_json import dump_job
 from app.storage.job_store import JobStore
 
 logger = logging.getLogger(__name__)
@@ -292,7 +293,7 @@ class JobResponse(Job):
 def _job_response_json(job: Job, capability: ReviewCapability | None) -> str:
     payload = JobResponse.model_validate(job, from_attributes=True)
     payload.review_capability = capability
-    return payload.model_dump_json()
+    return dump_job(payload)
 
 
 @router.get("/{job_id}", response_model=JobResponse)

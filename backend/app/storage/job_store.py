@@ -24,6 +24,7 @@ except ImportError:  # Windows
 from app.config import settings
 from app.models.annotation import Annotation, StageEvent
 from app.models.job import Job, ReviewOperation
+from app.storage.job_json import dump_job, parse_job
 
 logger = logging.getLogger(__name__)
 
@@ -192,7 +193,7 @@ class JobStore:
         with _job_lock(path):
             self._merge_post_job(job)
             self._merge_tag_edits(job)
-            _write_job_atomically(path, job.model_dump_json(indent=2))
+            _write_job_atomically(path, dump_job(job, indent=2))
 
     async def save_if_absent(self, job: Job) -> bool:
         """Publish a complete seed file without replacing an existing job."""
@@ -201,7 +202,7 @@ class JobStore:
             if path.exists():
                 return False
             try:
-                _write_job_atomically(path, job.model_dump_json(indent=2), overwrite=False)
+                _write_job_atomically(path, dump_job(job, indent=2), overwrite=False)
             except FileExistsError:
                 return False
         return True
@@ -251,7 +252,7 @@ class JobStore:
             data = path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return None
-        return Job.model_validate_json(data)
+        return parse_job(data)
 
     async def load(self, job_id: UUID) -> Job | None:
         """Return a copy of the job for a caller that changes it and saves it.
@@ -311,7 +312,7 @@ class JobStore:
                     job.review_export_revision += 1
                 self._merge_post_job(job)
                 self._merge_tag_edits(job)
-                _write_job_atomically(path, job.model_dump_json(indent=2))
+                _write_job_atomically(path, dump_job(job, indent=2))
             return job
 
     async def settle_review_operation(
@@ -358,7 +359,7 @@ class JobStore:
                         if key in retired.result
                     }
                 job.retired_review_operations[oldest] = retired
-            _write_job_atomically(path, job.model_dump_json(indent=2))
+            _write_job_atomically(path, dump_job(job, indent=2))
             if after_commit is not None:
                 after_commit()
             return operation
