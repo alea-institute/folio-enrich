@@ -258,6 +258,7 @@
     --branch-standards-compatibility: #8b8fa3;
     --branch-status: #e8a54c;
     --branch-system-identifiers: #8b8fa3;
+    --branch-lightness: 72%;
     --branch-default: #8b8fa3;
   }
 
@@ -382,6 +383,7 @@
     --branch-standards-compatibility: #4a5a6a;
     --branch-status: #864a08;
     --branch-system-identifiers: #3d4d5a;
+    --branch-lightness: 30%;
     --branch-default: #5c6070;
   }
 
@@ -502,6 +504,7 @@
     --branch-standards-compatibility: #8b8fa3;
     --branch-status: #e8a54c;
     --branch-system-identifiers: #8b8fa3;
+    --branch-lightness: 72%;
     --branch-default: #8b8fa3;
   }
 
@@ -589,6 +592,7 @@
     --branch-standards-compatibility: #4a5a6a;
     --branch-status: #864a08;
     --branch-system-identifiers: #3d4d5a;
+    --branch-lightness: 30%;
     --branch-default: #5c6070;
   }
 
@@ -5207,21 +5211,23 @@ function branchSlug(displayName) {
 }
 
 // Deterministic color for branch names without a dedicated --branch-* CSS var
-// (e.g. Canon branches / overflow). djb2 hash → hue; S/L matches the backend
-// palette (60%/42%) so live and exported colors stay visually consistent.
+// (e.g. Canon branches / overflow). djb2 hash → hue, as in the backend palette, so
+// live and exported colors match in hue. Lightness follows the panel, to stay readable.
 function stableBranchColor(name) {
   let hash = 5381;
   for (let i = 0; i < name.length; i++) {
     hash = ((hash << 5) + hash + name.charCodeAt(i)) | 0;
   }
   const hue = ((hash % 360) + 360) % 360;
-  return `hsl(${hue}, 60%, 42%)`;
+  return `hsl(${hue} 60% var(--branch-lightness))`;
 }
 
+// Returns a reference, not a value: the mixed theme gives light and dark panels different
+// colors, and a color already on the page must follow a change of theme.
 function getBranchColor(displayName) {
-  if (!displayName) return getThemeColor('branch-default') || '#8b8fa3';
-  return getThemeColor('branch-' + branchSlug(displayName))
-    || stableBranchColor(displayName);
+  if (!displayName) return 'var(--branch-default)';
+  const token = 'branch-' + branchSlug(displayName);
+  return getThemeColor(token) ? `var(--${token})` : stableBranchColor(displayName);
 }
 
 function setTheme(theme) {
@@ -9174,10 +9180,10 @@ function showIndividualTooltip(event, el) {
     const clColor = getBranchColor(clBranch);
     const annId = cl.annotation_id || '';
     const linkTarget = annId ? `data-annotation-target="${escapeAttr(annId)}"` : '';
-    badgeLine = `<div class="tooltip-branch" style="color:${clColor};background:${clColor}18${annId ? ';cursor:pointer' : ''}" ${linkTarget}>${escapeHtml(label)}</div>`;
+    badgeLine = `<div class="tooltip-branch" style="color:${clColor};background:color-mix(in srgb, ${clColor} 9%, transparent)${annId ? ';cursor:pointer' : ''}" ${linkTarget}>${escapeHtml(label)}</div>`;
   } else {
     const badgeColor = indType === 'legal_citation' ? 'var(--individual-citation)' : 'var(--individual-entity)';
-    badgeLine = `<div class="tooltip-branch" style="color:${badgeColor};background:${badgeColor}18">${isReviewSet() ? 'No class' : typeBadge}</div>`;
+    badgeLine = `<div class="tooltip-branch" style="color:${badgeColor};background:color-mix(in srgb, ${badgeColor} 9%, transparent)">${isReviewSet() ? 'No class' : typeBadge}</div>`;
   }
 
   tooltip.innerHTML = `
@@ -10034,7 +10040,7 @@ function showTooltip(event, el) {
     : '';
 
   const branchBadge = branch
-    ? `<div class="tooltip-branch" style="color:${branchColor};background:${branchColor}18">${escapeHtml(branch)}</div>`
+    ? `<div class="tooltip-branch" style="color:${branchColor};background:color-mix(in srgb, ${branchColor} 9%, transparent)">${escapeHtml(branch)}</div>`
     : '';
 
   // Build "matched as" line when rdfs:label differs from document text
@@ -10216,8 +10222,8 @@ function _showMultiBranchOverlay(tooltip, el, annIds) {
     // Always show a pill badge: label + branch badge when branch exists, label AS badge when not
     const pillLabelHtml = ab
       ? `<div class="multi-pill-label">${escapeHtml(conceptLabel)}</div>${pillMatchedAs}
-         <div class="multi-pill-branch" style="color:${aColor};background:${aColor}18">${escapeHtml(ab)}</div>`
-      : `<div class="multi-pill-branch" style="color:${aColor};background:${aColor}18">${escapeHtml(conceptLabel)}</div>${pillMatchedAs}`;
+         <div class="multi-pill-branch" style="color:${aColor};background:color-mix(in srgb, ${aColor} 9%, transparent)">${escapeHtml(ab)}</div>`
+      : `<div class="multi-pill-branch" style="color:${aColor};background:color-mix(in srgb, ${aColor} 9%, transparent)">${escapeHtml(conceptLabel)}</div>${pillMatchedAs}`;
 
     const aConfTier = aConf >= 80 ? 'conf-high' : aConf >= 50 ? 'conf-mid' : 'conf-low';
     // Count confirming stages: prefer dedup merge count, fall back to lineage
@@ -10373,8 +10379,8 @@ function _showIndividualMultiClassOverlay(tooltip, el, ind, uniqueLinks, name, c
     // Always show a pill badge: label + branch badge when branch exists, label AS badge when not
     const pillLabelHtml = branch
       ? `<div class="multi-pill-label">${escapeHtml(label)}</div>
-         <div class="multi-pill-branch" style="color:${color};background:${color}18">${escapeHtml(branch)}</div>`
-      : `<div class="multi-pill-branch" style="color:${color};background:${color}18">${escapeHtml(label)}</div>`;
+         <div class="multi-pill-branch" style="color:${color};background:color-mix(in srgb, ${color} 9%, transparent)">${escapeHtml(branch)}</div>`
+      : `<div class="multi-pill-branch" style="color:${color};background:color-mix(in srgb, ${color} 9%, transparent)">${escapeHtml(label)}</div>`;
 
     pillsHtml += `
       <div class="multi-pill" style="border-color:${color};cursor:pointer" ${navAction}>
@@ -10442,7 +10448,7 @@ function _showIndividualMultiOverlay(tooltip, el, indIds) {
         const cl = iData.class_links.find(c => c.folio_label === lbl);
         const branch = cl?.branch || '';
         const bColor = getBranchColor(branch);
-        return `<div class="multi-pill-branch" style="color:${bColor};background:${bColor}18;font-size:9px;padding:1px 5px">${escapeHtml(lbl)}</div>`;
+        return `<div class="multi-pill-branch" style="color:${bColor};background:color-mix(in srgb, ${bColor} 9%, transparent);font-size:9px;padding:1px 5px">${escapeHtml(lbl)}</div>`;
       }).join('');
     }
 
@@ -10452,7 +10458,7 @@ function _showIndividualMultiOverlay(tooltip, el, indIds) {
     pillsHtml += `
       <div class="multi-pill" style="border-color:${color};cursor:pointer" data-pill-idx="${i}">
         <div class="multi-pill-label">${escapeHtml(iName)}</div>
-        <div class="multi-pill-branch" style="color:${color};background:${color}18">${typeBadge}</div>
+        <div class="multi-pill-branch" style="color:${color};background:color-mix(in srgb, ${color} 9%, transparent)">${typeBadge}</div>
         ${isReviewSet() ? `<div class="status-chip">${reviewVerdictLabel(iData)}</div>` : ''}
         ${classHtml}
         <div class="multi-pill-conf ${iConfTier}">${iConf.toFixed(0)}%</div>
@@ -11738,7 +11744,7 @@ function renderSingleAncestryTree(detail, annData) {
   const isRootCollapsed = !!_ancestryCollapsed[rootKey];
 
   let html = '<div class="ancestry-tree">';
-  html += `<div class="ancestry-branch-header" style="border-left-color:${branchColor};background:${branchColor}15;color:${branchColor}">`;
+  html += `<div class="ancestry-branch-header" style="border-left-color:${branchColor};background:color-mix(in srgb, ${branchColor} 8%, transparent);color:${branchColor}">`;
   html += `<button class="ancestry-toggle" style="color:${branchColor}" data-ancestry-toggle="${escapeAttr(rootKey)}">${isRootCollapsed ? '\u25B6' : '\u25BC'}</button>`;
   html += `<span>${escapeHtml(root.label).toUpperCase()}</span>`;
   html += '</div>';
@@ -11765,7 +11771,7 @@ function renderSingleAncestryNodes(nodes, startIdx, detail, branchColor, confPct
   if (isCurrent) {
     const confBg = confPct != null ? (confPct >= 80 ? 'var(--conf-high-bg)' : confPct >= 50 ? 'var(--conf-mid-bg)' : 'var(--conf-low-bg)') : '';
     const confFg = confPct != null ? (confPct >= 80 ? 'var(--conf-high)' : confPct >= 50 ? 'var(--conf-mid)' : 'var(--conf-low)') : '';
-    html += `<div class="ancestry-node current" style="--current-node-accent:${branchColor};--current-node-bg:${branchColor}10"${detailReviewTarget()}>`;
+    html += `<div class="ancestry-node current" style="--current-node-accent:${branchColor};--current-node-bg:color-mix(in srgb, ${branchColor} 6%, transparent)"${detailReviewTarget()}>`;
     html += `<span class="ancestry-toggle-spacer"></span>`;
     html += `<span class="ancestry-bullet-char" style="color:${branchColor}">\u25CF</span>`;
     html += `<span>${escapeHtml(entry.label)}</span>`;
@@ -11854,7 +11860,7 @@ function renderMultiParentTree(detail, annData) {
     const rootKey = `mp::${branchIriHash}`;
     const isCollapsed = !!_ancestryCollapsed[rootKey];
 
-    html += `<div class="ancestry-branch-header" style="border-left-color:${branch.color};background:${branch.color}15;color:${branch.color}">`;
+    html += `<div class="ancestry-branch-header" style="border-left-color:${branch.color};background:color-mix(in srgb, ${branch.color} 8%, transparent);color:${branch.color}">`;
     html += `<button class="ancestry-toggle" style="color:${branch.color}" data-ancestry-toggle="${escapeAttr(rootKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
     html += `<span>${escapeHtml(branch.label).toUpperCase()}</span>`;
     html += '</div>';
@@ -11881,7 +11887,7 @@ function renderMultiParentNodes(children, parentKey, branchColor, confPct) {
       // Render current concept leaf
       const confBg = confPct != null ? (confPct >= 80 ? 'var(--conf-high-bg)' : confPct >= 50 ? 'var(--conf-mid-bg)' : 'var(--conf-low-bg)') : '';
       const confFg = confPct != null ? (confPct >= 80 ? 'var(--conf-high)' : confPct >= 50 ? 'var(--conf-mid)' : 'var(--conf-low)') : '';
-      html += `<div class="ancestry-node current" style="--current-node-accent:${branchColor};--current-node-bg:${branchColor}10"${detailReviewTarget()}>`;
+      html += `<div class="ancestry-node current" style="--current-node-accent:${branchColor};--current-node-bg:color-mix(in srgb, ${branchColor} 6%, transparent)"${detailReviewTarget()}>`;
       html += `<span class="ancestry-toggle-spacer"></span>`;
       html += `<span class="ancestry-bullet-char" style="color:${branchColor}">\u25CF</span>`;
       html += `<span>${escapeHtml(node.label)}</span>`;
@@ -11991,7 +11997,7 @@ function renderMergedAncestryTree(primaryDetail, annData) {
     const rootKey = `mt::${branchIriHash}`;
     const isCollapsed = !!_ancestryCollapsed[rootKey];
 
-    html += `<div class="ancestry-branch-header" style="border-left-color:${branch.color};background:${branch.color}15;color:${branch.color}">`;
+    html += `<div class="ancestry-branch-header" style="border-left-color:${branch.color};background:color-mix(in srgb, ${branch.color} 8%, transparent);color:${branch.color}">`;
     html += `<button class="ancestry-toggle" style="color:${branch.color}" data-ancestry-toggle="${escapeAttr(rootKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
     html += `<span>${escapeHtml(branch.label).toUpperCase()}</span>`;
     if (branch.conceptCount > 1) {
@@ -12056,7 +12062,7 @@ function renderConceptLeaf(node, concept) {
   let html = '';
   if (concept.isPrimary) {
     // Primary: filled bullet, bold, solid badge, highlighted row (branch-tinted)
-    html += `<div class="ancestry-node current" style="--current-node-accent:${concept.branchColor};--current-node-bg:${concept.branchColor}10"${detailReviewTarget()}>`;
+    html += `<div class="ancestry-node current" style="--current-node-accent:${concept.branchColor};--current-node-bg:color-mix(in srgb, ${concept.branchColor} 6%, transparent)"${detailReviewTarget()}>`;
     html += `<span class="ancestry-toggle-spacer"></span>`;
     html += `<span class="ancestry-bullet-char" style="color:${concept.branchColor}">\u25CF</span>`;
     html += `<span>${escapeHtml(node.label)}</span>`;
@@ -12334,7 +12340,7 @@ function renderConceptsTabTree(treeData) {
     const rootKey = `ct::${branchIriHash}`;
     const isCollapsed = !!_conceptsTabCollapsed[rootKey];
 
-    html += `<div class="ancestry-branch-header" style="border-left-color:${branch.color};background:${branch.color}15;color:${branch.color}">`;
+    html += `<div class="ancestry-branch-header" style="border-left-color:${branch.color};background:color-mix(in srgb, ${branch.color} 8%, transparent);color:${branch.color}">`;
     html += `<button class="ancestry-toggle" style="color:${branch.color}" data-concepts-toggle="${escapeAttr(rootKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
     html += `<span>${escapeHtml(branch.label).toUpperCase()}</span>`;
     html += `<span class="ancestry-branch-count">(${branch.conceptCount})</span>`;
@@ -12371,7 +12377,7 @@ function renderConceptsTabNodes(children, parentKey) {
 
       const target = isReviewSet() ? `data-annotation-target="${escapeAttr(info.annotationId)}"`
         : `data-concept-target="${escapeAttr(node.iri || iriHash)}"`;
-      html += `<div class="ancestry-node current clickable" style="--current-node-accent:${branchColor};--current-node-bg:${branchColor}10" ${target}>`;
+      html += `<div class="ancestry-node current clickable" style="--current-node-accent:${branchColor};--current-node-bg:color-mix(in srgb, ${branchColor} 6%, transparent)" ${target}>`;
       if (hasChildren || hasIndividuals) {
         html += `<button class="ancestry-toggle" data-concepts-toggle="${escapeAttr(nodeKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
       } else {
@@ -12811,7 +12817,7 @@ function _buildDagSvg(detail, showSiblings, showChildren) {
       const isFocus = item.type === 'focus';
       const isMore = item.type === 'more';
       const fill = isFocus ? branchColor : 'var(--surface)';
-      const textColor = isFocus ? 'var(--white)' : isMore ? 'var(--text-dim)' : 'var(--text)';
+      const textColor = isFocus ? 'var(--bg)' : isMore ? 'var(--text-dim)' : 'var(--text)';
       const stroke = isFocus ? branchColor : 'var(--border)';
       const clickable = !isFocus && !isMore && item.iri_hash;
       const linkTarget = clickable ? ` data-concept-target="${escapeAttr(item.iri || item.iri_hash)}" style="cursor:pointer"` : '';
