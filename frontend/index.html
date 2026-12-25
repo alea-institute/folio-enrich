@@ -2038,6 +2038,9 @@
     border-color: var(--red); background: var(--feedback-negative-bg); color: var(--red);
   }
   .concept-tooltip .tooltip-dismiss-btn svg { flex-shrink: 0; }
+  .concept-tooltip .tooltip-kinds { display: flex; gap: 4px; margin-bottom: 6px; }
+  .concept-tooltip .tooltip-kinds .tooltip-dismiss-btn:hover { border-color: var(--accent); background: var(--surface2); color: var(--text); }
+  .concept-tooltip .tooltip-kinds .tooltip-dismiss-btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
   /* Restore variant — green tint */
   .concept-tooltip .tooltip-dismiss-btn.is-rejected {
     border-color: var(--green); background: var(--feedback-positive-bg); color: var(--conf-high);
@@ -9037,12 +9040,13 @@ function _ensureSpanClickDelegation(container) {
   container.addEventListener('click', (e) => {
     // Innermost wins (property → individual → annotation), mirroring the old
     // per-span stopPropagation order for nested spans.
-    const propEl = e.target.closest('.property-span');
-    if (propEl && container.contains(propEl)) { e.stopPropagation(); showPropertyTooltip(e, propEl); return; }
-    const indEl = e.target.closest('.individual-span');
-    if (indEl && container.contains(indEl)) { e.stopPropagation(); showIndividualTooltip(e, indEl); return; }
-    const annEl = e.target.closest('.annotation-span');
-    if (annEl && container.contains(annEl)) { e.stopPropagation(); showTooltip(e, annEl); return; }
+    const kind = NESTED_TAG_KINDS.find(({ selector }) => container.contains(e.target.closest(selector)));
+    if (!kind) return;
+    e.stopPropagation();
+    kind.show(e, e.target.closest(kind.selector));
+    addNestedTagSwitch(e.target, kind);
+    // A click made with the keyboard reports no detail. Take the reader to the switch.
+    if (e.detail === 0) document.querySelector('#tooltip .tooltip-kinds [aria-pressed="true"]')?.focus();
   });
   container.addEventListener('keydown', event => {
     if (event.key !== 'Enter' && event.key !== ' ') return;
@@ -9051,6 +9055,43 @@ function _ensureSpanClickDelegation(container) {
     showPropertyTooltip(event, event.target);
     document.querySelector('#tooltip.visible select')?.focus();
   });
+}
+
+const NESTED_TAG_KINDS = [
+  { name: 'Property', selector: '.property-span', show: (event, el) => showPropertyTooltip(event, el) },
+  { name: 'Individual', selector: '.individual-span', show: (event, el) => showIndividualTooltip(event, el) },
+  { name: 'Concept', selector: '.annotation-span', show: (event, el) => showTooltip(event, el) },
+];
+
+// The same words can carry a concept, an individual, and a property, each drawn inside
+// the next. A click opens the innermost one, so its popover offers the others.
+function addNestedTagSwitch(target, shown) {
+  const tooltip = document.getElementById('tooltip');
+  if (isReviewSet() || !tooltip.classList.contains('visible')) return;
+  const kinds = NESTED_TAG_KINDS
+    .map(kind => ({ kind, el: target.closest(kind.selector) }))
+    .filter(({ el }) => el && !el.matches('.layer-off, .ann-hidden'));
+  if (kinds.length < 2) return;
+  const row = document.createElement('div');
+  row.className = 'tooltip-kinds';
+  row.setAttribute('role', 'group');
+  row.setAttribute('aria-label', 'Tags on these words');
+  for (const { kind, el } of kinds.reverse()) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'tooltip-dismiss-btn';
+    button.textContent = kind.name;
+    button.setAttribute('aria-pressed', String(kind === shown));
+    button.addEventListener('click', event => {
+      event.stopPropagation();
+      if (kind === shown) return;
+      kind.show(event, el);
+      addNestedTagSwitch(target, kind);
+      tooltip.querySelector('.tooltip-kinds [aria-pressed="true"]')?.focus();
+    });
+    row.append(button);
+  }
+  tooltip.prepend(row);
 }
 
 /** Count unique pipeline stages that created or confirmed this annotation (from lineage). */
