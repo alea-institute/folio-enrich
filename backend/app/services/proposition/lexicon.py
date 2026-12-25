@@ -54,12 +54,12 @@ REPORTING_VERBS: dict[str, PropositionFrame] = {
 }
 
 
-ARGUENDO_MARKERS: tuple[str, ...] = (
-    "assume, without deciding",
-    "assuming, without deciding",
-    "we assume, arguendo",
-    "assuming arguendo",
-    "even if",
+# The words between "assume" and "that" when a court declines to decide the point:
+# "arguendo", "without deciding", "but do not decide", "for the sake of argument",
+# "for purposes of this appeal". Any other word ends the phrase.
+ARGUENDO_WORDS = frozenset(
+    "arguendo without so deciding holding but do does did not decide only for the "
+    "sake purpose purposes of this argument appeal analysis motion opinion".split()
 )
 
 ARGUENDO_FRAME = PropositionFrame(
