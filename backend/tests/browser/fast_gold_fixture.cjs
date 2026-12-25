@@ -155,6 +155,7 @@ async function run(browser, width) {
       const retry = page.getByRole('button', { name: 'Retry session lookup', exact: true });
       await retry.waitFor();
       assert.match(await page.locator('#propositionSessionStatus').innerText(), /Synthetic pinned lookup failure/);
+      assert.match(page.url(), /gold_session=synthetic-session/, 'a reload can retry the pinned session');
       failPinned = false; await retry.click(); await saved();
       await page.waitForFunction(() => document.getElementById('propositionModeToggle').checked);
       assert.equal(pinnedCalls, 2, 'retry reads the same pinned session');
@@ -184,6 +185,7 @@ async function run(browser, width) {
       await retry.waitFor();
       assert.match(await page.locator('#propositionSessionStatus').innerText(), /Synthetic lookup failure <unsafe>/);
       assert.equal(await page.locator('#propositionSessionStatus unsafe').count(), 0);
+      await page.waitForFunction(() => !location.search.includes('job='));
       assert.equal(creates, 0);
       await capture('error');
       failLookup = false; noSession = true; holdLookup = deferred(); const gate = holdLookup;

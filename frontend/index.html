@@ -5860,7 +5860,9 @@ async function loadJobForTransition(params, { snapshot, keepUrl = false } = {}) 
       if (tab && document.getElementById(`tab-${requestedTab}`)) activateTab(tab, requestedTab);
     }
 
-    if (!propositionSession?.validation_of && propositionSessionRead?.status !== 'error') {
+    // A validation link whose lookup failed keeps its address, so a reload retries that session.
+    const pinnedLookupFailed = pinnedSessionId && propositionSessionRead?.status === 'error';
+    if (!propositionSession?.validation_of && !pinnedLookupFailed) {
       params.delete('job');
       params.delete('tab');
       params.delete('gold_session');
