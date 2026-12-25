@@ -16,6 +16,7 @@ from app.services.entity_ruler.ruler import EntityRulerMatch, FOLIOEntityRuler
 from app.services.entity_ruler.semantic_ruler import SemanticEntityRuler, can_encode
 from app.services.folio.branch_config import get_branch_color
 from app.services.folio.folio_service import FolioService
+from app.services.matching.linewrap import join_wrapped_lines
 from app.services.normalization.normalizer import build_sentence_index, find_sentence_for_span
 
 logger = logging.getLogger(__name__)
@@ -420,7 +421,8 @@ class EntityRulerStage(PipelineStage):
             try:
                 semantic_ruler = SemanticEntityRuler(self._embedding_service)
                 semantic_matches = await asyncio.to_thread(
-                    semantic_ruler.find_semantic_matches, full_text, known_spans
+                    semantic_ruler.find_semantic_matches,
+                    join_wrapped_lines(full_text), known_spans
                 )
             except Exception as e:
                 logger.warning("SemanticEntityRuler skipped for job %s: %s", job.id, e)
@@ -437,7 +439,7 @@ class EntityRulerStage(PipelineStage):
         """Synchronous exact-match pass; runs on a worker thread."""
         self._ensure_patterns_loaded(ontology_id)
         sentence_index = build_sentence_index(full_text)
-        matches = [m for m in self._find_matches(full_text)
+        matches = [m for m in self._find_matches(join_wrapped_lines(full_text))
                    if not _is_roman_enumerator(full_text, m.start_char, m.end_char)]
 
         ruler_concepts = []

@@ -8,7 +8,7 @@ import re
 import tempfile
 from _thread import LockType
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -254,6 +254,12 @@ class JobStore:
             return None
         return parse_job(data)
 
+    def _read_job_in_thread(self, path: Path) -> Job | None:
+        # Windows refuses to replace or delete a file that another thread is
+        # reading, which would fail a save. So a save there waits for the read.
+        with _thread_lock(path) if fcntl is None else nullcontext():
+            return self._read_job(path)
+
     async def load(self, job_id: UUID) -> Job | None:
         """Return a copy of the job for a caller that changes it and saves it.
 
@@ -269,7 +275,7 @@ class JobStore:
 
         Do not save it: another request can change the job in the meantime.
         """
-        return await asyncio.to_thread(self._read_job, self._job_path(job_id))
+        return await asyncio.to_thread(self._read_job_in_thread, self._job_path(job_id))
 
     def exists(self, job_id: UUID) -> bool:
         return self._job_path(job_id).exists()
@@ -295,7 +301,7 @@ class JobStore:
             snapshot = _SNAPSHOTS.get(path)
             if snapshot is not None and snapshot.stamp == stamp:
                 return snapshot
-            job = self._read_job(path)
+            job = self._read_job_in_thread(path)
             if stamp is None or job is None:
                 return None
             snapshot = JobSnapshot(stamp, job)
