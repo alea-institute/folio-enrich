@@ -1314,6 +1314,7 @@
   .graph-node:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
   .graph-key-hint {
     display: none; position: absolute; bottom: 12px; left: 12px; padding: 4px 10px; border-radius: 6px;
+    max-width: calc(100% - 216px); box-sizing: border-box;  /* clear of the minimap */
     background: var(--surface); border: 1px solid var(--border); color: var(--text); font-size: 11px;
   }
   .graph-viewport:has(.graph-node:focus-visible) .graph-key-hint { display: block; }
@@ -13587,7 +13588,11 @@ function nextGraphNode(id, key) {
   return best?.id;
 }
 
-document.getElementById('graphNodesContainer').addEventListener('focusin', revealFocusedGraphNode);
+document.getElementById('graphNodesContainer').addEventListener('focusin', event => {
+  // A mouse can focus any node, so move the one Tab stop to it.
+  for (const node of event.currentTarget.children) node.tabIndex = node === event.target ? 0 : -1;
+  revealFocusedGraphNode();
+});
 document.getElementById('graphNodesContainer').addEventListener('keydown', event => {
   const node = event.target.closest('.graph-node');
   if (!node) return;
@@ -13600,10 +13605,7 @@ document.getElementById('graphNodesContainer').addEventListener('keydown', event
     event.preventDefault();
     const next = nextGraphNode(id, event.key);
     const target = next && [...node.parentElement.children].find(other => other.dataset.iriHash === next);
-    if (!target) return;
-    node.tabIndex = -1;
-    target.tabIndex = 0;
-    target.focus({ preventScroll: true });
+    target?.focus({ preventScroll: true });
   }
 });
 
