@@ -12,9 +12,11 @@ equals what ``model_validate_json`` returns.
 from __future__ import annotations
 
 import gc
-from collections.abc import Iterator
+import json
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from threading import Lock
+from typing import AnyStr
 
 from pydantic_core import from_json, to_json
 
@@ -68,7 +70,7 @@ def _collector_paused() -> Iterator[None]:
                     gc.enable()
 
 
-def _find(text: str, needle: str, start: int, end: int) -> int:
+def _find(text: AnyStr, needle: AnyStr, start: int, end: int) -> int:
     """``text.find(needle, start, end)``, in windows."""
     while start < end:
         found = text.find(needle, start, min(start + _WINDOW + len(needle), end))
@@ -78,7 +80,7 @@ def _find(text: str, needle: str, start: int, end: int) -> int:
     return -1
 
 
-def _index(text: str, needle: str, start: int, end: int) -> int:
+def _index(text: AnyStr, needle: AnyStr, start: int, end: int) -> int:
     found = _find(text, needle, start, end)
     if found < 0:
         raise ValueError(f"no {needle!r} in this part of the job")
@@ -200,6 +202,68 @@ def _parse_in_pieces(text: str) -> Job:
     for name, items in metadata.items():
         job.result.metadata[name] = _parse_items(items)
     return job
+
+
+# Given the text of every tag, which ones an edit needs. Too many does no harm.
+PickTags = Callable[[list[bytes]], Iterable[int]]
+
+_TAGS = b'\n    "annotations": ['
+_TAG_END = b"\n      }"
+
+
+class TagTexts:
+    """A job file with its tags still as text, so that an edit parses only the tags it needs.
+
+    It works on bytes, because decoding and encoding a long job takes longer than the rest.
+    """
+
+    def __init__(self, data: bytes) -> None:
+        """Raise ValueError when *data* does not have the store's layout, or has no tags."""
+        start = _index(data, b'\n  "result": {\n', 0, len(data))
+        end = _index(data, b"\n  }", start, len(data))
+        opened = _index(data, _TAGS + b"\n", start, end) + len(_TAGS)
+        closed = _index(data, b"\n    ]", opened, end)
+        *items, last = data[opened:closed].split(_TAG_END + b",")
+        self.items = [item + _TAG_END for item in items] + [last]
+        self._before, self._after = data[:opened], data[closed:]
+        inside = data.index(b"{", start) + 1
+        self.job = Job.model_validate_json(data[:inside] + data[end:])  # Without its result.
+
+    def parse(self, picked: list[int]) -> list[Annotation]:
+        return [Annotation.model_validate_json(self.items[index]) for index in picked]
+
+    def data_with(self, picked: list[int], tags: list[Annotation]) -> bytes:
+        """The file with *tags* in the places *picked*."""
+        pad = "\n      "
+        for index, tag in zip(picked, tags, strict=True):
+            self.items[index] = (pad + tag.model_dump_json(indent=2).replace("\n", pad)).encode()
+        return b"".join([self._before, b",".join(self.items), self._after])
+
+
+def _tags_with(key: str, value: str) -> PickTags:
+    # A job stopped by a sweep is saved by json.dumps, which escapes other letters.
+    fields = {f'"{key}": {text}'.encode() for text in (_json(value, None), json.dumps(value))}
+    return lambda items: [index for index, item in enumerate(items) if any(field in item for field in fields)]
+
+
+def tags_by_id(tag_id: str) -> PickTags:
+    return _tags_with("id", tag_id)
+
+
+def tags_by_concept(iri: str) -> PickTags:
+    return _tags_with("folio_iri", iri)
+
+
+def tag_and_others_like_it(tag_id: str) -> PickTags:
+    """The tag, and every tag that has its first concept."""
+    def pick(items: list[bytes]) -> Iterable[int]:
+        picked = set(tags_by_id(tag_id)(items))
+        for index in list(picked):
+            concepts = Annotation.model_validate_json(items[index]).concepts
+            if concepts and concepts[0].folio_iri:
+                picked.update(tags_by_concept(concepts[0].folio_iri)(items))
+        return picked
+    return pick
 
 
 def _parse_items(items: list[str]) -> list:
