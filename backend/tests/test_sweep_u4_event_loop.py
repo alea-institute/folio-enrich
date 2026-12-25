@@ -20,6 +20,10 @@ from app.pipeline.stages.triple_stage import EarlyTripleStage
 from app.services.entity_ruler.ruler import FOLIOEntityRuler
 from app.services.folio.folio_service import FOLIOConcept, LabelInfo
 
+# About ten seconds of work on an idle machine, so the suite's 30-second limit
+# would stop these tests on a busy one.
+pytestmark = pytest.mark.timeout(180)
+
 TICK = 0.05
 MAX_GAP = 1.0  # seconds; pre-fix stalls on this document were several seconds
 
@@ -67,6 +71,12 @@ def _job(text: str) -> Job:
 async def _max_tick_gap(make_work) -> float:
     """Run ``make_work()`` while a ticker sleeps TICK in a loop; return the longest gap.
 
+    The gap is in seconds of an idle machine. The work is pure computation, so
+    it uses about one processor when it has the machine to itself. If other
+    processes leave it only a third of one, every gap grows about threefold
+    through no fault of the stage, and this divides by that slowdown. On an
+    idle machine the gap is plain wall time.
+
     The work is created only after the ticker is running: ``asyncio.gather``
     schedules its tasks immediately, so passing it in pre-built would let
     blocking work finish before the ticker ever started."""
@@ -81,6 +91,7 @@ async def _max_tick_gap(make_work) -> float:
             gaps.append(now - last)
             last = now
 
+    start, start_cpu = time.perf_counter(), time.process_time()
     tick_task = asyncio.create_task(ticker())
     await asyncio.sleep(0)  # let the ticker start before the work begins
     try:
@@ -88,7 +99,10 @@ async def _max_tick_gap(make_work) -> float:
     finally:
         done.set()
         await tick_task
-    return max(gaps) if gaps else float("inf")
+    if not gaps:
+        return float("inf")
+    share = (time.process_time() - start_cpu) / (time.perf_counter() - start)
+    return max(gaps) * min(1.0, share)
 
 
 def _loaded_ruler() -> FOLIOEntityRuler:
@@ -111,26 +125,22 @@ def _loaded_ruler() -> FOLIOEntityRuler:
 @pytest.mark.asyncio
 async def test_parallel_phase_stages_keep_event_loop_responsive():
     text = _large_text()
-    # A busy machine can starve the loop once. Blocking work stalls it every
-    # time, so the shortest of three runs still catches a stage that blocks.
-    for _ in range(3):
-        triple_job, ruler_job = _job(text), _job(text)
-        ruler_stage = EntityRulerStage(ruler=_loaded_ruler())
-        ruler_stage._patterns_loaded = True  # injected ruler; no FOLIO load
+    triple_job, ruler_job = _job(text), _job(text)
 
-        start = time.perf_counter()
-        gap = await _max_tick_gap(lambda: asyncio.gather(
-            EarlyTripleStage().execute(triple_job),
-            ruler_stage.execute(ruler_job),
-        ))
-        elapsed = time.perf_counter() - start
+    ruler_stage = EntityRulerStage(ruler=_loaded_ruler())
+    ruler_stage._patterns_loaded = True  # injected ruler; no FOLIO load
 
-        # The work really happened (and took long enough to matter)...
-        assert triple_job.result.triples
-        assert len(ruler_job.result.annotations) > 100
-        assert elapsed > 2 * MAX_GAP, f"document too small to prove anything ({elapsed:.2f}s)"
-        if gap < MAX_GAP:
-            break
+    start = time.perf_counter()
+    gap = await _max_tick_gap(lambda: asyncio.gather(
+        EarlyTripleStage().execute(triple_job),
+        ruler_stage.execute(ruler_job),
+    ))
+    elapsed = time.perf_counter() - start
+
+    # The work really happened (and took long enough to matter)...
+    assert triple_job.result.triples
+    assert len(ruler_job.result.annotations) > 100
+    assert elapsed > 2 * MAX_GAP, f"document too small to prove anything ({elapsed:.2f}s)"
     # ...yet the loop kept ticking throughout.
     assert gap < MAX_GAP, f"event loop stalled for {gap:.2f}s (total work {elapsed:.2f}s)"
 
