@@ -17,6 +17,7 @@ from uuid import UUID
 from weakref import WeakValueDictionary
 
 from app.config import settings
+from app.models.annotation import Annotation, StageEvent
 from app.models.job import Job, ReviewOperation
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,11 @@ logger = logging.getLogger(__name__)
 # user's review/push override; save() substitutes the newest revision so those
 # writers never roll it back.
 _POST_JOB_LATEST: dict[str, object] = {}
+
+# Newest user-edited copy of each tag written in this process, per job id. The
+# pipeline saves its own in-memory job after every stage, so a tag that a user
+# removes, swaps, or rates mid-run would otherwise come back.
+_TAG_EDITS: dict[str, dict[str, Annotation]] = {}
 
 # Mutations can run on the event loop or on a scan thread, across store
 # instances. Keep one lock per job path while a caller holds or awaits it.
@@ -50,6 +56,15 @@ _STATUS_RE = re.compile(r'"status"\s*:\s*"([^"]*)"')
 _CREATED_RE = re.compile(r'"created_at"\s*:\s*"([^"]*)"')
 _UPDATED_RE = re.compile(r'"updated_at"\s*:\s*"([^"]*)"')
 _INPUT_RE = re.compile(r'"(input|result)"\s*:')
+
+
+def _user_events(tag: Annotation) -> list[StageEvent]:
+    return [event for event in tag.lineage if event.stage == "user"]
+
+
+def _edit_revision(tag: Annotation) -> tuple[int, str]:
+    """Order copies of one tag: user actions first, then the newest rating or note."""
+    return len(_user_events(tag)), max((item.created_at for item in tag.feedback), default="")
 
 
 def _thread_lock(path: Path) -> LockType:
@@ -138,6 +153,7 @@ class JobStore:
         path = self._job_path(job.id)
         with _job_lock(path):
             self._merge_post_job(job)
+            self._merge_tag_edits(job)
             _write_job_atomically(path, job.model_dump_json(indent=2))
 
     async def save_if_absent(self, job: Job) -> bool:
@@ -164,6 +180,34 @@ class JobStore:
         elif current is not None:
             _POST_JOB_LATEST[key] = current.model_copy(deep=True)
 
+    @staticmethod
+    def _merge_tag_edits(job: Job) -> None:
+        """Remember newer user edits in *job*, and put back any that it predates."""
+        if job.review_set:
+            return  # Review-set edits update the current file under the job lock.
+        key = str(job.id)
+        edits = _TAG_EDITS.get(key, {})
+        for tag in job.result.annotations:
+            revision = _edit_revision(tag)
+            edit = edits.get(tag.id)
+            if edit is None or revision > _edit_revision(edit):
+                if revision != (0, ""):
+                    edits[tag.id] = tag.model_copy(deep=True)
+                    _TAG_EDITS[key] = edits
+                continue
+            # A later stage can also rewrite a tag that already carries the edit,
+            # so apply it on every save.
+            edit = edit.model_copy(deep=True)
+            tag.feedback = edit.feedback
+            events = _user_events(edit)
+            if not events:
+                continue  # A rating or note alone leaves the tag to the pipeline.
+            tag.lineage.extend(events[revision[0]:])
+            tag.state = edit.state
+            tag.dismissed_at = edit.dismissed_at
+            if any(event.action == "user_promotion" for event in events):
+                tag.concepts = edit.concepts
+
     def _read_job(self, path: Path) -> Job | None:
         if not path.exists():
             return None
@@ -182,6 +226,7 @@ class JobStore:
                 if job.review_set:
                     job.review_export_revision += 1
                 self._merge_post_job(job)
+                self._merge_tag_edits(job)
                 _write_job_atomically(path, job.model_dump_json(indent=2))
             return job
 
@@ -247,6 +292,7 @@ class JobStore:
         path = self._job_path(job_id)
         with _job_lock(path):
             _POST_JOB_LATEST.pop(str(job_id), None)
+            _TAG_EDITS.pop(str(job_id), None)
             try:
                 path.unlink()
             except FileNotFoundError:
@@ -353,6 +399,7 @@ class JobStore:
                         if ts < cutoff:
                             path.unlink()
                             _POST_JOB_LATEST.pop(path.stem, None)
+                            _TAG_EDITS.pop(path.stem, None)
                             deleted += 1
             except Exception:
                 continue
