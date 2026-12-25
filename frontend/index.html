@@ -12158,22 +12158,16 @@ async function buildConceptsTabTree(annotations, individuals) {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ iri_hashes: iris.slice(i, i + 100), ontology }),
         });
-        if (resp.ok) {
-          const data = await resp.json();
-          for (const [iri, detail] of Object.entries(data)) {
-            if (detail) _conceptDetailCache[detail.iri || fullConceptIri(iri)] = detail;
-          }
+        // Without its details a concept has no place in the tree. Let the caller list it instead.
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        for (const [iri, detail] of Object.entries(data)) {
+          if (detail) _conceptDetailCache[detail.iri || fullConceptIri(iri)] = detail;
         }
       }
     }));
   }
-  if (neededIdents.length > 0) {
-    try {
-      await fetchBatch(neededIdents);
-    } catch (e) {
-      console.error('Batch concept fetch failed:', e);
-    }
-  }
+  if (neededIdents.length > 0) await fetchBatch(neededIdents);
 
   // 4. Build unified branch trees (same insertPath pattern as buildMergedTree)
   const branches = new Map();  // branchRootIriHash → { label, color, children: Map, conceptCount }
@@ -13915,7 +13909,7 @@ function _renderConceptsFlatFallback(annotations, container) {
     const concepts = groups.get(branch).sort((a, b) => b.count - a.count);
     const branchColor = getBranchColor(branch);
     html += `<div class="concept-group">`;
-    html += `<div class="concept-group-header" style="color:${branchColor}">${escapeHtml(branch)}<span class="concept-group-count">${concepts.length} concepts</span></div>`;
+    html += `<div class="concept-group-header" style="color:${branchColor}">${escapeHtml(branch)}<span class="concept-group-count">${concepts.length} concept${concepts.length === 1 ? '' : 's'}</span></div>`;
     for (const c of concepts) {
       const confPct = c.confidence > 1 ? c.confidence : c.confidence * 100;
       const confTier = confPct >= 80 ? 'conf-high' : confPct >= 50 ? 'conf-mid' : 'conf-low';
