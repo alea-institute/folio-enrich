@@ -5608,6 +5608,10 @@ function isLlmConfigured() {
   const dot = chip.querySelector('.chip-dot');
   // The chip dot color is set via CSS class (chip-dot green), not an inline
   // style — green means a provider is configured (cloud key set or Ollama up).
+  // Gray means the check has not answered yet: only a missing browser key is certain.
+  if (dot?.classList.contains('gray')) {
+    return !_requireUserKey || !!document.getElementById('apiKeyInput').value;
+  }
   return !!dot && dot.classList.contains('green');
 }
 
