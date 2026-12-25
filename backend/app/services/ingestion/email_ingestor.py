@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import base64
 import binascii
+import codecs
 import email
 import email.policy
+import quopri
 import re
 from collections.abc import Iterator
 from email.message import EmailMessage
@@ -59,7 +61,7 @@ class EmailIngestor(IngestorBase):
 
         # Add headers
         for header in KEPT_HEADERS:
-            value = msg.get(header, "")
+            value = _header_text(msg, header)
             if value:
                 parts.append(f"{header}: {value}")
 
@@ -177,13 +179,73 @@ def _body_text(part: EmailMessage, *, decoded: bool) -> str:
     in_ascii = str(part.get("Content-Transfer-Encoding", "")).strip().lower() in ("quoted-printable", "base64")
     if decoded and not in_ascii:
         return raw.decode("utf-8", errors="replace")
-    charset = part.get_content_charset("us-ascii")
+    return _decode_labeled(raw, part.get_content_charset("us-ascii"))
+
+
+# A label that mail programs put on text in a larger character set.
+_WIDER = {"iso8859-1": "cp1252", "gb2312": "gb18030", "gbk": "gb18030", "euc_kr": "cp949", "shift_jis": "cp932"}
+_EAST_ASIAN = ("gb", "hz", "big5", "cp9", "euc", "johab", "shift", "iso2022", "utf-16", "utf-32")
+
+
+def _decode_labeled(raw: bytes, charset: str) -> str:
+    """Decode *raw* as *charset*, unless its accents prove that label wrong."""
     if charset in ("us-ascii", "ascii"):  # An accent proves this label wrong.
         return _decode_unlabeled(raw)
     try:
-        return raw.decode(charset, errors="replace")
+        name = codecs.lookup(charset).name
+        text = raw.decode(name, errors="replace")
+        wider = raw.decode(_WIDER.get(name, name), errors="replace")
     except LookupError:
         return _decode_unlabeled(raw)
+    if raw.isascii():
+        return text
+    if name.startswith("utf-8"):
+        # One damaged byte must not cost the accents that do read well.
+        damaged = text.count("\N{REPLACEMENT CHARACTER}")
+        return raw.decode("cp1252", errors="replace") if damaged > sum(c > "\x7f" for c in text) / 2 else text
+    if name.startswith(_EAST_ASIAN) and "\N{REPLACEMENT CHARACTER}" not in text:
+        return text  # Two bytes of such text can also pass for UTF-8.
+    try:
+        return raw.decode("utf-8")  # Accents in another encoding almost never pass for this.
+    except UnicodeDecodeError:
+        return wider
+
+
+_ENCODED_WORD = r"=\?[^?\s]+\?[bq]\?[^?\s]*\?="
+_ENCODED_WORDS = re.compile(rf"{_ENCODED_WORD}(?:\s+{_ENCODED_WORD})*", re.IGNORECASE)
+
+
+def _header_text(msg: EmailMessage, name: str) -> str:
+    """The header's text, also when its accents are unlabeled or carry a wrong label."""
+    source = next((str(value) for key, value in msg.raw_items() if key.lower() == name.lower()), "")
+    # The parser keeps an unlabeled byte as a lone surrogate.
+    fixed = _decode_unlabeled(source.encode("utf-8", "surrogateescape"))
+    fixed = _ENCODED_WORDS.sub(_relabel, fixed)
+    return str(msg.get(name, "") if fixed == source else msg.policy.header_fetch_parse(name, fixed))
+
+
+def _relabel(words: re.Match[str]) -> str:
+    """Encode a run of encoded words again as UTF-8, if a label in it is wrong."""
+    runs: list[tuple[str, bytes]] = []
+    for word in words[0].split():
+        _, charset, encoding, payload, _ = word.split("?")
+        charset = charset.split("*")[0].lower()
+        try:
+            data = (base64.b64decode(payload + "=" * (-len(payload) % 4)) if encoding in "bB"
+                    else quopri.decodestring(payload.encode("ascii"), header=True))
+        except ValueError:
+            return words[0]
+        # A character's bytes can be split between two words.
+        if runs and runs[-1][0] == charset:
+            data = runs.pop()[1] + data
+        runs.append((charset, data))
+    text = "".join(_decode_labeled(data, charset) for charset, data in runs)
+    try:
+        if text == "".join(data.decode(charset, errors="replace") for charset, data in runs):
+            return words[0]
+    except LookupError:
+        pass
+    return f"=?utf-8?b?{base64.b64encode(text.encode()).decode()}?="
 
 
 def _parse(source: bytes) -> EmailMessage:
