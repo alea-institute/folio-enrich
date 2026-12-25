@@ -22,19 +22,22 @@ async def export_job(
     revision: str | None = None,
     include_dismissed: bool = Query(False, description="Include rejected/dismissed annotations"),
 ) -> Response:
-    job = await _job_store.load_to_read(job_id)
-    if job is None:
+    snapshot = await _job_store.load_snapshot(job_id)
+    if snapshot is None:
         raise HTTPException(status_code=404, detail="Job not found")
+    job = snapshot.job
     require_review_candidates(job)
     require_displayed_review_revision(job, revision)
 
-    # Filter out dismissed annotations unless explicitly requested. This job is
-    # the request's own copy, so change it in place: copying it takes seconds.
+    # Filter out dismissed annotations unless explicitly requested. Other requests
+    # read this job too, so filter into new lists that share its tags.
     if not include_dismissed:
-        job.result.annotations = [a for a in job.result.annotations if a.state != "rejected"]
+        result = job.result
+        kept = {"annotations": [a for a in result.annotations if a.state != "rejected"]}
         if job.review_set:
-            job.result.properties = [p for p in job.result.properties if p.state != "rejected"]
-            job.result.individuals = [i for i in job.result.individuals if i.state != "rejected"]
+            kept["properties"] = [p for p in result.properties if p.state != "rejected"]
+            kept["individuals"] = [i for i in result.individuals if i.state != "rejected"]
+        job = job.model_copy(update={"result": result.model_copy(update=kept)})
 
     try:
         exporter = get_exporter(format)
@@ -46,6 +49,7 @@ async def export_job(
 
     # A long document can take ten seconds to serialize, so keep it off the event loop.
     content = await asyncio.to_thread(exporter.export, job)
+    _job_store.keep_snapshot(snapshot)
     headers = {}
     if job.review_set:
         headers["X-Review-Export-Revision"] = str(job.review_export_revision)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+from functools import lru_cache
 
 from openpyxl import Workbook
 from openpyxl.cell import Cell
@@ -34,14 +35,22 @@ def _append_row(ws, row: list) -> None:
     ws.append(cells)
 
 
+@lru_cache(maxsize=256)  # A new style for each of ten thousand cells takes half a second.
+def _solid_fill(color: str) -> PatternFill:
+    return PatternFill(start_color=color, end_color=color, fill_type="solid")
+
+
+_WHITE_FONT = Font(color="FFFFFFFF")
+
+
 def _confidence_fill(confidence: float) -> PatternFill | None:
     """Return a fill color based on confidence score."""
     if confidence >= 0.90:
-        return PatternFill(start_color="FF228B22", end_color="FF228B22", fill_type="solid")  # green
+        return _solid_fill("FF228B22")  # green
     elif confidence >= 0.60:
-        return PatternFill(start_color="FFFFD700", end_color="FFFFD700", fill_type="solid")  # gold
+        return _solid_fill("FFFFD700")  # gold
     elif confidence >= 0.45:
-        return PatternFill(start_color="FFFF8C00", end_color="FFFF8C00", fill_type="solid")  # orange
+        return _solid_fill("FFFF8C00")  # orange
     return None
 
 
@@ -101,11 +110,8 @@ class ExcelExporter(ExporterBase):
                 if branch_color:
                     try:
                         branch_cell = ws.cell(row=row_idx, column=7)
-                        fill_color = _hex_to_rgb(branch_color)
-                        branch_cell.fill = PatternFill(
-                            start_color=fill_color, end_color=fill_color, fill_type="solid"
-                        )
-                        branch_cell.font = Font(color="FFFFFFFF")
+                        branch_cell.fill = _solid_fill(_hex_to_rgb(branch_color))
+                        branch_cell.font = _WHITE_FONT
                     except Exception:
                         pass
 

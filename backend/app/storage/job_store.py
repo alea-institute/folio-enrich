@@ -220,6 +220,12 @@ class JobSnapshot:
 # Held weakly, so a snapshot lives only while a stream is watching the job.
 _SNAPSHOTS: WeakValueDictionary[Path, JobSnapshot] = WeakValueDictionary()
 
+# One snapshot outlives its last reader for a while, because a reader who downloads
+# one format often downloads the next. A long job takes 200 MB, so keep no more.
+_KEEP_SECONDS = 60
+_kept_snapshot: JobSnapshot | None = None
+_keep_timer: asyncio.TimerHandle | None = None
+
 # One parse at a time per job file, so that viewers who see a change together
 # share its snapshot. Apart from _JOB_LOCKS, so that a save never waits for a parse.
 _SNAPSHOT_LOCKS: WeakValueDictionary[Path, LockType] = WeakValueDictionary()
@@ -387,6 +393,20 @@ class JobStore:
         if snapshot is None or snapshot.stamp != stamp:
             snapshot = await _in_job_thread(self._parse_snapshot, path)
         return snapshot
+
+    @staticmethod
+    def keep_snapshot(snapshot: JobSnapshot) -> None:
+        """Hold *snapshot* for the next reader, in place of the one held before."""
+        global _kept_snapshot, _keep_timer
+        if _keep_timer is not None:
+            _keep_timer.cancel()  # It would hold on to the one before.
+        _kept_snapshot = snapshot
+        _keep_timer = asyncio.get_running_loop().call_later(_KEEP_SECONDS, JobStore.let_snapshot_go)
+
+    @staticmethod
+    def let_snapshot_go() -> None:
+        global _kept_snapshot
+        _kept_snapshot = None
 
     def _parse_snapshot(self, path: Path) -> JobSnapshot | None:
         with _thread_lock(path, _SNAPSHOT_LOCKS):
