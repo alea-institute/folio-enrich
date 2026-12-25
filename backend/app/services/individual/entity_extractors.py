@@ -270,9 +270,9 @@ class DefinitionExtractor(EntityExtractor):
         return 0.88
 
     _PATTERN = re.compile(
-        r"""(?:[""\u201c])([A-Z][\w\s]{1,60}?)(?:[""\u201d])\s+"""
+        r"""(?:[""\u201c])([A-Z][\w\s&/.,'’()-]{0,60}?)(?:[""\u201d])\s+"""
         r"(?:means?|shall mean|is defined as|refers to|shall refer to|"
-        r"has the meaning|hereby defined as)",
+        r"(?:has|shall\s+have) the meaning|hereby defined as)\b",
         re.IGNORECASE,
     )
 
@@ -280,7 +280,7 @@ class DefinitionExtractor(EntityExtractor):
         results: list[Individual] = []
         for m in self._PATTERN.finditer(text):
             full_match = m.group()
-            defined_term = m.group(1).strip() if m.group(1) else full_match.strip()
+            defined_term = m.group(1).strip(", \n") if m.group(1) else full_match.strip()
             results.append(
                 self._make_individual(
                     text,
