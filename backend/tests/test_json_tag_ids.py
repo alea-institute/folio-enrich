@@ -3,6 +3,7 @@
 import json
 
 import pytest
+
 from app.models.annotation import (
     Annotation,
     ConceptMatch,
