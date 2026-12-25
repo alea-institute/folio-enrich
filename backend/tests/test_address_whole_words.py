@@ -26,3 +26,8 @@ def test_headings_and_amounts_are_no_address(text):
 ])
 def test_addresses_still_count(address):
     assert _found(f"Send it to {address}") == [address]
+
+
+@pytest.mark.parametrize("before", ["Tenant,", "No.", "(", "Address:"])
+def test_an_address_right_after_a_mark_counts(before):
+    assert _found(f"{before}100 Main Street") == ["100 Main Street"]

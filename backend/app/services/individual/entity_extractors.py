@@ -422,7 +422,8 @@ class AddressExtractor(EntityExtractor):
         return 0.87
 
     _PATTERN = re.compile(
-        r"(?<![\w.,$])\d{1,5}\s+[A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*"
+        # Not the end of a longer number, as in "2.1" or "1,200", nor an amount.
+        r"(?<![\w$])(?<!\d[.,])\d{1,5}\s+[A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*"
         r"\s+(?:Street|St|Avenue|Ave|Boulevard|Blvd|Road|Rd|Drive|Dr|"
         r"Lane|Ln|Way|Court|Ct|Place|Pl|Circle|Cir|Terrace|Ter|Pike|Highway|Hwy)\b"
         r"\.?"
