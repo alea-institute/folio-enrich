@@ -5149,11 +5149,29 @@ async function restoreState() {
     renderActivityLog();
     const annCount = (currentJob.result?.annotations || []).length;
     setStatus(`Completed: ${annCount} annotations (cached)`, 'completed');
+    void refreshRestoredJob(currentJob);
     return true;
   } catch (e) {
     console.warn('Failed to restore cached state:', e);
     return false;
   }
+}
+
+// The reviewer's work on a job's tags, in a form that two copies of the job can compare.
+function reviewedState(result) {
+  return JSON.stringify(['annotations', 'individuals', 'properties'].map(layer => (result?.[layer] || [])
+    .map(tag => [tag.id, tag.state, tag.concepts?.[0]?.folio_iri, tag.feedback?.[0]?.rating, tag.feedback?.[0]?.comment || ''])));
+}
+
+// This tab's copy shows at once, but another tab may have changed the job since.
+async function refreshRestoredJob(job) {
+  const restored = reviewedState(job.result);
+  const latest = await fetchJob(job.id);
+  if (currentJob !== job || latest?.status !== 'completed' || latest.review_set) return;
+  // A change made while the answer was on its way is newer than the answer.
+  if (reviewedState(job.result) !== restored || reviewedState(latest.result) === restored) return;
+  updateReviewedTag(job, null, null, false, latest.result);
+  cacheState();
 }
 
 function clearCache() {
