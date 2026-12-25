@@ -247,6 +247,10 @@ async function failedExportSaysWhatToDo(browser) {
   ]);
 }
 
+const UNREAD = 'Page 2 of 3 gave no text. It holds an image and may need text recognition (OCR).';
+const partlyRead = name => ({ json: { ...extracted(name).json, notices: [UNREAD, 'Second sentence.'] } });
+const unread = page => page.getByRole('status').filter({ hasText: 'Page 2 of 3' });
+
 // The notice names the lost pages, reaches a screen reader, and outlives an edit and a run.
 async function unreadPagesAreNamed(browser) {
   const app = await open(browser, partlyRead, ({ method, path }) =>
