@@ -6063,12 +6063,29 @@ async function settleReviewOnLoad(params, pending) {
   return true;
 }
 
+// A long document takes seconds to arrive. "No annotations yet" would read as lost work.
+function showJobLoading() {
+  const text = 'Loading document…';
+  const status = document.getElementById('statusText');
+  const [heading, hint] = document.querySelectorAll('#emptyState > *');
+  const [oldStatus, oldHeading] = [status.textContent, heading.textContent];
+  status.textContent = heading.textContent = text;
+  hint.hidden = true;
+  return () => {
+    if (status.textContent === text) status.textContent = oldStatus;
+    heading.textContent = oldHeading;
+    hint.hidden = false;
+  };
+}
+
 async function loadJobForTransition(params, { snapshot, keepUrl = false } = {}) {
   const jobId = params.get('job');
   const originJobId = currentJobId;
+  let doneLoading;
   try {
     let job = snapshot;
     if (!job) {
+      doneLoading = showJobLoading();
       const resp = await fetch(`${API}/enrich/${encodeURIComponent(jobId)}`, { cache: 'no-store' });
       if (currentJobId !== originJobId) return false;
       if (!resp.ok) {
@@ -6146,6 +6163,8 @@ async function loadJobForTransition(params, { snapshot, keepUrl = false } = {}) 
     console.warn('Failed to load job:', error);
     showDemoToast('Job unavailable — opening the enrichment workspace instead.');
     return false;
+  } finally {
+    doneLoading?.();
   }
 }
 
