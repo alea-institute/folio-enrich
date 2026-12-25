@@ -31,11 +31,11 @@ def test_span_covers_exactly_the_mention(extractor, text):
 def test_trademark_cost_is_linear():
     text = "the parties agree to the terms " * 1300  # 40 KB, no punctuation, no mark
 
-    began = time.perf_counter()
+    began = time.process_time()  # CPU time, which other programs do not stretch
     found = TrademarkExtractor().extract_sync(text + "Acme®")
 
     assert len(found) == 1
-    assert time.perf_counter() - began < 1.0
+    assert time.process_time() - began < 1.0
     assert TrademarkExtractor().extract_sync(text) == []
 
 

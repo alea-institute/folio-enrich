@@ -227,8 +227,8 @@ class TestSweepScaling:
             matches.append(_mk(base + 2, base + 12))
             matches.append(_mk(base + 4, base + 8))
             matches.append(_mk(base + 20, base + 40))
-        t0 = time.perf_counter()
+        t0 = time.process_time()  # CPU time, which other programs do not stretch
         out = matcher._resolve_overlaps(matches)
-        elapsed = time.perf_counter() - t0
+        elapsed = time.process_time() - t0
         assert len(out) == 30_000  # per region: 30-span keeps its 2 nested; 20-40 overlap loses
         assert elapsed < 5.0, f"overlap resolution took {elapsed:.1f}s — quadratic regression?"
