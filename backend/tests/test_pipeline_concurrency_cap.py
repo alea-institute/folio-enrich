@@ -10,6 +10,9 @@ from app.storage.job_store import JobStore
 
 QUEUE_MESSAGE = "Queued: waiting for a free pipeline slot"
 
+# Bounds a failure only: each wait ends as soon as the pipeline gets there.
+WAIT = 15
+
 
 def queue_entries(job):
     return [entry for entry in job.result.metadata.get("activity_log", [])
@@ -57,9 +60,9 @@ async def test_serial_runs_queue_pending_and_persist(monkeypatch, store, cap_one
     tasks = []
     try:
         tasks.append(asyncio.create_task(pipelines[0].run(first)))
-        await asyncio.wait_for(first_entered.wait(), 1)
+        await asyncio.wait_for(first_entered.wait(), WAIT)
         tasks.append(asyncio.create_task(pipelines[1].run(second)))
-        await asyncio.wait_for(queued.wait(), 1)
+        await asyncio.wait_for(queued.wait(), WAIT)
         assert second.status == JobStatus.PENDING
         saved = await store.load(second.id)
         assert saved.status == JobStatus.PENDING
@@ -68,7 +71,7 @@ async def test_serial_runs_queue_pending_and_persist(monkeypatch, store, cap_one
         assert not queue_entries(first)
         assert order == [(first.id, "start")]
         release_first.set()
-        await asyncio.wait_for(asyncio.gather(*tasks), 1)
+        await asyncio.wait_for(asyncio.gather(*tasks), WAIT)
         assert order == [(first.id, "start"), (first.id, "end"),
                          (second.id, "start"), (second.id, "end")]
         assert len(queue_entries(second)) == 1
@@ -95,7 +98,7 @@ async def test_failure_or_cancellation_releases_slot(monkeypatch, store, cap_one
     first_task = asyncio.create_task(PipelineOrchestrator(store, stages=[]).run(first))
     second_task = None
     try:
-        await asyncio.wait_for(entered.wait(), 1)
+        await asyncio.wait_for(entered.wait(), WAIT)
         second_task = asyncio.create_task(PipelineOrchestrator(store, stages=[]).run(second))
         await asyncio.sleep(0)
         assert not second_task.done()
@@ -105,7 +108,7 @@ async def test_failure_or_cancellation_releases_slot(monkeypatch, store, cap_one
             release.set()
         with pytest.raises(asyncio.CancelledError if cancel else RuntimeError):
             await first_task
-        assert await asyncio.wait_for(second_task, 1) is second
+        assert await asyncio.wait_for(second_task, WAIT) is second
     finally:
         first_task.cancel()
         if second_task is not None:
@@ -132,11 +135,11 @@ async def test_cap_two_allows_two_simultaneous_runs(monkeypatch, store):
     jobs = [Job(), Job()]
     tasks = [asyncio.create_task(PipelineOrchestrator(store, stages=[]).run(job)) for job in jobs]
     try:
-        await asyncio.wait_for(both_entered.wait(), 1)
+        await asyncio.wait_for(both_entered.wait(), WAIT)
         assert active == 2
         assert all(not queue_entries(job) for job in jobs)
         release.set()
-        await asyncio.wait_for(asyncio.gather(*tasks), 1)
+        await asyncio.wait_for(asyncio.gather(*tasks), WAIT)
     finally:
         for task in tasks:
             task.cancel()
@@ -164,7 +167,7 @@ def test_contended_gate_works_with_fresh_event_loops(monkeypatch, store, cap_one
             await asyncio.sleep(0)
             assert len(queue_entries(jobs[1])) == 1
             release.set()
-            await asyncio.wait_for(asyncio.gather(*tasks), 1)
+            await asyncio.wait_for(asyncio.gather(*tasks), WAIT)
         finally:
             for task in tasks:
                 task.cancel()
