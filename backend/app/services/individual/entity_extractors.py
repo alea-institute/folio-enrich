@@ -85,10 +85,10 @@ class EntityExtractor(ABC):
 
 
 # A number, matched from its first digit: never the "000" of "1,000" or the "5"
-# of "0.5". The first form is the European "1.234,56".
+# of "0.5" or ".5". The first form is the European "1.234,56".
 _DIGITS = (
-    r"(?<!\w)(?<!\d[.,/])"
-    r"(?:\d{1,3}(?:\.\d{3})+,\d{1,2}|\d(?:[\d,]*\d)?(?:\.\d+)?)"
+    r"(?:(?<![\w.])\.\d+|(?<!\w)(?<!\d[.,/])"
+    r"(?:\d{1,3}(?:\.\d{3})+,\d{1,2}|\d(?:[\d,]*\d)?(?:\.\d+)?))"
 )
 _SCALE = r"(?:hundred|thousand|million|billion|trillion)"
 _NUMBER_WORD = (
@@ -97,8 +97,12 @@ _NUMBER_WORD = (
     r"thirty|forty|fifty|sixty|seventy|eighty|ninety)\b"
     rf"|{_SCALE}\b(?:\s+and\b|(?<!hundred),)?)"
 )
-# "twenty-five", "two hundred and fifty", "one thousand, five hundred".
-_WORDS = rf"\b{_NUMBER_WORD}(?:[\s-]+{_NUMBER_WORD})*"
+# "twenty-five", "two hundred and fifty", "one thousand, five hundred". The
+# "million" of "$5 million, thirty days" ends another number, so it starts none
+# here. The limit keeps a long run of number words from taking quadratic time.
+_WORDS = (
+    rf"\b(?!(?<=[\d)][\s-]){_SCALE}\b){_NUMBER_WORD}(?:[\s-]+{_NUMBER_WORD}){{0,20}}"
+)
 
 
 class MonetaryAmountExtractor(EntityExtractor):
@@ -118,7 +122,7 @@ class MonetaryAmountExtractor(EntityExtractor):
     # suffixes are case-sensitive and must end the word, so "$10 more" or
     # "$20 Monthly" never absorb the next word's initial.
     _PATTERN = re.compile(
-        r"(?:[$€£¥₹])\s*(?:\d{1,3}(?:\.\d{3})+,\d{1,2}\b|\d(?:[\d,]*\d)?(?:\.\d+)?)"
+        r"(?:[$€£¥₹])\s*(?:\d{1,3}(?:\.\d{3})+,\d{1,2}\b|\.\d+|\d(?:[\d,]*\d)?(?:\.\d+)?)"
         r"(?:\s*(?:hundred|thousand|million|billion|trillion)\b(?:\s+dollars?\b)?"
         r"|(?-i:\s?(?:[KMBT]|MM|bn)|[kmb]|mm)\b)?|"
         rf"{_DIGITS}\s*(?:{_SCALE}\s+)?(?:dollars?|cents?|USD|EUR|GBP|JPY)\b|"

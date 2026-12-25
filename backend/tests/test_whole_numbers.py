@@ -3,8 +3,11 @@
 The patterns used to match a number's tail ("000 days" in "1,000 days") and the
 start of an unrelated word ("one second" in "one secondary purpose")."""
 
+import time
+
 import pytest
 
+from app.services.individual.deduplicator import deduplicate
 from app.services.individual.entity_extractors import (
     ConstraintExtractor,
     DateExtractor,
@@ -31,6 +34,13 @@ CONSTRAINT = ConstraintExtractor()
         (MONEY, "a fee of €1.234,56 is due", ["€1.234,56"]),
         (MONEY, "a fee of 1.234,56 EUR is due", ["1.234,56 EUR"]),
         (MONEY, "often dollars change hands", []),
+        (MONEY, "a fee of .50 dollars", [".50 dollars"]),
+        (MONEY, "at $.50 per share", ["$.50"]),
+        (DURATION, "pay $5 million, thirty days after closing", ["thirty days"]),
+        (DURATION, "$10 million and ten days", ["ten days"]),
+        (PERCENT, "$2 million and five percent of sales", ["five percent"]),
+        (PERCENT, "one hundred and five percent", ["one hundred and five percent"]),
+        (PERCENT, "at .75 percent, then .5%", [".75 percent", ".5%"]),
         (DURATION, "for 1,000 days", ["1,000 days"]),
         (DURATION, "for twenty-five years", ["twenty-five years"]),
         (DURATION, "for one hundred eighty (180) days", ["one hundred eighty (180) days"]),
@@ -65,6 +75,19 @@ def test_number_is_whole_or_absent(extractor, text, expected):
     found = extractor.extract_sync(text)
     assert [item.mention_text for item in found] == expected
     assert [text[i.span.start:i.span.end] for i in found] == expected
+
+
+def test_an_amount_beside_a_duration_survives_deduplication():
+    text = "pay $5 million, thirty days after closing"
+    found = deduplicate(MONEY.extract_sync(text) + DURATION.extract_sync(text))
+    assert sorted(i.mention_text for i in found) == ["$5 million", "thirty days"]
+
+
+def test_a_long_run_of_number_words_is_quick():
+    began = time.process_time()
+    for extractor in (MONEY, DURATION, PERCENT):
+        extractor.extract_sync("one hundred " * 5000)
+    assert time.process_time() - began < 5
 
 
 @pytest.mark.parametrize(
