@@ -7002,14 +7002,41 @@ function _setFolioModalError(msg) {
   }
 }
 
+// Run one FOLIO update action. A refusal arrives as an HTTP error, not as an answer in the body.
+async function postFolioUpdate(action) {
+  const r = await fetch(`${API}/folio/update/${action}`, { method: 'POST' });
+  if (r.status === 403) throw new Error(ADMIN_ONLY_MESSAGE);
+  if (!r.ok) throw new Error(`server error ${r.status}`);
+  return r.json();
+}
+
+// Show the current status again, then the reason the last action failed.
+async function _folioActionFailed(message) {
+  await _refreshFolioModal();
+  _setFolioModalError(message);
+}
+
+function _setFolioStatusUnknown() {
+  document.getElementById('folioModalDot').className = 'folio-status-dot red';
+  document.getElementById('folioModalStatusText').textContent = 'Status unavailable';
+}
+
 async function _refreshFolioModal() {
+  const btnApply = document.getElementById('btnFolioApply');
+  const btnRollback = document.getElementById('btnFolioRollback');
+  const btnCheck = document.getElementById('btnFolioCheck');
+  // An action leaves its progress text behind; its result is known by now.
+  btnApply.textContent = 'Apply Update';
+  btnRollback.textContent = 'Rollback';
+  btnRollback.classList.remove('confirming');
+  for (const btn of [btnApply, btnRollback, btnCheck]) btn.disabled = false;
   try {
     const [statusRes, settingsRes] = await Promise.all([
       fetch(`${API}/folio/update/status`),
       fetch(`${API}/settings`),
     ]);
 
-    if (!statusRes.ok) { _setFolioModalError('Failed to fetch status'); return; }
+    if (!statusRes.ok) { _setFolioStatusUnknown(); _setFolioModalError('Failed to fetch status'); return; }
     const statusData = await statusRes.json();
     const us = statusData.update || {};
     const cache = statusData.owl_cache || {};
@@ -7064,10 +7091,6 @@ async function _refreshFolioModal() {
     if (etag) document.getElementById('folioModalEtag').title = etag;
 
     // Button visibility
-    const btnApply = document.getElementById('btnFolioApply');
-    const btnRollback = document.getElementById('btnFolioRollback');
-    const btnCheck = document.getElementById('btnFolioCheck');
-
     btnApply.style.display = us.update_available ? '' : 'none';
     btnRollback.style.display = cache.has_previous_version ? '' : 'none';
 
@@ -7076,10 +7099,6 @@ async function _refreshFolioModal() {
     btnApply.disabled = us.update_in_progress;
     btnRollback.disabled = us.update_in_progress;
 
-    // Reset rollback button state
-    btnRollback.textContent = 'Rollback';
-    btnRollback.classList.remove('confirming');
-
     // Auto-check settings
     if (settingsRes.ok) {
       const settings = await settingsRes.json();
@@ -7087,6 +7106,7 @@ async function _refreshFolioModal() {
       document.getElementById('folioModalInterval').value = settings.folio_update_check_interval_hours || 24;
     }
   } catch (e) {
+    _setFolioStatusUnknown();
     _setFolioModalError('Failed to connect to backend: ' + e.message);
   }
 }
@@ -7099,8 +7119,11 @@ async function checkFolioUpdateFromModal() {
   _setFolioModalError(null);
 
   try {
-    const r = await fetch(`${API}/folio/update/check`, { method: 'POST' });
-    const data = await r.json();
+    const data = await postFolioUpdate('check');
+    if (data.status?.error) {
+      await _folioActionFailed('Check failed: ' + data.status.error);
+      return;
+    }
     if (data.update_available) {
       _showInfoToast('FOLIO update available');
     } else {
@@ -7108,7 +7131,7 @@ async function checkFolioUpdateFromModal() {
     }
     await _refreshFolioModal();
   } catch (e) {
-    _setFolioModalError('Check failed: ' + e.message);
+    await _folioActionFailed('Check failed: ' + e.message);
   } finally {
     btn.disabled = false;
     btn.textContent = origText;
@@ -7138,24 +7161,19 @@ async function applyFolioUpdateFromModal() {
   } catch {}
 
   try {
-    const r = await fetch(`${API}/folio/update/apply`, { method: 'POST' });
-    const data = await r.json();
+    const data = await postFolioUpdate('apply');
+    checkHealth();
     if (data.applied) {
       const s = data.reload_stats || {};
       const delta = (s.concepts_after || 0) - (s.concepts_before || 0);
       const sign = delta >= 0 ? '+' : '';
       _showInfoToast(`FOLIO updated: ${(s.concepts_after || 0).toLocaleString()} concepts (${sign}${delta})`);
+      await _refreshFolioModal();
     } else {
-      const status = data.status || {};
-      _setFolioModalError(status.error || 'Update could not be applied — check server logs');
+      await _folioActionFailed(data.status?.error || 'Update could not be applied — check server logs');
     }
-    checkHealth();
-    await _refreshFolioModal();
   } catch (e) {
-    _setFolioModalError('Apply failed: ' + e.message);
-    btn.disabled = false;
-    btnCheck.disabled = false;
-    btn.textContent = 'Apply Update';
+    await _folioActionFailed('Apply failed: ' + e.message);
   }
 }
 
@@ -7182,24 +7200,17 @@ function rollbackFolioFromModal() {
   btn.classList.remove('confirming');
   _setFolioModalError(null);
 
-  fetch(`${API}/folio/update/rollback`, { method: 'POST' })
-    .then(r => r.json())
+  postFolioUpdate('rollback')
     .then(data => {
+      checkHealth();
       if (data.rolled_back) {
         const s = data.reload_stats || {};
         _showInfoToast(`FOLIO rolled back: ${(s.concepts_after || 0).toLocaleString()} concepts`);
-      } else {
-        const status = data.status || {};
-        _setFolioModalError(status.error || 'Rollback failed');
+        return _refreshFolioModal();
       }
-      checkHealth();
-      return _refreshFolioModal();
+      return _folioActionFailed(data.status?.error || 'Rollback failed');
     })
-    .catch(e => {
-      _setFolioModalError('Rollback failed: ' + e.message);
-      btn.disabled = false;
-      btn.textContent = 'Rollback';
-    });
+    .catch(e => _folioActionFailed('Rollback failed: ' + e.message));
 }
 
 function saveFolioAutoSettings() {
