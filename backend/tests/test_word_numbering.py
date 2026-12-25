@@ -166,3 +166,11 @@ def test_very_many_styles_based_on_each_other_read_quickly():
         document.add_paragraph("x")._p.get_or_add_pPr().append(parse_xml(f'<w:pStyle {W} w:val="C{i}"/>'))
     lines = _read(document)
     assert (lines[0], lines[999], lines[1000], lines[1001]) == ("1. x", "1000. x", "(a) x", "(b) x")
+
+
+def test_a_list_that_starts_afresh_can_begin_below_its_first_level():
+    restart = '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride>'
+    document = _document([("decimal", "%1."), ("lowerLetter", "(%2)")], lists=[(1, ""), (1, restart)])
+    for level, number in [(0, 1), (0, 1), (1, 2), (0, 2), (0, 2)]:
+        _add(document, "x", level, number)
+    assert _read(document) == ["1. x", "2. x", "(a) x", "1. x", "2. x"]

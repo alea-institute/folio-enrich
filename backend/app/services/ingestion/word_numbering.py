@@ -143,7 +143,7 @@ class WordNumbering:
         self._lists: dict[str, _List] = {}
         self._style_links: dict[str | None, _StyleLink] = {}
         self._counts: dict[str, list[int | None]] = {}
-        self._started: set[str] = set()
+        self._started: set[tuple[str, int]] = set()
         if root is not None:
             self._read(root)
 
@@ -218,11 +218,10 @@ class WordNumbering:
             return ""  # List 0 switches a style's number off.
 
         counts = self._counts.setdefault(found.counter, [None] * _LEVELS)
-        if list_id not in self._started:
-            self._started.add(list_id)
-            for index in found.restarts:
-                if level <= index < _LEVELS:
-                    counts[index] = None
+        if (list_id, level) not in self._started:  # A list can begin below its first level.
+            self._started.add((list_id, level))
+            if level in found.restarts:
+                counts[level] = None
         if counts[level] is None:
             counts[level] = found.start(level)
         else:
