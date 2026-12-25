@@ -132,6 +132,7 @@ class WordIngestor(IngestorBase):
         """Index the styles, so that a run's hidden setting can be looked up in them."""
         w = self._W_NS
         self._hiding_styles: dict[str | None, bool] = {}
+        self._last_paragraph: tuple = (None, False)
         try:
             root = document.styles.element
         except (KeyError, AttributeError):  # A file may have no styles part.
@@ -167,10 +168,16 @@ class WordIngestor(IngestorBase):
         w = self._W_NS
         named = element.find(f"{{{w}}}{properties}/{{{w}}}{reference}")
         style_id = self._default_styles.get(kind) if named is None else named.get(f"{{{w}}}val")
-        if style_id not in self._hiding_styles:
-            settings = (self._vanish(style) for style in self._style_chain(style_id))
-            self._hiding_styles[style_id] = next((hidden for hidden in settings if hidden is not None), False)
-        return self._hiding_styles[style_id]
+        known = self._hiding_styles
+        if style_id not in known:
+            hides, passed = None, [style_id]
+            for style in self._style_chain(style_id):
+                passed.append(style.get(f"{{{w}}}styleId"))
+                hides = known.get(passed[-1], self._vanish(style))
+                if hides is not None:
+                    break
+            known.update(dict.fromkeys(passed, bool(hides)))  # Each style on the way inherits it.
+        return known[style_id]
 
     def _is_hidden(self, run) -> bool:
         """Whether Word hides the run, by its own setting or by a style.
@@ -182,7 +189,9 @@ class WordIngestor(IngestorBase):
         if own is not None:
             return own
         para = next(run.iterancestors(f"{{{self._W_NS}}}p"), None)
-        by_paragraph = para is not None and self._style_hides(para, "pPr", "pStyle", "paragraph")
+        if para is not self._last_paragraph[0]:  # Its runs come together, so look at it once.
+            self._last_paragraph = (para, para is not None and self._style_hides(para, "pPr", "pStyle", "paragraph"))
+        by_paragraph = self._last_paragraph[1]
         return self._hidden_by_default or by_paragraph != self._style_hides(run, "rPr", "rStyle", "character")
 
     def _para_text(self, para) -> str:

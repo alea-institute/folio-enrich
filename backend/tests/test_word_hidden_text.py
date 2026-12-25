@@ -120,3 +120,12 @@ def test_a_long_chain_of_styles_is_read_once():
         document.add_paragraph("x")._p.get_or_add_pPr().append(parse_xml(f'<w:pStyle {W} w:val="C{depth - 1}"/>'))
     document.add_paragraph("Shown.")
     assert _read(document) == "Shown."
+
+
+@pytest.mark.timeout(5)
+def test_a_paragraph_with_very_many_runs_reads_quickly():
+    document = Document()
+    paragraph = document.add_paragraph()
+    for _ in range(30000):
+        paragraph.add_run("a ")
+    assert len(_read(document).split()) == 30000
