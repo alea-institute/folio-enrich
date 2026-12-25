@@ -5,6 +5,7 @@ import re
 
 from app.models.document import DocumentInput, TextElement
 from app.services.ingestion.base import IngestorBase
+from app.services.ingestion.pdf_notes import NOTES_START, Piece, set_notes_apart
 
 logger = logging.getLogger(__name__)
 
@@ -140,25 +141,47 @@ def _join_pages(pages: list[tuple[int, str]]) -> str:
     """Put a blank line between two pages, unless a sentence runs from one to the other.
 
     There the header and footer between its two halves are left out. Elsewhere they stay.
+    Footnotes between the halves move below the text of the page where the sentence ends.
     """
     split = [(page, [line for line in text.split("\n") if line.strip()]) for page, text in pages]
     texts = [text for _, text in pages]
     separators = [""]
+    moved = ""  # Notes that wait for the end of the sentence.
     for index in range(1, len(pages)):
         before, after = split[index - 1][1], split[index][1]
         separators.append("\n\n")
-        if not before or not after:  # An unread page can hold the rest of the sentence.
-            continue
-        footer, header = _repeated_edge(split, index - 1, -1), _repeated_edge(split, index, 1)
-        # A page of nothing but its header and footer has no sentence to join.
-        if (_repeated_edge(split, index - 1, 1) + footer >= len(before)
-                or header + _repeated_edge(split, index, -1) >= len(after)):
-            continue
-        if _runs_on(before[-footer - 1], after[header]):
+        joined = False
+        if before and after:  # An unread page can hold the rest of the sentence.
+            footer, header = _repeated_edge(split, index - 1, -1), _repeated_edge(split, index, 1)
+            body = next((i for i, line in enumerate(before) if line.startswith(NOTES_START)), len(before) - footer)
+            # A page of nothing but its header, footer, and notes has no sentence to join.
+            joined = (
+                _repeated_edge(split, index - 1, 1) < body
+                and header + _repeated_edge(split, index, -1) < len(after)
+                and not after[header].startswith(NOTES_START) and _runs_on(before[body - 1], after[header])
+            )
+        if joined:
             separators[index] = "\n"
-            texts[index - 1] = _without_edge(texts[index - 1], footer, -1).rstrip()
+            text, start, notes = _without_edge(texts[index - 1], footer, -1).rstrip().partition(NOTES_START)
+            texts[index - 1] = text.rstrip()
+            moved = "\n".join(filter(None, [moved, notes and start + notes]))
             texts[index] = _without_edge(texts[index], header, 1).lstrip()
-    return "".join(part for pair in zip(separators, texts, strict=True) for part in pair)
+        else:
+            texts[index - 1] = _with_notes(texts[index - 1], moved, split, index - 1)
+            moved = ""
+    texts[-1:] = [_with_notes(text, moved, split, len(pages) - 1) for text in texts[-1:]]
+    return "".join(part for pair in zip(separators, texts, strict=True) for part in pair).replace(NOTES_START, "")
+
+
+def _with_notes(text: str, notes: str, pages: list[tuple[int, list[str]]], index: int) -> str:
+    """Put an earlier page's *notes* below a page's text and above its own notes or footer."""
+    if not notes:
+        return text
+    body, start, own = text.partition(NOTES_START)
+    if not start and (footer := _repeated_edge(pages, index, -1)):
+        body = _without_edge(text, footer, -1)
+        own = text[len(body):].lstrip("\n")
+    return "\n".join(filter(None, [body.rstrip(), notes, start + own]))
 
 
 def _without_edge(text: str, count: int, step: int) -> str:
@@ -276,10 +299,26 @@ class PDFIngestor(IngestorBase):
         if reader.is_encrypted and not reader.decrypt(""):
             raise ValueError("the PDF needs a password; upload a copy without one")
 
-        pages = []
-        for page_num, page in enumerate(reader.pages, start=1):
-            pages.append((page_num, page.extract_text() or ""))
-        return pages
+        pieces: list[list[Piece]] = []
+        for page in reader.pages:
+            drawn: list[Piece] = []
+
+            def keep(text, page_matrix, text_matrix, _font, size, drawn=drawn) -> None:
+                scale = page_matrix[3] * text_matrix[3]
+                height = text_matrix[4] * page_matrix[1] + text_matrix[5] * page_matrix[3] + page_matrix[5]
+                # Text that pypdf put a space before comes with an empty place. The next call has it.
+                if drawn and drawn[-1].height is None:
+                    drawn[-1].height = height
+                nowhere = text.strip() and not any(text_matrix[4:])
+                drawn.append(Piece(text, round(abs(size * scale), 1), None if nowhere else height))
+
+            text = page.extract_text(visitor_text=keep) or ""
+            for piece in drawn[-1:]:
+                piece.height = piece.height or 0.0
+            # Without every piece, the page's own text is the better answer.
+            whole = "".join(piece.text for piece in drawn) == text
+            pieces.append(drawn if whole else [Piece(text, 0.0, 0.0)])
+        return list(enumerate(set_notes_apart(pieces), start=1))
 
     def _scanned_pages(self, doc: DocumentInput, empty: list[int], short: list[int]) -> tuple[list[int], list[int]]:
         """The *empty* pages that hold an image, and the *short* ones that a scan fills."""
@@ -316,7 +355,7 @@ class PDFIngestor(IngestorBase):
 
         read = _strip_page_furniture(pages)
         for page_num, text in read:
-            text = self._normalize_pdf_text(text)
+            text = self._normalize_pdf_text(text.replace(NOTES_START, ""))
             if text.strip() in ("", str(page_num)):  # A stamped page number is not the page's text.
                 empty.append(page_num)
             elif len(text.split()) < _STAMP_WORDS:
