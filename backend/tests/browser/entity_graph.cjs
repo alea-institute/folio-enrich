@@ -68,4 +68,20 @@ async function failedExpansionCanBeRetried(browser) {
   assert.match(await stats.textContent(), /3 nodes/);
 }
 
-run({ newestGraphStays, failedDescendantsKeepTheButton, failedExpansionCanBeRetried });
+async function doubleClickMovesToThatConcept(browser) {
+  const slow = gate();
+  const { page, errors, title, nodes } = await openGraphs(browser, async url => {
+    if (url.includes('descendants_depth=1')) { await slow.opened; return { json: graph('Contract', 'Sublease', 'License') }; }
+    return { json: url.includes('Contract') ? graph('Contract', 'Deed') : graph('Lease', 'Contract') };
+  });
+  await page.evaluate(() => { void openGraphModal('https://example.org/Lease'); });
+  await nodes.getByText('Contract').dblclick();
+  await nodes.getByText('Deed').waitFor();
+  slow.open();
+  await page.waitForTimeout(300);
+  assert.equal(await title.textContent(), 'Entity Graph: Contract');
+  assert.deepEqual(await nodes.allTextContents(), ['Contract', 'Deed']);
+  assert.deepEqual(errors, []);
+}
+
+run({ newestGraphStays, failedDescendantsKeepTheButton, failedExpansionCanBeRetried, doubleClickMovesToThatConcept });

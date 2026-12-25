@@ -13501,8 +13501,12 @@ async function handleGraphNodeClick(iriHash) {
   }
 }
 
+// Its details load behind this dialog, so show the move here too. Opening the graph
+// drops the expansion that the first of the two clicks asked for.
 function handleGraphNodeDblClick(iriHash) {
-  loadConceptDetail(_graphNodeIri(iriHash));
+  const iri = _graphNodeIri(iriHash);
+  loadConceptDetail(iri);
+  void openGraphModal(iri);
 }
 
 function mergeGraphData(extra) {
