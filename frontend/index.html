@@ -16385,12 +16385,19 @@ async function downloadExport(path, filename, verdict = false) {
 // Synthetic Document Generator
 // ==============================================
 
+let _syntheticRequest = null;
+
 async function openSynthetic() {
+  _syntheticRequest?.abort();
+  // The list below loads fresh, so nothing in it is chosen yet.
+  selectedDocType = null;
   document.getElementById('syntheticModal').classList.add('visible');
   await loadDocTypes();
 }
 
+// Closing the dialog abandons the document it asked for.
 function closeSynthetic() {
+  _syntheticRequest?.abort();
   document.getElementById('syntheticModal').classList.remove('visible');
 }
 
@@ -16405,7 +16412,7 @@ async function loadDocTypes() {
     let html = '';
     for (const [category, subtypes] of Object.entries(types)) {
       const catId = category.replace(/[^a-zA-Z]/g, '');
-      html += `<div class="doc-type-category" onclick="toggleDocCategory('${catId}', '${escapeAttr(category)}')">
+      html += `<div class="doc-type-category" onclick="toggleDocCategory('${catId}')">
         <span class="arrow" id="arrow-${catId}">&#9654;</span>
         <strong>${escapeHtml(category)}</strong>
       </div>`;
@@ -16430,7 +16437,7 @@ async function loadDocTypes() {
   }
 }
 
-function toggleDocCategory(catId, category) {
+function toggleDocCategory(catId) {
   const subtypes = document.getElementById(`subtypes-${catId}`);
   const arrow = document.getElementById(`arrow-${catId}`);
   subtypes.previousElementSibling.setAttribute('aria-expanded', !subtypes.classList.contains('open'));
@@ -16441,10 +16448,6 @@ function toggleDocCategory(catId, category) {
   } else {
     subtypes.classList.add('open');
     arrow.style.transform = 'rotate(90deg)';
-    // If clicking category directly (not expanding), select it
-    if (!selectedDocType) {
-      selectedDocType = category;
-    }
   }
 }
 
@@ -16459,7 +16462,11 @@ function selectDocType(el, type) {
 async function generateSynthetic() {
   if (reviewBusy()) return;
   const origin = isReviewSet() ? currentJob : null;
-  const stillDisplayed = () => !origin || (currentJob === origin && !reviewBusy());
+  const request = new AbortController();
+  // A click outside hides the dialog without calling closeSynthetic.
+  const stillDisplayed = () => !request.signal.aborted
+    && document.getElementById('syntheticModal').classList.contains('visible')
+    && (!origin || (currentJob === origin && !reviewBusy()));
   if (!selectedDocType) {
     alert('Please select a document type first.');
     return;
@@ -16469,6 +16476,7 @@ async function generateSynthetic() {
   const jurisdiction = document.getElementById('synJurisdiction').value;
   const btn = document.getElementById('generateBtn');
 
+  _syntheticRequest = request;
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner"></span> Generating...';
 
@@ -16477,6 +16485,7 @@ async function generateSynthetic() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ doc_type: selectedDocType, length, jurisdiction }),
+      signal: request.signal,
     });
 
     if (!stillDisplayed()) return;
@@ -16498,8 +16507,10 @@ async function generateSynthetic() {
   } catch (e) {
     if (stillDisplayed()) alert('Generation failed: ' + e.message);
   } finally {
-    btn.disabled = false;
-    btn.textContent = 'Generate & Annotate';
+    if (_syntheticRequest === request) {
+      btn.disabled = false;
+      btn.textContent = 'Generate & Annotate';
+    }
   }
 }
 
