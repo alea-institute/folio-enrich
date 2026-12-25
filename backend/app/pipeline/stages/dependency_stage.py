@@ -201,11 +201,12 @@ class TripleEnrichmentStage(PipelineStage):
         matched = by_span.overlapping(triple.predicate_span) if triple.predicate_span else []
         if not matched:
             predicate = triple.predicate.lower()
-            matched = {
-                prop.folio_iri or prop.folio_label or prop.property_text.lower(): prop
-                for prop in reversed(properties)
-                if contains_phrase(predicate, prop.property_text.lower())
-            }.values()
+            first: dict[str, PropertyAnnotation] = {}
+            for prop in properties:
+                if contains_phrase(predicate, prop.property_text.lower()):
+                    key = prop.folio_iri or prop.folio_label or prop.property_text.lower()
+                    first.setdefault(key, prop)
+            matched = list(first.values())
         triple.predicate_links.extend(
             TripleLink(
                 entity_type="property",

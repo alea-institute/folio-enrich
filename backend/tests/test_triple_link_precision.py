@@ -104,6 +104,22 @@ async def test_wording_fallback_links_each_property_once_and_whole():
     assert linked == [[properties[0].id], []]
 
 
+async def test_wording_fallback_keeps_document_order():
+    """Exports emit the first linked IRI, so the order decides what they say."""
+    text = "They file. They comply with it. They file with the clerk."
+    properties = [
+        _property(text, "file", "Files"),
+        _property(text, "with", "With"),
+        _property(text, "file with", "Files With"),
+        _property(text, "file", "Files", 20),
+    ]
+    triple = SPOTriple(subject="They", predicate="file with", object="the clerk", sentence="")
+    job = await TripleEnrichmentStage().execute(_job(text, triples=[triple], properties=properties))
+
+    linked = [link.entity_id for link in job.result.triples[0].predicate_links]
+    assert linked == [prop.id for prop in properties[:3]]
+
+
 async def test_adjacent_concept_is_not_an_overlap():
     text = "Lender/Borrower pays rent."
     concepts = [
