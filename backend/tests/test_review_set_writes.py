@@ -1299,6 +1299,7 @@ async def test_review_brat_download_is_plain_text_standoff(seeded_reviews, clien
 
 
 async def test_ordinary_excel_bytes_match_legacy_inference(seeded_reviews, client, monkeypatch):
+    from openpyxl.packaging import core as workbook_properties
     from openpyxl.writer import excel as workbook_writer
 
     class FixedDatetime(datetime):
@@ -1306,10 +1307,12 @@ async def test_ordinary_excel_bytes_match_legacy_inference(seeded_reviews, clien
         def now(cls, tz=None):
             return cls(2026, 1, 1, tzinfo=tz)
 
-    # Fix the workbook modification time and the ZIP entry timestamps for both writes.
-    monkeypatch.setattr(workbook_writer, "datetime", SimpleNamespace(
-        datetime=FixedDatetime, timezone=workbook_writer.datetime.timezone,
-    ))
+    # Fix every timestamp in the file for both writes: the workbook's creation
+    # and modification times, and the ZIP entries' times.
+    for module in (workbook_properties, workbook_writer):
+        monkeypatch.setattr(module, "datetime", SimpleNamespace(
+            datetime=FixedDatetime, timezone=module.datetime.timezone,
+        ))
     monkeypatch.setattr(zipfile, "time", SimpleNamespace(
         time=time.time, localtime=lambda *_: time.struct_time((2026, 1, 1, 0, 0, 0, 3, 1, 0)),
     ))
