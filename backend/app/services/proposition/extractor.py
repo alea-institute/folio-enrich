@@ -72,7 +72,10 @@ class PropositionExtractor:
         attributed_quotes = set()
         for sentence in doc.sents:
             sentence_lower = sentence.text.lower()
-            arguendo = next((m for m in ARGUENDO_MARKERS if m in sentence_lower), None)
+            arguendo = next(
+                (m for m in ARGUENDO_MARKERS if re.search(rf"\b{re.escape(m)}\b", sentence_lower)),
+                None,
+            )
             emitted_arguendo = False
             emitted_reporting = False
             for token in sentence:
@@ -115,10 +118,18 @@ class PropositionExtractor:
             # "Even if" often has no reporting verb; treat its subordinate clause
             # as the assumed content while staying conservative to that exact marker.
             if arguendo and not emitted_arguendo and arguendo == "even if":
-                marker_at = sentence_lower.find(arguendo)
-                start = sentence.start_char + marker_at + len(arguendo)
-                end = sentence.end_char
-                start, end, content = self._trim_span(text, start, end)
+                # The parse bounds that clause, so the ruling beside it stays out.
+                marker = next(
+                    (t for t in sentence if t.lower_ == "if" and t.dep_ == "mark"
+                     and t.i > sentence.start and t.nbor(-1).lower_ == "even"),
+                    None,
+                )
+                if marker is None:
+                    continue
+                last = marker.head.right_edge
+                start, end, content = self._trim_span(
+                    text, marker.idx + len(marker), last.idx + len(last)
+                )
                 if content:
                     results.append(
                         build(sentence, start, end, content, ARGUENDO_FRAME, "court", source_uri)
