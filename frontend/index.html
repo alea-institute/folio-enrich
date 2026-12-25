@@ -7912,17 +7912,25 @@ function updateAnnotationInView(data) {
 // takes longer than a frame to rebuild, so rest in proportion: the page must stay usable.
 let _rerenderScheduled = false;
 let _nextRerenderAt = 0;
+let _rerenderTimer = 0, _rerenderFrame = 0;
 function rerenderAnnotatedText() {
   if (_rerenderScheduled) return;
   _rerenderScheduled = true;
-  setTimeout(() => requestAnimationFrame(() => {
+  _rerenderTimer = setTimeout(() => { _rerenderFrame = requestAnimationFrame(() => {
     _rerenderScheduled = false;
     const start = performance.now();
     _rerenderAnnotatedTextNow();
     const end = performance.now();
     const cost = end - start;
     _nextRerenderAt = cost < 50 ? 0 : end + cost * 4;
-  }), Math.max(0, _nextRerenderAt - performance.now()));
+  }); }, Math.max(0, _nextRerenderAt - performance.now()));
+}
+
+// A finished job replaces the streamed tags. A redraw still waiting would paint them back.
+function cancelPendingRerender() {
+  clearTimeout(_rerenderTimer);
+  cancelAnimationFrame(_rerenderFrame);
+  _rerenderScheduled = false;
 }
 
 // Preserve the POS layer whenever annotation state or streamed content rebuilds the text.
@@ -8477,6 +8485,7 @@ async function renderOverlapDetail(annId, primaryDetail) {
 }
 
 function renderResults(job) {
+  cancelPendingRerender();
   const text = job.result?.canonical_text?.full_text || '';
   const annotations = job.result?.annotations || [];
   const individuals = job.result?.individuals || [];
