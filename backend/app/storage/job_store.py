@@ -38,6 +38,10 @@ _TAG_EDITS: dict[str, dict[str, Annotation]] = {}
 # instances. Keep one lock per job path while a caller holds or awaits it.
 _JOB_LOCKS: WeakValueDictionary[Path, LockType] = WeakValueDictionary()
 _JOB_LOCKS_GUARD = Lock()
+
+# IDs of the jobs whose pipeline runs in this process. A slow stage can go a long
+# time without a save, so age alone does not make them stale.
+RUNNING_JOBS: set[str] = set()
 _TERMINAL_STATUSES = ("completed", "failed")
 _INACTIVE_STATUSES = (*_TERMINAL_STATUSES, "pending")
 
@@ -354,7 +358,8 @@ class JobStore:
                 status, updated = _job_header(path)
                 if status in _INACTIVE_STATUSES:
                     continue
-                if updated and datetime.fromisoformat(updated) < cutoff:
+                running = path.stem in RUNNING_JOBS
+                if updated and not running and datetime.fromisoformat(updated) < cutoff:
                     # The header can predate a save or deletion. Recheck the
                     # current record while holding the lock through publication.
                     with _job_lock(path):

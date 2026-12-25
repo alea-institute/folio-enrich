@@ -29,7 +29,7 @@ from app.pipeline.stages.resolution_stage import ResolutionStage
 from app.pipeline.stages.string_match_stage import StringMatchStage
 from app.pipeline.stages.triple_stage import EarlyTripleStage
 from app.services.llm.base import LLMProvider
-from app.storage.job_store import JobStore
+from app.storage.job_store import RUNNING_JOBS, JobStore
 
 logger = logging.getLogger(__name__)
 
@@ -508,6 +508,13 @@ class PipelineOrchestrator:
             logger.exception("Post-job hook failed for job %s", job.id)
 
     async def run(self, job: Job) -> Job:
+        RUNNING_JOBS.add(str(job.id))
+        try:
+            return await self._run_in_slot(job)
+        finally:
+            RUNNING_JOBS.discard(str(job.id))
+
+    async def _run_in_slot(self, job: Job) -> Job:
         slots = _get_pipeline_slots()
         if slots.locked():
             _log_activity(job, "queue", "Queued: waiting for a free pipeline slot")
