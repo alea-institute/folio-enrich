@@ -14,22 +14,6 @@ from app.models.annotation import Individual, IndividualClassLink, Span, StageEv
 
 logger = logging.getLogger(__name__)
 
-# A number, matched from its first digit: never the "000" of "1,000" or the "5"
-# of "0.5". The first form is the European "1.234,56".
-_DIGITS = (
-    r"(?<!\w)(?<!\d[.,/])"
-    r"(?:\d{1,3}(?:\.\d{3})+,\d{1,2}|\d(?:[\d,]*\d)?(?:\.\d+)?)"
-)
-_SCALE = r"(?:hundred|thousand|million|billion|trillion)"
-_NUMBER_WORD = (
-    r"(?:(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
-    r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|"
-    r"thirty|forty|fifty|sixty|seventy|eighty|ninety)\b"
-    rf"|{_SCALE}\b(?:\s+and\b|(?<!hundred),)?)"
-)
-# "twenty-five", "two hundred and fifty", "one thousand, five hundred".
-_WORDS = rf"\b{_NUMBER_WORD}(?:[\s-]+{_NUMBER_WORD})*"
-
 
 class EntityExtractor(ABC):
     """Base class for individual entity extractors."""
@@ -98,6 +82,23 @@ class EntityExtractor(ABC):
                 )
             ],
         )
+
+
+# A number, matched from its first digit: never the "000" of "1,000" or the "5"
+# of "0.5". The first form is the European "1.234,56".
+_DIGITS = (
+    r"(?<!\w)(?<!\d[.,/])"
+    r"(?:\d{1,3}(?:\.\d{3})+,\d{1,2}|\d(?:[\d,]*\d)?(?:\.\d+)?)"
+)
+_SCALE = r"(?:hundred|thousand|million|billion|trillion)"
+_NUMBER_WORD = (
+    r"(?:(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|"
+    r"thirty|forty|fifty|sixty|seventy|eighty|ninety)\b"
+    rf"|{_SCALE}\b(?:\s+and\b|(?<!hundred),)?)"
+)
+# "twenty-five", "two hundred and fifty", "one thousand, five hundred".
+_WORDS = rf"\b{_NUMBER_WORD}(?:[\s-]+{_NUMBER_WORD})*"
 
 
 class MonetaryAmountExtractor(EntityExtractor):
