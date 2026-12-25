@@ -18,4 +18,22 @@ async function namesStartWithTheWords(browser) {
   assert.deepEqual(errors, []);
 }
 
-run({ namesStartWithTheWords });
+// Where tags overlap, a tag is drawn in pieces. Read in order, the names give the text once.
+async function overlappingTagsReadOnce(browser) {
+  const text = 'The commercial lease agreement binds Acme Corp now.';
+  const span = word => ({ start: text.indexOf(word), end: text.indexOf(word) + word.length, text: word });
+  const job = makeJob(JOB_ID, text, {
+    annotations: [makeTag(text, 'commercial lease agreement', 'whole', ['Contract']), makeTag(text, 'lease', 'part', ['Lease'])],
+    properties: [{ id: 'binds', property_text: 'binds', folio_label: 'bound by', confidence: 0.9, source: 'llm', match_type: 'preferred', span: span('binds') }],
+    individuals: [{ id: 'acme', name: 'Acme Corporation', mention_text: 'Acme Corp', individual_type: 'named_entity', confidence: 0.9, class_links: [], span: span('Acme Corp') }],
+  });
+  const { page, errors } = await openApp(browser, ({ path }) => (path === `/enrich/${JOB_ID}` ? { json: job } : undefined), { query: `?job=${JOB_ID}` });
+  await page.locator('.annotation-span').first().waitFor();
+  const read = await page.locator('#annotatedText').evaluate(box => [...box.childNodes]
+    .map(part => (part.nodeType === Node.TEXT_NODE ? part.data : `[${part.getAttribute('aria-label')}]`)).join(''));
+  assert.equal(read, 'The [commercial: Contract][lease: Contract][agreement: Contract] '
+    + '[binds: bound by, property] [Acme Corp: Acme Corporation, individual] now.');
+  assert.deepEqual(errors, []);
+}
+
+run({ namesStartWithTheWords, overlappingTagsReadOnce });

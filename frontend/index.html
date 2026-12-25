@@ -8896,7 +8896,8 @@ function renderAnnotatedText(text, annotations, individuals, properties) {
     const coveringInds = indsAt(segStart);
     const coveringProps = propsAt(segStart);
 
-    const segText = escapeHtml(text.slice(segStart, segEnd));
+    const words = text.slice(segStart, segEnd);
+    const segText = escapeHtml(words);
 
     if (coveringAnns.length === 0 && coveringInds.length === 0 && coveringProps.length === 0) {
       pieces.push(segText);
@@ -8910,9 +8911,9 @@ function renderAnnotatedText(text, annotations, individuals, properties) {
 
     // Build from innermost to outermost: property → individual → annotation
     let html = segText;
-    if (prop) html = _buildPropertySpan(prop, html, reviewSet ? coveringProps : []);
-    if (ind) html = _buildIndividualSpan(ind, html, coveringInds);
-    if (ann) html = _buildAnnotationSpan(ann, html, ind || prop ? true : false, coveringAnns, reviewSet ? `${segStart}:${segEnd}` : '');
+    if (prop) html = _buildPropertySpan(prop, html, words, reviewSet ? coveringProps : []);
+    if (ind) html = _buildIndividualSpan(ind, html, words, coveringInds);
+    if (ann) html = _buildAnnotationSpan(ann, html, words, coveringAnns, reviewSet ? `${segStart}:${segEnd}` : '');
     pieces.push(html);
   }
 
@@ -8992,12 +8993,13 @@ function _countConfirmingStages(ann) {
 }
 
 // A tag's name replaces its words for a screen reader, so it starts with the words themselves.
+// Where tags overlap, a tag is drawn in pieces, and each piece names only its own words.
 function tagName(words, label) {
   const read = (words || '').replace(/\s+/g, ' ').trim();
   return !read || read.toLowerCase() === label.toLowerCase() ? label : `${read}: ${label}`;
 }
 
-function _buildAnnotationSpan(ann, innerHtml, rawInner, allCoveringAnns, segment) {
+function _buildAnnotationSpan(ann, innerHtml, words, allCoveringAnns, segment) {
   const c = ann.concepts[0];
   const branch = (c.branches && c.branches.length > 0) ? c.branches[0] : (c.branch || '');
   const state = overlapSpanState(ann, allCoveringAnns);
@@ -9049,7 +9051,7 @@ function _buildAnnotationSpan(ann, innerHtml, rawInner, allCoveringAnns, segment
   const regionConcept = [...multiAnns].sort((a, b) => (a.span.end - a.span.start) - (b.span.end - b.span.start))[0]?.concepts?.[0];
   const regions = [...new Set(multiAnns.map(a => regionName(a.concepts?.[0])).filter(Boolean))];
   const regionAttrs = regions.length ? ` data-region="${escapeAttr(regionConcept.region)}" data-drifted="${!!regionConcept.drifted}" data-region-glyph="${regionGlyph(regionConcept)}" aria-label="${escapeAttr(regions.join('; ') + ': ' + (c.folio_label || c.concept_text || ''))}"` : '';
-  const labelAttr = regions.length ? '' : ` aria-label="${escapeAttr(tagName(ann.span?.text, c.folio_label || c.concept_text || 'Concept tag'))}"`;
+  const labelAttr = regions.length ? '' : ` aria-label="${escapeAttr(tagName(words, c.folio_label || c.concept_text || 'Concept tag'))}"`;
   const extraCls = multiCount >= 2 ? ' multi-branch' : '';
   return `<span class="annotation-span${extraCls}" tabindex="0" role="button" aria-haspopup="dialog" ${dataAttrs}${segmentAttr}${regionAttrs}${labelAttr}${confStyle ? ` style="${confStyle}"` : ''}>${innerHtml}</span>`;
 }
@@ -9060,7 +9062,7 @@ function overlapSpanState(primary, tags = []) {
     && tags.some(tag => tag.state !== 'rejected') ? '' : state;
 }
 
-function _buildPropertySpan(prop, innerHtml, covering = []) {
+function _buildPropertySpan(prop, innerHtml, words, covering = []) {
   const confVal = typeof prop.confidence === 'number' ? (prop.confidence > 1 ? prop.confidence / 100 : prop.confidence) : 1;
   const confTier = confVal < 0.5 ? 'low' : confVal < 0.8 ? 'mid' : 'high';
   const dataAttrs = [
@@ -9076,11 +9078,11 @@ function _buildPropertySpan(prop, innerHtml, covering = []) {
   ].join(' ');
   const ids = covering.length > 1 ? ` data-prop-ids="${escapeAttr(JSON.stringify(covering.map(tag => tag.id)))}"
     role="button" aria-haspopup="dialog" aria-label="Property tag" tabindex="0"`
-    : ` role="button" tabindex="0" data-key-click aria-haspopup="dialog" aria-label="${escapeAttr(tagName(prop.property_text, prop.folio_label || 'Tag'))}, property"`;
+    : ` role="button" tabindex="0" data-key-click aria-haspopup="dialog" aria-label="${escapeAttr(tagName(words, prop.folio_label || prop.property_text || 'Tag'))}, property"`;
   return `<span class="property-span" ${dataAttrs}${ids}>${innerHtml}</span>`;
 }
 
-function _buildIndividualSpan(ind, innerHtml, allCoveringInds) {
+function _buildIndividualSpan(ind, innerHtml, words, allCoveringInds) {
   const confVal = typeof ind.confidence === 'number' ? (ind.confidence > 1 ? ind.confidence / 100 : ind.confidence) : 1;
   const confTier = confVal < 0.5 ? 'low' : confVal < 0.8 ? 'mid' : 'high';
   const primary = primaryIndividualClass(ind);
@@ -9119,7 +9121,7 @@ function _buildIndividualSpan(ind, innerHtml, allCoveringInds) {
     confStyle += `--multi-ind-dots:${indColors.join(',')};`;
   }
   const extraCls = multiCount >= 2 ? ' multi-individual' : '';
-  return `<span class="individual-span${extraCls}" role="button" tabindex="0" data-key-click aria-haspopup="dialog" aria-label="${escapeAttr(ind.name || 'Tag')}, individual" ${dataAttrs}${confStyle ? ` style="${confStyle}"` : ''}>${innerHtml}</span>`;
+  return `<span class="individual-span${extraCls}" role="button" tabindex="0" data-key-click aria-haspopup="dialog" aria-label="${escapeAttr(tagName(words, ind.name || 'Tag'))}, individual" ${dataAttrs}${confStyle ? ` style="${confStyle}"` : ''}>${innerHtml}</span>`;
 }
 
 function showIndividualTooltip(event, el) {
