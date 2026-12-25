@@ -10837,9 +10837,41 @@ async function bulkDismiss(folioIri, job = currentJob) {
   }
   if (currentJobId !== jobId) return;
 
-  _updateAnnotationSpanState(data.rejected_ids || [], 'rejected');
+  const removed = data.rejected_ids || [];
+  _updateAnnotationSpanState(removed, 'rejected');
   cacheState();
-  _showUndoToast(`${data.updated_count} tag${data.updated_count > 1 ? 's' : ''} removed`, null, null, 0);
+  removed.forEach(_updateDetailDismissBtn);
+  _showUndoToast(`${data.updated_count} tag${data.updated_count > 1 ? 's' : ''} removed`, () => restoreAnnotations(removed), null, 0);
+}
+
+// Undo "Remove all". The server restores one tag per request and saves the job each time,
+// so send them one by one.
+async function restoreAnnotations(annIds) {
+  const job = currentJob;
+  const jobId = currentJobId;
+  _updateAnnotationSpanState(annIds, 'confirmed');
+  _hideTooltip();
+  _dismissUndoToast();
+
+  let done = 0;
+  while (done < annIds.length && await fetch(
+    `${API}/enrich/${jobId}/annotations/${encodeURIComponent(annIds[done])}/restore`, { method: 'POST' },
+  ).then(resp => resp.ok, () => false)) done++;
+  if (currentJobId !== jobId) return;
+
+  const left = annIds.slice(done);
+  if (currentJob !== job) _updateAnnotationSpanState(annIds, 'confirmed');
+  if (left.length) {
+    _updateAnnotationSpanState(left, 'rejected');
+    _showUndoToast(`${left.length} of ${annIds.length} tags were not restored`, () => restoreAnnotations(left), null, 0);
+  }
+  cacheState();
+  annIds.forEach(_updateDetailDismissBtn);
+  // As in restoreAnnotation: save the ratings and notes that restoring cleared.
+  for (const annId of annIds.slice(0, done)) {
+    if (currentJobId !== jobId) return;
+    if (['up', 'down'].includes(_feedbackCache[annId])) await saveNote(annId, _noteCache[annId] || '');
+  }
 }
 
 // The rendered tags, the job and the reload cache can hold separate copies of a tag.
