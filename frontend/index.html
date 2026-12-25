@@ -10316,13 +10316,44 @@ function _showMultiBranchOverlay(tooltip, el, annIds) {
  *  Centers horizontally on the source element; opens below if room, above otherwise.
  *  Returns 'below' | 'above' via a callback so overlay builders can flip layout. */
 function _positionTooltip(tooltip, el, onDirectionKnown) {
+  const annId = el.dataset.annId;
+  const segment = el.dataset.annSegment;
+  // A redraw replaces the marked words, so find the new copy of this one.
+  const anchor = () => el.isConnected ? el : (annId && annotationSpanForId(annId, segment)) || null;
+  _followTooltip = direction => _placeTooltip(tooltip, anchor(), direction);
+  _placeTooltip(tooltip, el, null, onDirectionKnown);
+}
+
+let _followTooltip = null;
+let _followFrame = 0;
+
+// Keep an open popover beside its words when the text scrolls or the layout changes width.
+function followOpenTooltip() {
+  if (_followFrame) return;
+  _followFrame = requestAnimationFrame(() => {
+    _followFrame = 0;
+    const tooltip = document.getElementById('tooltip');
+    if (tooltip.classList.contains('visible')) _followTooltip?.(tooltip.dataset.direction);
+  });
+}
+document.addEventListener('scroll', event => {
+  if (!event.target.closest?.('#tooltip')) followOpenTooltip();
+}, { capture: true, passive: true });
+window.addEventListener('resize', followOpenTooltip);
+new ResizeObserver(followOpenTooltip).observe(document.getElementById('annotatedText'));
+
+// `keepDirection` holds the popover on the side it opened on, which its layout depends on.
+function _placeTooltip(tooltip, el, keepDirection, onDirectionKnown) {
+  if (!el) return;
   const rect = el.getBoundingClientRect();
   const panelRight = el.closest('.panel-right');
   const panelRect = panelRight ? panelRight.getBoundingClientRect() : { left: 0, right: window.innerWidth, top: 0, bottom: window.innerHeight };
-  tooltip.style.left = '-9999px';
-  tooltip.style.top = '-9999px';
+  if (!keepDirection) {
+    tooltip.style.left = '-9999px';
+    tooltip.style.top = '-9999px';
+  }
 
-  requestAnimationFrame(() => {
+  const place = () => {
     const tw = tooltip.offsetWidth;
     const th = tooltip.offsetHeight;
 
@@ -10337,18 +10368,22 @@ function _positionTooltip(tooltip, el, onDirectionKnown) {
     // Vertical: prefer below, fall back to above
     let top = rect.bottom + 8;
     let direction = 'below';
-    if (top + th > window.innerHeight - 8) {
+    if (keepDirection ? keepDirection === 'above' : top + th > window.innerHeight - 8) {
       top = rect.top - th - 8;
       direction = 'above';
     }
+    if (keepDirection) top = Math.min(top, window.innerHeight - th - 8);
     if (top < 8) top = 8;
 
     tooltip.style.top = top + 'px';
     tooltip.style.left = left + 'px';
+    tooltip.dataset.direction = direction;
 
     // Notify caller of direction so overlay can flip layout
     if (onDirectionKnown) onDirectionKnown(direction);
-  });
+  };
+  if (keepDirection) place();
+  else requestAnimationFrame(place);
 }
 
 /** Multi-class graph overlay for individuals with 2+ class links.
