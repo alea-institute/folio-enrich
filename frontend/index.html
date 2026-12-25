@@ -3354,7 +3354,11 @@
 
   .upload-zone:hover { border-color: var(--accent-dim); color: var(--text); }
   .upload-zone.dragover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 5%, transparent); }
-  .upload-zone input { display: none; }
+  .upload-zone:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .input-notice { font-size: 12px; color: var(--text-dim); overflow-wrap: anywhere; }
+  .input-notice:not(:empty) { margin-bottom: 12px; }
+  .input-notice.error { color: var(--red); }
 
   /* Scrollbar */
   ::-webkit-scrollbar { width: 5px; height: 5px; }
@@ -3987,10 +3991,11 @@
       </div>
 
       <!-- File upload -->
-      <div class="upload-zone" id="uploadZone" onclick="document.getElementById('fileInput').click()">
+      <div class="upload-zone" id="uploadZone" role="button" tabindex="0" onclick="document.getElementById('fileInput').click()">
         Drop a file here or click to upload (PDF, DOCX, HTML, MD, TXT, RTF, EML, MSG)
-        <input type="file" id="fileInput" accept=".pdf,.docx,.html,.htm,.md,.txt,.rtf,.eml,.msg" onchange="handleFileUpload(event)">
       </div>
+      <input type="file" id="fileInput" accept=".pdf,.docx,.html,.htm,.md,.txt,.rtf,.eml,.msg" onchange="handleFileUpload(event)" hidden>
+      <div class="input-notice" id="inputNotice" role="status"></div>
 
       <!-- Text input -->
       <textarea id="docInput" placeholder="Paste your legal document text here..."></textarea>
@@ -6051,6 +6056,7 @@ async function init() {
   const docInputEl = document.getElementById('docInput');
   if (docInputEl) {
     docInputEl.addEventListener('input', () => {
+      if (!_upload) setInputNotice('');
       if (isDemoMode) {
         exitDemoMode({ clearResults: true });
         showDemoToast('Exited demo — edit freely, then run a live enrichment.');
@@ -7355,19 +7361,56 @@ function onLLMChipClick() {
 
 function setupDragDrop() {
   const zone = document.getElementById('uploadZone');
-  zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('dragover'); });
-  zone.addEventListener('dragleave', () => zone.classList.remove('dragover'));
-  zone.addEventListener('drop', e => {
+  const holdsFiles = e => e.dataTransfer?.types.includes('Files');
+  const takesFiles = e => zone.contains(e.target) || e.target.id === 'docInput';
+  zone.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    zone.click();
+  });
+  // The browser opens a dropped file in place of this page unless the page claims it.
+  document.addEventListener('dragover', e => {
+    if (!holdsFiles(e)) return;
+    e.preventDefault();
+    zone.classList.toggle('dragover', takesFiles(e));
+  });
+  document.addEventListener('dragleave', e => { if (!e.relatedTarget) zone.classList.remove('dragover'); });
+  document.addEventListener('drop', e => {
+    if (!holdsFiles(e)) return;
     e.preventDefault();
     zone.classList.remove('dragover');
-    if (e.dataTransfer.files.length) processFile(e.dataTransfer.files[0]);
+    const files = e.dataTransfer.files;
+    if (!takesFiles(e)) setInputNotice('To upload a file, drop it on the upload box.', true);
+    else if (files.length > 1) setInputNotice('Upload one file at a time.', true);
+    else if (files.length) processFile(files[0]);
   });
 }
 
 function handleFileUpload(event) {
-  if (reviewBusy()) return;
   const file = event.target.files[0];
+  event.target.value = '';  // so choosing the same file again fires a change
   if (file) processFile(file);
+}
+
+function setInputNotice(text, isError = false) {
+  const el = document.getElementById('inputNotice');
+  el.classList.toggle('error', isError);
+  el.textContent = text;
+}
+
+// The file being read, or null. A newer upload, a sample, or Clear replaces it.
+let _upload = null;
+
+function dropUpload() {
+  _upload = null;
+  setInputNotice('');
+}
+
+// FastAPI sends a string for its own errors and a list for a rejected request body.
+function errorDetail(err, fallback) {
+  const detail = err?.detail;
+  if (Array.isArray(detail)) return detail.map(item => item?.msg).filter(Boolean).join('; ') || fallback;
+  return typeof detail === 'string' && detail ? detail : fallback;
 }
 
 // Formats whose raw bytes/source aren't clean prose — the backend extracts
@@ -7389,50 +7432,63 @@ function readFileAsBase64(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result.split(',')[1]);
-    reader.onerror = reject;
+    reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(file);
   });
 }
 
+async function readFileAsText(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const utf16 = { '255,254': 'utf-16le', '254,255': 'utf-16be' }[bytes.slice(0, 2).join()];
+  let text;
+  try {
+    text = new TextDecoder(utf16 || 'utf-8', { fatal: true }).decode(bytes);
+  } catch (e) {
+    text = new TextDecoder('windows-1252').decode(bytes);  // older Windows text files
+  }
+  if (text.includes('\0')) throw new Error('this file type is not supported');
+  return text;
+}
+
+async function readUpload(file) {
+  const ext = file.name.split('.').pop().toLowerCase();
+  if (!needsServerExtraction(file.name)) return readFileAsText(file);
+  // Binary formats go as base64; markup formats (HTML/EML) go as raw text —
+  // their ingestors expect raw markup, not base64.
+  const content = EXTRACT_BINARY_EXTS.includes(ext) ? await readFileAsBase64(file) : await readFileAsText(file);
+  const r = await fetch(`${API}/enrich/extract`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content, filename: file.name }),
+  });
+  if (!r.ok) throw new Error(errorDetail(await r.json().catch(() => ({})), `the server answered ${r.status}`));
+  return (await r.json()).text || '';
+}
+
 async function processFile(file) {
   if (reviewBusy()) return;
-  uploadedFilename = file.name;
-  const ext = file.name.split('.').pop().toLowerCase();
+  const upload = _upload = { name: file.name };
   const ta = document.getElementById('docInput');
-
-  const isBinary = EXTRACT_BINARY_EXTS.includes(ext);
-  const needsExtraction = isBinary || EXTRACT_TEXT_EXTS.includes(ext);
-
-  if (needsExtraction) {
-    // Binary formats go as base64; markup formats (HTML/EML) go as raw text —
-    // their ingestors expect raw markup, not base64.
-    const content = isBinary ? await readFileAsBase64(file) : await file.text();
-    const prevValue = ta.value;
-    ta.value = '';
-    ta.placeholder = `Extracting text from ${file.name}…`;
-    try {
-      const r = await fetch(`${API}/enrich/extract`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content, filename: file.name }),
-      });
-      if (!r.ok) {
-        const err = await r.json().catch(() => ({}));
-        throw new Error(err.detail || `Extraction failed (${r.status})`);
-      }
-      const data = await r.json();
-      ta.value = data.text || '';
-      ta.placeholder = `Extracted from ${file.name} (${(file.size/1024).toFixed(1)} KB) — edit before enriching if needed.`;
-      applyDebugTruncation();
-    } catch (e) {
-      ta.value = prevValue;
-      ta.placeholder = `Could not extract text from ${file.name}: ${e.message}`;
-    }
-  } else {
-    // Already-readable text formats (TXT, MD, …) — show the source directly.
-    const text = await file.text();
+  const before = ta.value;
+  setInputNotice(`Reading ${file.name}…`);
+  try {
+    const text = await readUpload(file);
+    if (_upload !== upload) return;
+    if (!text.trim()) throw new Error('no text found in the file');
+    if (ta.value !== before) throw new Error('the text below changed while the file was read');
+    if (isDemoMode) exitDemoMode({ clearResults: true });
     ta.value = text;
+    uploadedFilename = file.name;
     applyDebugTruncation();
+    setInputNotice(`Loaded ${file.name} (${(file.size/1024).toFixed(1)} KB). You can edit the text before enriching.`);
+  } catch (e) {
+    if (_upload !== upload) return;
+    const kept = ta.value.trim() ? ' The text below was kept.' : '';
+    const reason = e instanceof TypeError ? 'the server could not be reached'
+      : e instanceof DOMException ? 'the browser could not read the file' : e.message;
+    setInputNotice(`Could not load ${file.name}: ${reason.replace(/\.$/, '')}.${kept}`, true);
+  } finally {
+    if (_upload === upload) _upload = null;
   }
 }
 
@@ -7498,7 +7554,16 @@ async function submitEnrichmentForTransition() {
   const originJobId = currentJobId;
   const reviewing = isReviewSet();
   let content = document.getElementById('docInput').value.trim();
-  if (!content) return;
+  if (_upload) {
+    setInputNotice(`Still reading ${_upload.name}. Enrich when it has loaded.`);
+    return;
+  }
+  if (!content) {
+    setInputNotice('Paste text or upload a file first.', true);
+    document.getElementById('docInput').focus();
+    return;
+  }
+  setInputNotice('');
 
   // Soft lockdown: running a live enrichment consciously exits demo mode, and the
   // demo's baked results must not linger beside the live run's.
@@ -7583,7 +7648,7 @@ async function submitEnrichmentForTransition() {
     if (reviewing && currentJobId !== originJobId) return;
     if (!r.ok) {
       const err = await r.json().catch(() => ({ detail: r.statusText }));
-      throw new Error(err.detail || r.statusText);
+      throw new Error(errorDetail(err, r.statusText));
     }
 
     const data = await r.json();
@@ -15782,11 +15847,12 @@ async function generateSynthetic() {
     if (!stillDisplayed()) return;
     if (!r.ok) {
       const err = await r.json().catch(() => ({ detail: r.statusText }));
-      throw new Error(err.detail || 'Generation failed');
+      throw new Error(errorDetail(err, 'Generation failed'));
     }
 
     const data = await r.json();
     if (!stillDisplayed()) return;
+    dropUpload();
     document.getElementById('docInput').value = data.document;
     uploadedFilename = null;
     applyDebugTruncation();
@@ -15843,6 +15909,7 @@ function toggleUncertain() {
 
 function prefillSample(name) {
   if (reviewBusy()) return;
+  dropUpload();
   const ta = document.getElementById('docInput');
   ta.value = window.OVERLAP_SAMPLES?.[name] || window.CANON_SAMPLES?.[name] || SAMPLES[name] || '';
   uploadedFilename = null;
@@ -15869,6 +15936,7 @@ function loadCanonSample(slug) {
     return;
   }
   // Otherwise prefill the document input from the Canon source text (mirrors prefillSample).
+  dropUpload();
   const ta = document.getElementById('docInput');
   ta.value = (window.CANON_SAMPLES && window.CANON_SAMPLES[slug]) || '';
   uploadedFilename = null;
@@ -15902,7 +15970,7 @@ function clearWorkspace({ preserveUrl = false } = {}) {
   } catch (e) { /* ignore */ }
   const ta = document.getElementById('docInput');
   ta.value = '';
-  ta.placeholder = 'Paste your legal document text here...';
+  dropUpload();
   document.getElementById('overlapPanel').hidden = true;
   document.getElementById('regionLegend').hidden = true;
   document.getElementById('annotatedText').innerHTML = '';

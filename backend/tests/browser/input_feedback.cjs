@@ -1,0 +1,201 @@
+// Driven by backend/tests/test_input_feedback_browser.py.
+const assert = require('node:assert/strict');
+const { openApp, makeJob, run } = require('./page_harness.cjs');
+
+const JOB = '22222222-2222-4222-8222-222222222222';
+const pdf = name => ({ name, mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 stub') });
+const txt = (name, content) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(content) });
+
+async function open(browser, extract, extra = () => undefined, options) {
+  const app = await openApp(browser, call => {
+    if (call.path === '/enrich/extract') return extract(call.body.filename, call);
+    return extra(call);
+  }, options);
+  const { page } = app;
+  await app.settled();
+  return {
+    ...app,
+    box: page.locator('#docInput'),
+    upload: file => page.locator('#fileInput').setInputFiles(file),
+    says: text => page.getByText(text).first().waitFor(),
+    submitted: () => app.requests.filter(call => call.method === 'POST' && call.path === '/enrich'),
+  };
+}
+
+const extracted = name => ({ json: { text: `Text of ${name}`, format: 'pdf', filename: name } });
+
+// The user's text stays, the reason is on screen, and the job is not named after the failed file.
+async function failedUploadSaysWhy(browser) {
+  const app = await open(browser,
+    () => ({ status: 422, json: { detail: 'Could not extract text: broken file' } }),
+    ({ method, path }) => method === 'POST' && path === '/enrich' ? { status: 500, json: { detail: 'stop' } } : undefined);
+  await app.box.fill('My own text');
+  await app.upload(pdf('broken.pdf'));
+  await app.says('Could not load broken.pdf: Could not extract text: broken file. The text below was kept.');
+  assert.equal(await app.box.inputValue(), 'My own text');
+  await app.page.evaluate(() => { _llmBannerDismissed = true; });
+  await app.page.locator('#enrichBtn').click();
+  await app.settled();
+  assert.equal(app.submitted()[0].body.filename, undefined);
+  assert.deepEqual(app.errors, []);
+}
+
+async function droppedConnectionSaysWhy(browser) {
+  const app = await open(browser, () => 'abort');
+  await app.upload(pdf('brief.pdf'));
+  await app.says('Could not load brief.pdf: the server could not be reached.');
+}
+
+async function emptyFileSaysSo(browser) {
+  const app = await open(browser, () => ({ json: { text: '  \n' } }));
+  await app.box.fill('My own text');
+  await app.upload(txt('blank.txt', ' \n'));
+  await app.says('Could not load blank.txt: no text found in the file.');
+  await app.upload(pdf('scan.pdf'));
+  await app.says('Could not load scan.pdf: no text found in the file.');
+  assert.equal(await app.box.inputValue(), 'My own text');
+}
+
+async function emptyEnrichSaysSo(browser) {
+  const app = await open(browser, extracted);
+  await app.page.locator('#enrichBtn').click();
+  await app.says('Paste text or upload a file first.');
+  assert.equal(await app.page.evaluate(() => document.activeElement.id), 'docInput');
+  await app.box.pressSequentially('a');
+  assert.equal(await app.page.locator('#inputNotice').textContent(), '');
+}
+
+async function lastUploadWins(browser) {
+  let releaseSlow;
+  const slow = new Promise(resolve => { releaseSlow = resolve; });
+  const app = await open(browser, async name => { if (name === 'slow.pdf') await slow; return extracted(name); });
+  await app.upload(pdf('slow.pdf'));
+  await app.upload(pdf('fast.pdf'));
+  await app.page.waitForFunction(() => document.getElementById('docInput').value === 'Text of fast.pdf');
+  releaseSlow();
+  await app.settled();
+  assert.equal(await app.box.inputValue(), 'Text of fast.pdf');
+  assert.equal(await app.page.evaluate(() => uploadedFilename), 'fast.pdf');
+}
+
+async function enrichWaitsForUpload(browser) {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const app = await open(browser, async name => { await gate; return extracted(name); });
+  await app.box.fill('Old text');
+  await app.upload(pdf('new.pdf'));
+  await app.says('Reading new.pdf…');
+  await app.page.locator('#enrichBtn').click();
+  await app.says('Still reading new.pdf. Enrich when it has loaded.');
+  release();
+  await app.says('Loaded new.pdf');
+  assert.equal(await app.box.inputValue(), 'Text of new.pdf');
+  assert.equal(app.submitted().length, 0);
+}
+
+async function typingDuringUploadIsKept(browser) {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const app = await open(browser, async name => { await gate; return extracted(name); });
+  await app.upload(pdf('new.pdf'));
+  await app.box.fill('Typed meanwhile');
+  release();
+  await app.says('Could not load new.pdf: the text below changed while the file was read.');
+  assert.equal(await app.box.inputValue(), 'Typed meanwhile');
+}
+
+async function clearCancelsUpload(browser) {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const app = await open(browser, async name => { await gate; return extracted(name); });
+  await app.upload(pdf('new.pdf'));
+  await app.page.getByRole('button', { name: 'Clear', exact: true }).first().click();
+  release();
+  await app.settled();
+  assert.equal(await app.box.inputValue(), '');
+}
+
+async function sameFileLoadsAgain(browser) {
+  const app = await open(browser, extracted);
+  await app.upload(txt('memo.txt', 'Memo text'));
+  await app.page.waitForFunction(() => document.getElementById('docInput').value === 'Memo text');
+  assert.equal(await app.page.locator('#fileInput').evaluate(el => el.files.length), 0);
+}
+
+async function keyboardOpensFilePicker(browser) {
+  for (const key of ['Enter', 'Space']) {
+    const app = await open(browser, extracted);
+    await app.page.getByRole('button', { name: /Drop a file here or click to upload/ }).focus();
+    const chooser = app.page.waitForEvent('filechooser');
+    await app.page.keyboard.press(key);
+    await chooser;
+  }
+}
+
+async function rejectedRequestIsReadable(browser) {
+  const app = await open(browser, extracted, ({ method, path }) => method === 'POST' && path === '/enrich'
+    ? { status: 422, json: { detail: [{ loc: ['body', 'content'], msg: 'Text is too long' }] } } : undefined);
+  await app.page.evaluate(() => { _llmBannerDismissed = true; });
+  await app.box.fill('Some text');
+  await app.page.locator('#enrichBtn').click();
+  await app.says('Error: Text is too long');
+}
+
+function dropOn(page, selector, files) {
+  return page.locator(selector).evaluate((el, items) => {
+    const dataTransfer = new DataTransfer();
+    for (const { name, bytes } of items) dataTransfer.items.add(new File([new Uint8Array(bytes)], name));
+    const event = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer });
+    el.dispatchEvent(event);
+    return event.defaultPrevented;
+  }, files);
+}
+
+async function strayDropsKeepThePage(browser) {
+  const app = await open(browser, extracted);
+  const note = { name: 'note.txt', bytes: [...Buffer.from('Note')] };
+  assert.equal(await dropOn(app.page, '#tab-annotated', [note]), true, 'the browser would open the file');
+  await app.says('To upload a file, drop it on the upload box.');
+  await dropOn(app.page, '#uploadZone', [note, note]);
+  await app.says('Upload one file at a time.');
+  await dropOn(app.page, '#docInput', [note]);
+  await app.says('Loaded note.txt');
+  assert.equal(await app.box.inputValue(), 'Note');
+}
+
+async function unreadableTypesAreRefused(browser) {
+  const app = await open(browser, extracted);
+  await dropOn(app.page, '#uploadZone', [{ name: 'photo.png', bytes: [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13] }]);
+  await app.says('Could not load photo.png: this file type is not supported.');
+  assert.equal(await app.box.inputValue(), '');
+}
+
+async function windowsTextKeepsItsQuotes(browser) {
+  const app = await open(browser, extracted);
+  await app.upload({ name: 'old.txt', mimeType: 'text/plain', buffer: Buffer.from([0x93, 0x4c, 0x65, 0x73, 0x73, 0x6f, 0x72, 0x94]) });
+  await app.says('Loaded old.txt');
+  assert.equal(await app.box.inputValue(), '“Lessor”');
+  await app.upload({ name: 'wide.txt', mimeType: 'text/plain', buffer: Buffer.from('\ufeffLessee', 'utf16le') });
+  await app.says('Loaded wide.txt');
+  assert.equal(await app.box.inputValue(), 'Lessee');
+}
+
+async function uploadLeavesTheDemo(browser) {
+  const demo = makeJob(JOB, 'Demo text');
+  const app = await open(browser, extracted);
+  await app.page.evaluate(job => {
+    isDemoMode = true; currentDemoSlug = 'demo'; currentJob = job;
+    document.getElementById('annotatedText').innerHTML = 'Demo text';
+  }, demo);
+  await app.upload(txt('mine.txt', 'Mine'));
+  await app.page.waitForFunction(() => document.getElementById('docInput').value === 'Mine');
+  assert.equal(await app.page.evaluate(() => isDemoMode), false);
+  assert.equal(await app.page.locator('#annotatedText').textContent(), '');
+}
+
+run({
+  failedUploadSaysWhy, droppedConnectionSaysWhy, emptyFileSaysSo, emptyEnrichSaysSo, lastUploadWins,
+  enrichWaitsForUpload, typingDuringUploadIsKept, clearCancelsUpload, sameFileLoadsAgain, keyboardOpensFilePicker,
+  rejectedRequestIsReadable, strayDropsKeepThePage, unreadableTypesAreRefused, windowsTextKeepsItsQuotes,
+  uploadLeavesTheDemo,
+});
