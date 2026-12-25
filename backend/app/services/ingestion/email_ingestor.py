@@ -58,12 +58,14 @@ class EmailIngestor(IngestorBase):
             if body.get_content_type() == "text/html":
                 body_content = extract_html_text(body_content)
             parts.append(body_content)
-        elif isinstance(unsplit := msg.get_payload(), str) and unsplit.strip():
+        elif isinstance(msg.get_payload(), str):
             # A multipart message whose boundary is missing or wrong has no
-            # parts, only this text. Bytes the parser could not decode hide in
-            # it as surrogates.
-            text = _decode_unlabeled(unsplit.encode("utf-8", "surrogateescape"))
-            parts.append(extract_html_text(text) if _HTML_START.match(text) else text)
+            # parts. Take everything after the headers, from the source, because
+            # the parser has already replaced any accented bytes.
+            source = content.encode("utf-8", "replace") if raw_eml is None else raw_eml
+            text = _decode_unlabeled(re.split(rb"\r?\n\r?\n", source, maxsplit=1)[-1])
+            if text.strip():
+                parts.append(extract_html_text(text) if _HTML_START.match(text) else text)
 
         return "\n".join(parts)
 
