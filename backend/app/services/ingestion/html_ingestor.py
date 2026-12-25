@@ -26,6 +26,7 @@ _CSS_NUMBERS = {
     "none": "", "disc": "", "circle": "", "square": "", "decimal": "1", "lower-alpha": "a", "lower-latin": "a",
     "upper-alpha": "A", "upper-latin": "A", "lower-roman": "i", "upper-roman": "I",
 }
+_TYPED_NUMBER = re.compile(r"\s*[(\[]?(\w+)(?:[.)\]](?!\d)|(?:\.\d+)+\.?\s+[A-Z])")
 _ROMAN = (
     (1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"),
     (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i"),
@@ -57,39 +58,54 @@ def _drop_note_marks(soup: BeautifulSoup) -> None:
     "on all claims.<sup>1</sup> For" would read "claims.1 For", which hides the
     end of the sentence. The number that begins the note itself stays.
     """
-    for link in soup.find_all("a", href=True):
-        if link.decomposed or not _NOTE_MARK.fullmatch(link.get_text().strip()):
-            continue
-        raised = link.find_parent("sup") or (link if link.find("sup") else None)
-        if raised is None or "#" not in link["href"]:
-            continue
-        marks = re.split(r"[,;\s]+", raised.get_text().strip())
-        if all(map(_NOTE_MARK.fullmatch, marks)) and _follows_text(raised):
-            raised.decompose()
-
-
-def _follows_text(tag: Tag) -> bool:
-    """Whether text comes before *tag* in its own block."""
-    for node in tag.previous_elements:
+    in_block = False  # Whether text has come before in the same block.
+    after_text: set[int] = set()
+    links: list[Tag] = []
+    for node in soup.descendants:
         if isinstance(node, Tag):
             if node.name in _BLOCK_TAGS or node.name == "br":
-                return False
+                in_block = False
+            elif node.name in ("a", "sup") and in_block:
+                after_text.add(id(node))
+            if node.name == "a" and node.get("href"):
+                links.append(node)
         elif type(node) in (NavigableString, CData) and node.strip():
-            return True
-    return False
+            in_block = True
+
+    for link in links:
+        if "#" not in link["href"] or not _NOTE_MARK.fullmatch(link.get_text().strip()):
+            continue
+        raised = link.find_parent("sup") or (link if link.find("sup") else None)
+        if raised is None or id(raised) not in after_text:
+            continue
+        if all(map(_NOTE_MARK.fullmatch, re.split(r"[,;\s]+", raised.get_text().strip()))):
+            raised.clear()  # Taking the tag itself out would search all its neighbors.
 
 
 def _number_lists(soup: BeautifulSoup) -> None:
     """Write each number that a browser shows before a list item into the item's text."""
-    items: dict[int, tuple[Tag, list[Tag]]] = {}
+    # The nearest list or item around each tag, itself included. One pass finds them
+    # all, because asking each tag for its parents takes too long in a deep list.
+    holders: dict[int, Tag | None] = {id(soup): None}
+    in_menu: dict[int, bool] = {id(soup): False}
     owners: dict[int, Tag | None] = {}
-    for item in soup.find_all("li"):
-        owner = item.find_parent([*_LISTS, "li"])
-        if owner is not None and owner.name == "li":  # An item left open holds the ones after it.
-            owner = owners[id(owner)]
-        owners[id(item)] = owner
-        if owner is not None and owner.name == "ol" and owner.find_parent("nav") is None:
-            items.setdefault(id(owner), (owner, []))[1].append(item)
+    items: dict[int, tuple[Tag, list[Tag]]] = {}
+    texts: dict[int, NavigableString] = {}  # the first text of each item
+    for node in soup.descendants:
+        holder = holders[id(node.parent)]
+        if not isinstance(node, Tag):
+            if holder is not None and type(node) in (NavigableString, CData) and node.strip():
+                texts.setdefault(id(holder), node)
+            continue
+        in_menu[id(node)] = in_menu[id(node.parent)] or node.name == "nav"
+        holders[id(node)] = node if node.name == "li" or node.name in _LISTS else holder
+        if node.name != "li":
+            continue
+        # An item left open holds the ones after it.
+        owner = owners[id(holder)] if holder is not None and holder.name == "li" else holder
+        owners[id(node)] = owner
+        if owner is not None and owner.name == "ol" and not in_menu[id(owner)]:
+            items.setdefault(id(owner), (owner, []))[1].append(node)
     for owner, numbered in items.values():
         backward = owner.has_attr("reversed")
         count = _whole_number(owner.get("start"), len(numbered) if backward else 1)
@@ -97,13 +113,18 @@ def _number_lists(soup: BeautifulSoup) -> None:
             count = _whole_number(item.get("value"), count)
             marker = _marker(item, owner, count)
             count += -1 if backward else 1
-            text = next((
-                node for node in item.descendants
-                if type(node) in (NavigableString, CData) and node.strip() and node.find_parent([*_LISTS, "li"]) is item
-            ), None)
-            # An author who numbers items by hand hides the browser's own numbers.
-            if marker and text is not None and not re.match(rf"\s*[(\[]?{re.escape(marker)}[.)\]]", text):
+            text = texts.get(id(item))
+            if marker and text is not None and not _is_numbered(text, marker):
                 text.replace_with(NavigableString(f"{marker}. {text.lstrip()}"))
+
+
+def _is_numbered(text: str, marker: str) -> bool:
+    """Whether an author typed the number. Such a page hides the browser's own numbers.
+
+    "1. Term" and "1.1 Term" are numbered. "1.5 million dollars" is not.
+    """
+    typed = _TYPED_NUMBER.match(text)
+    return typed is not None and typed[1] == marker
 
 
 def _marker(item: Tag, owner: Tag, count: int) -> str:

@@ -33,3 +33,9 @@ def test_other_raised_text_and_links_stay(html):
     import re
 
     assert _read(f"<p>{html}</p>") == re.sub("<[^>]+>", "", html)
+
+
+@pytest.mark.timeout(5)
+def test_many_marks_read_quickly():
+    mark = '<sup><a href="#1">1</a></sup><i> </i>'
+    assert _read(f"<p>{mark * 12000}</p>").strip() == "1"

@@ -52,3 +52,13 @@ def test_items_left_open():
 def test_the_elements_carry_the_number_too():
     _, elements = ingest_with_elements(DocumentInput(content="<ol><li>x</li></ol>", format=DocumentFormat.HTML))
     assert [item.text for item in elements] == ["1. x"]
+
+
+def test_an_amount_is_not_a_number_typed_by_hand():
+    assert _read("<ol><li>1.5 million dollars<li>2.1 Term</ol>") == ["1. 1.5 million dollars", "2.1 Term"]
+
+
+@pytest.mark.timeout(5)
+def test_a_very_deep_list_reads_quickly():
+    depth = 6000
+    assert _read("<ol><li>" * depth + "End" + "</li></ol>" * depth) == ["1. End"]
