@@ -13856,6 +13856,8 @@ async function clearAllFeedback() {
     if (resp.status === 403) { _showInfoToast('Admin only on this server'); return; }
     if (!resp.ok) throw new Error('Clear failed');
     Object.keys(_feedbackCache).forEach(k => delete _feedbackCache[k]);
+    // The server deleted the notes too. Text it never accepted stays.
+    Object.keys(_noteCache).forEach(k => { if (!_unsavedNotes.has(k)) delete _noteCache[k]; });
     loadInsights();
   } catch (e) {
     alert('Failed to clear feedback');
