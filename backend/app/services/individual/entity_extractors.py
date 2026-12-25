@@ -14,21 +14,6 @@ from app.models.annotation import Individual, IndividualClassLink, Span, StageEv
 
 logger = logging.getLogger(__name__)
 
-# A proper name's words, case-sensitive even inside an IGNORECASE pattern:
-# "Hennepin County", "the Northern District of California", "St. Louis County".
-# Only a linking word lets the name run onto the next line, so a caption's next
-# line (a party, a docket number) stays out.
-_NAME_WORD = r"(?:(?:St|Ste|Mt|Ft)\.[^\S\n]*)?[A-Z][\w'’-]*"
-_PLACE_NAME = (
-    rf"(?-i:(?:the\s+)?{_NAME_WORD}"
-    rf"(?:(?:\s+(?:of|for|and|in)\s+(?:the\s+)?|[^\S\n]+){_NAME_WORD})*)"
-)
-# States with more than one federal district, as reporters abbreviate them.
-_DISTRICT_STATE = (
-    r"(?:Ala|Ark|Cal|Fla|Ga|Ill|Ind|Iowa|Ky|La|Mich|Miss|Mo|N\.\s?C|N\.\s?Y|"
-    r"Ohio|Okla|Pa|Tenn|Tex|Va|W\.\s?Va|Wash|Wis)(?:\.|\b)"
-)
-
 
 class EntityExtractor(ABC):
     """Base class for individual entity extractors."""
@@ -236,6 +221,22 @@ class PercentageExtractor(EntityExtractor):
             matched = m.group().strip()
             results.append(self._make_individual(text, matched, m.start(), m.end()))
         return results
+
+
+# A proper name's words, case-sensitive even inside an IGNORECASE pattern:
+# "Hennepin County", "the Northern District of California", "St. Louis County".
+# Only a linking word lets the name run onto the next line, so a caption's next
+# line (a party, a docket number) stays out.
+_NAME_WORD = r"(?:(?:St|Ste|Mt|Ft)\.[^\S\n]*)?[A-Z][\w'’-]*"
+_PLACE_NAME = (
+    rf"(?-i:(?:the\s+)?{_NAME_WORD}"
+    rf"(?:(?:\s+(?:of|for|and|in)\s+(?:the\s+)?|[^\S\n]+){_NAME_WORD})*)"
+)
+# States with more than one federal district, as reporters abbreviate them.
+_DISTRICT_STATE = (
+    r"(?:Ala|Ark|Cal|Fla|Ga|Ill|Ind|Iowa|Ky|La|Mich|Miss|Mo|N\.\s?C|N\.\s?Y|"
+    r"Ohio|Okla|Pa|Tenn|Tex|Va|W\.\s?Va|Wash|Wis)(?:\.|\b)"
+)
 
 
 class CourtExtractor(EntityExtractor):
