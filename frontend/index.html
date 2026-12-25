@@ -4996,8 +4996,7 @@ function resetPropositionSessionState() {
 // activeOntology is seeded from the <html data-ontology> attribute that the
 // pre-paint resolver already set (URL param > localStorage > 'folio'). ONTOLOGIES
 // and ONTOLOGY_ALLOW start with a static FOLIO+Canon fallback and are replaced
-// once GET /ontologies hydrates. _finalJobTimer holds the orphaned post-complete
-// re-fetch so an ontology switch can cancel it.
+// once GET /ontologies hydrates.
 let activeOntology = document.documentElement.getAttribute('data-ontology') || 'folio';
 let ONTOLOGIES = {
   folio: { display_name: 'FOLIO', default: true, iri_roots: ['https://folio.openlegalstandard.org/'] },
@@ -5008,7 +5007,6 @@ let ONTOLOGY_ALLOW = new Set(['folio', 'canon', 'both']);
 let _canonFontInjected = false;
 let _ontologyPopoverOpen = false;
 let _ontologyOutsideClickHandler = null;
-let _finalJobTimer = null;
 
 function _localKeyName(provider) { return 'folio_enrich_api_key_' + (provider || ''); }
 function loadLocalKey(provider) {
@@ -8115,10 +8113,7 @@ function startSSE() {
     // Fetch final job for full render (concepts list, metadata, triples, exports)
     fetchFinalJob();
     if (propositionAnnotationMode) setTimeout(() => ensurePropositionSession(false), 0);
-    // Re-fetch after delay to pick up post-pipeline assessments (e.g., areas of law).
-    // Store the handle so an ontology switch / clearAll can cancel a stale repaint.
-    if (_finalJobTimer) clearTimeout(_finalJobTimer);
-    _finalJobTimer = setTimeout(() => { _finalJobTimer = null; fetchFinalJob(); }, 4000);
+
   });
 
   eventSource.addEventListener('error', (e) => {
@@ -8141,12 +8136,6 @@ function closeSSE() {
   if (eventSource) {
     eventSource.close();
     eventSource = null;
-  }
-  // Cancel any pending post-complete re-fetch so a stale job can't repaint after
-  // the stream ends (e.g. after an ontology switch).
-  if (_finalJobTimer) {
-    clearTimeout(_finalJobTimer);
-    _finalJobTimer = null;
   }
   // The stream is done — the ontology can be changed again (AC-7).
   setOntologySwitcherDisabled(false);
