@@ -14,8 +14,20 @@ logger = logging.getLogger(__name__)
 # (collapsed below like any other whitespace) keeps every offset consistent.
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
+# Characters a reader never sees that split a word for every matcher: soft
+# hyphen, zero-width space, word joiner, and byte-order mark. A soft hyphen that
+# ends a line marks a broken word, so the line break goes too. Zero-width joiners
+# stay, because Persian, Indic scripts, and emoji need them.
+_INVISIBLE_CHARS = re.compile(r"\u00ad[^\S\n]*\n[^\S\n]*(?=[^\W\d_])|[\u00ad\u200b\u2060\ufeff]")
+# PDFs often hold "fi" and similar pairs as one character.
+_LIGATURES = str.maketrans({
+    "\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\ufb04": "ffl",
+    "\ufb05": "st", "\ufb06": "st",
+})
+
 
 def normalize_whitespace(text: str) -> str:
+    text = _INVISIBLE_CHARS.sub("", text).translate(_LIGATURES)
     text = _CONTROL_CHARS.sub(" ", text)
     # Collapse runs of whitespace (except newlines) to single space
     text = re.sub(r"[^\S\n]+", " ", text)
