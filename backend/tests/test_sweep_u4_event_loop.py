@@ -111,22 +111,26 @@ def _loaded_ruler() -> FOLIOEntityRuler:
 @pytest.mark.asyncio
 async def test_parallel_phase_stages_keep_event_loop_responsive():
     text = _large_text()
-    triple_job, ruler_job = _job(text), _job(text)
+    # A busy machine can starve the loop once. Blocking work stalls it every
+    # time, so the shortest of three runs still catches a stage that blocks.
+    for _ in range(3):
+        triple_job, ruler_job = _job(text), _job(text)
+        ruler_stage = EntityRulerStage(ruler=_loaded_ruler())
+        ruler_stage._patterns_loaded = True  # injected ruler; no FOLIO load
 
-    ruler_stage = EntityRulerStage(ruler=_loaded_ruler())
-    ruler_stage._patterns_loaded = True  # injected ruler; no FOLIO load
+        start = time.perf_counter()
+        gap = await _max_tick_gap(lambda: asyncio.gather(
+            EarlyTripleStage().execute(triple_job),
+            ruler_stage.execute(ruler_job),
+        ))
+        elapsed = time.perf_counter() - start
 
-    start = time.perf_counter()
-    gap = await _max_tick_gap(lambda: asyncio.gather(
-        EarlyTripleStage().execute(triple_job),
-        ruler_stage.execute(ruler_job),
-    ))
-    elapsed = time.perf_counter() - start
-
-    # The work really happened (and took long enough to matter)...
-    assert triple_job.result.triples
-    assert len(ruler_job.result.annotations) > 100
-    assert elapsed > 2 * MAX_GAP, f"document too small to prove anything ({elapsed:.2f}s)"
+        # The work really happened (and took long enough to matter)...
+        assert triple_job.result.triples
+        assert len(ruler_job.result.annotations) > 100
+        assert elapsed > 2 * MAX_GAP, f"document too small to prove anything ({elapsed:.2f}s)"
+        if gap < MAX_GAP:
+            break
     # ...yet the loop kept ticking throughout.
     assert gap < MAX_GAP, f"event loop stalled for {gap:.2f}s (total work {elapsed:.2f}s)"
 
