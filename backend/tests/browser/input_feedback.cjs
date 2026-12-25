@@ -194,9 +194,61 @@ async function uploadLeavesTheDemo(browser) {
   assert.equal(await app.page.locator('#annotatedText').textContent(), '');
 }
 
+async function failedUploadSaysWhatToDo(browser) {
+  let answer = { json: { text: ' ' } };
+  const app = await open(browser, () => answer);
+  await app.upload(pdf('scan.pdf'));
+  await app.says('Could not load scan.pdf: no text found in the file. If it is a scan, run text recognition (OCR) on it, then upload it again.');
+  await app.upload(txt('blank.txt', ' '));
+  await app.says('Could not load blank.txt: no text found in the file. Upload another file or paste the text.');
+  await app.upload({ name: 'photo.png', mimeType: 'image/png', buffer: Buffer.from([137, 80, 0, 0]) });
+  await app.says('Could not load photo.png: this file type is not supported. Save it as PDF, DOCX, or TXT, then upload it again.');
+  answer = { status: 422, json: { detail: 'Could not extract text: broken file' } };
+  await app.upload(pdf('broken.pdf'));
+  await app.says('Could not load broken.pdf: Could not extract text: broken file. Upload it again, or paste its text.');
+  answer = 'abort';
+  await app.upload(pdf('brief.pdf'));
+  await app.says('Could not load brief.pdf: the server could not be reached. Check your connection, then upload it again.');
+}
+
+async function failedRunSaysWhatToDo(browser) {
+  let answer;
+  const app = await open(browser, extracted, ({ method, path }) => method === 'POST' && path === '/enrich' ? answer : undefined);
+  await app.page.evaluate(() => { _llmBannerDismissed = true; });
+  await app.box.fill('Tenant pays rent.');
+  for (const [reply, message] of [
+    ['abort', 'Error: the server could not be reached. Check your connection, then try again.'],
+    [{ status: 502, contentType: 'text/html', body: '<h1>Bad gateway</h1>' }, 'Error: the server answered 502. Try again in a minute.'],
+    [{ status: 429, json: { detail: 'Too many requests.' } }, 'Error: Too many requests. Try again in a minute.'],
+    [{ status: 422, json: { detail: 'Text is too long' } }, 'Error: Text is too long'],
+  ]) {
+    answer = reply;
+    await app.page.locator('#enrichBtn').click();
+    await app.page.waitForFunction(text => document.getElementById('statusText').textContent === text, message, { timeout: 3000 })
+      .catch(async () => assert.equal(await app.page.locator('#statusText').innerText(), message));
+    assert.equal(await app.box.inputValue(), 'Tenant pays rent.');
+  }
+}
+
+async function failedExportSaysWhatToDo(browser) {
+  const job = makeJob(JOB, 'Tenant pays rent.');
+  let answer;
+  const app = await open(browser, extracted, ({ path }) => path === `/enrich/${JOB}` ? { json: job } : path.endsWith('/export') ? answer : undefined, { query: `?job=${JOB}` });
+  const said = [];
+  app.page.on('dialog', dialog => { said.push(dialog.message()); void dialog.accept(); });
+  for (answer of ['abort', { status: 502, contentType: 'text/html', body: 'x' }, { status: 404, json: { detail: 'Job not found' } }]) {
+    await app.page.evaluate(() => exportFormat('json', '.json'));
+    await app.page.waitForTimeout(100);
+  }
+  assert.deepEqual(said, [
+    'Export failed: the server could not be reached. Check your connection, then try again.',
+    'Export failed: the server answered 502. Try again in a minute.',
+    'Export failed: Job not found',
+  ]);
+}
+
 run({
   failedUploadSaysWhy, droppedConnectionSaysWhy, emptyFileSaysSo, emptyEnrichSaysSo, lastUploadWins,
   enrichWaitsForUpload, typingDuringUploadIsKept, clearCancelsUpload, sameFileLoadsAgain, keyboardOpensFilePicker,
   rejectedRequestIsReadable, strayDropsKeepThePage, unreadableTypesAreRefused, windowsTextKeepsItsQuotes,
-  uploadLeavesTheDemo,
-});
+  uploadLeavesTheDemo, failedUploadSaysWhatToDo, failedRunSaysWhatToDo, failedExportSaysWhatToDo });
