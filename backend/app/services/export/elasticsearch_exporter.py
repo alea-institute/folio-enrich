@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 
 from app.models.job import Job
-from app.services.export.base import ExporterBase, union_fields
+from app.services.export.base import ExporterBase, review_fields, union_fields
 
 
 class ElasticsearchExporter(ExporterBase):
@@ -37,6 +37,7 @@ class ElasticsearchExporter(ExporterBase):
                     "confidence": concept.confidence,
                     "source": concept.source,
                     "document_type": job.result.metadata.get("document_type", ""),
+                    **review_fields(ann),
                 }
                 lines.append(json.dumps(doc))
 

@@ -12,7 +12,7 @@ from openpyxl.styles import Font, PatternFill
 
 from app.models.annotation import UNION_CONCEPT_FIELDS
 from app.models.job import Job
-from app.services.export.base import ExporterBase, union_cells
+from app.services.export.base import REVIEW_COLUMNS, ExporterBase, review_cells, union_cells
 from app.services.export.sanitize import clean_cell, has_formula_prefix
 
 
@@ -77,6 +77,7 @@ class ExcelExporter(ExporterBase):
         ]
         if job.result.ontology_id == "both":
             headers.extend(UNION_CONCEPT_FIELDS)
+        headers.extend(name.replace("_", " ").title() for name in REVIEW_COLUMNS)
         ws.append(headers)
         for cell in ws[1]:
             cell.font = Font(bold=True)
@@ -84,6 +85,7 @@ class ExcelExporter(ExporterBase):
         # Data rows
         row_idx = 2
         for ann in job.result.annotations:
+            review = review_cells(ann)
             for concept in ann.concepts:
                 branch_color = concept.branch_color or ""
                 hierarchy = " > ".join(concept.hierarchy_path) if concept.hierarchy_path else ""
@@ -104,6 +106,7 @@ class ExcelExporter(ExporterBase):
                 ]
                 if job.result.ontology_id == "both":
                     row_data.extend(union_cells(concept))
+                row_data.extend(review)
                 _append_row(ws, row_data)
 
                 # Apply branch color to the Branch cell

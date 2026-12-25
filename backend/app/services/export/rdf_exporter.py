@@ -4,7 +4,7 @@ import re
 
 from app.models.annotation import UNION_CONCEPT_FIELDS
 from app.models.job import Job
-from app.services.export.base import ExporterBase
+from app.services.export.base import ExporterBase, review_fields
 
 # Characters that Turtle forbids inside <...>.
 _NOT_IN_IRI = re.compile(r'[\x00-\x20<>"{}|\\^`]')
@@ -56,6 +56,9 @@ class RDFExporter(ExporterBase):
             ann_uri = URIRef(f"urn:folio-enrich:job:{job.id}:ann:{i}")
             g.add((ann_uri, RDF.type, OA.Annotation))
             g.add((doc_uri, OA.hasAnnotation, ann_uri))
+
+            for key, value in review_fields(ann).items():
+                g.add((ann_uri, NS["removalReason" if key == "removal_reason" else key], Literal(value)))
 
             # Target
             target = BNode()

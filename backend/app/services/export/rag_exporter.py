@@ -7,7 +7,7 @@ from collections.abc import Callable
 from app.models.annotation import Span, SPOTriple
 from app.models.document import TextChunk
 from app.models.job import Job
-from app.services.export.base import ExporterBase, union_fields
+from app.services.export.base import ExporterBase, review_fields, union_fields
 
 
 class _ByPlace[T]:
@@ -73,6 +73,7 @@ class RAGExporter(ExporterBase):
                         }
                         for c in ann.concepts
                     ],
+                    **review_fields(ann),
                 })
 
             # Find individuals within this chunk

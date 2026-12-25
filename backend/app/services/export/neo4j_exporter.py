@@ -5,7 +5,7 @@ import json
 
 from app.models.annotation import UNION_CONCEPT_FIELDS, TripleLink
 from app.models.job import Job
-from app.services.export.base import ExporterBase, union_cells
+from app.services.export.base import REVIEW_COLUMNS, ExporterBase, review_cells, union_cells
 from app.services.export.sanitize import has_formula_prefix, spreadsheet_csv_writer
 
 
@@ -24,7 +24,10 @@ class Neo4jExporter(ExporterBase):
         rels_buf = io.StringIO()
 
         write_node = spreadsheet_csv_writer(nodes_buf)
-        write_relationship = spreadsheet_csv_writer(rels_buf)
+        write_relationship_row = spreadsheet_csv_writer(rels_buf)
+
+        def write_relationship(row: list, review: tuple | list = ("",) * len(REVIEW_COLUMNS)) -> None:
+            write_relationship_row([*row, *review])
 
         # Nodes header
         extra = list(UNION_CONCEPT_FIELDS) + ["bridges"] if job.result.ontology_id == "both" else []
@@ -57,7 +60,7 @@ class Neo4jExporter(ExporterBase):
         concept_number = 0
 
         # Relationships header
-        write_relationship([":START_ID", ":END_ID", ":TYPE", "confidence", "span_start", "span_end"])
+        write_relationship([":START_ID", ":END_ID", ":TYPE", "confidence", "span_start", "span_end"], REVIEW_COLUMNS)
 
         for ann in job.result.annotations:
             for concept in ann.concepts:
@@ -83,7 +86,7 @@ class Neo4jExporter(ExporterBase):
                     doc_id, node_id, "CONTAINS_CONCEPT",
                     f"{concept.confidence:.4f}",
                     ann.span.start, ann.span.end,
-                ])
+                ], review_cells(ann))
 
         linked_concepts = seen_concepts.difference(unlinked_ids.values())
 

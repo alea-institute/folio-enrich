@@ -3,7 +3,7 @@ from __future__ import annotations
 import abc
 import json
 
-from app.models.annotation import SPOTriple, UNION_CONCEPT_FIELDS
+from app.models.annotation import Annotation, SPOTriple, UNION_CONCEPT_FIELDS
 from app.models.job import Job
 
 
@@ -17,6 +17,28 @@ def union_cells(concept) -> list:
         value = getattr(concept, key)
         cells.append(json.dumps(value) if isinstance(value, list) else value)
     return cells
+
+
+# The last columns of each table that lists tags.
+REVIEW_COLUMNS = ("rating", "note", "removal_reason")
+
+
+def review_fields(ann: Annotation) -> dict[str, str]:
+    """A tag's rating and note, and why it was removed. Only what a reviewer gave.
+
+    In a review set each candidate has its own feedback, so take the first concept's.
+    """
+    primary = ann.concepts[0].candidate_id if ann.concepts else None
+    for item in ann.feedback:
+        if item.review_primary is None or item.review_primary.candidate_id == primary:
+            values = (item.rating, item.comment, item.removal_reason)
+            return {key: value for key, value in zip(REVIEW_COLUMNS, values, strict=True) if value}
+    return {}
+
+
+def review_cells(ann: Annotation) -> list[str]:
+    fields = review_fields(ann)
+    return [fields.get(key, "") for key in REVIEW_COLUMNS]
 
 
 def triple_link_fields(triple: SPOTriple) -> dict[str, list[dict]]:
