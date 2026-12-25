@@ -686,7 +686,7 @@ def _concurrent_review_process(base_dir, action, payload, entering, read_started
         reads += 1
         if reads == 2:  # First read authorizes, the second is inside the transaction.
             read_started.set()
-            if release is not None and not release.wait(30):
+            if release is not None and not release.wait(90):
                 raise AssertionError("Timed out holding the transaction")
         return job
 
@@ -707,6 +707,9 @@ def _concurrent_review_process(base_dir, action, payload, entering, read_started
     asyncio.run(submit())
 
 
+# Each process imports the whole app first, which takes long on a busy machine. The
+# waits below only bound a failure; they end as soon as the event is set.
+@pytest.mark.timeout(150)
 async def test_overlapping_verdict_writes_are_atomic_across_processes(seeded_reviews, client):
     from multiprocessing import get_context
 
@@ -726,9 +729,9 @@ async def test_overlapping_verdict_writes_are_atomic_across_processes(seeded_rev
     ]
     workers[0].start()
     try:
-        assert first_read.wait(10)
+        assert first_read.wait(60)
         workers[1].start()
-        assert second_entering.wait(15)
+        assert second_entering.wait(60)
         blocked = not second_read.wait(0.5)
     finally:
         release.set()
