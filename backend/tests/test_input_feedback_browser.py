@@ -11,7 +11,8 @@ from tests.browser_support import run_browser_scenario
     "enrichWaitsForUpload", "typingDuringUploadIsKept", "clearCancelsUpload", "sameFileLoadsAgain",
     "keyboardOpensFilePicker", "rejectedRequestIsReadable", "strayDropsKeepThePage", "unreadableTypesAreRefused",
     "windowsTextKeepsItsQuotes", "uploadLeavesTheDemo", "failedUploadSaysWhatToDo",
-    "failedRunSaysWhatToDo", "failedExportSaysWhatToDo",
+    "failedRunSaysWhatToDo", "failedExportSaysWhatToDo", "unreadPagesAreNamed",
+    "unreadNoticeLeavesWithItsText", "failedUploadKeepsTheUnreadNotice",
 ])
 def test_input_feedback_browser(scenario):
     run_browser_scenario("input_feedback.cjs", scenario)
