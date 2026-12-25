@@ -16,7 +16,9 @@ from app.services.proposition.lexicon import (
     QUOTED_AUTHORITY_FRAME,
     QUOTED_COURT_FRAME,
     ARGUENDO_FRAME,
-    ARGUENDO_MARKERS,
+    ARGUENDO_LINKS,
+    ARGUENDO_OPENERS,
+    ARGUENDO_WORDS,
     COURT_LAW,
     PARTY_FACT,
     PARTY_LAW,
@@ -91,11 +93,14 @@ class PropositionExtractor:
         quote_ranges = self._quote_ranges(text, doc)
         attributed_quotes = set()
         for sentence in doc.sents:
-            sentence_lower = sentence.text.lower()
-            arguendo = next(
-                (m for m in ARGUENDO_MARKERS if re.search(rf"\b{re.escape(m)}\b", sentence_lower)),
-                None,
-            )
+            # Each qualified "assume" ("assume without deciding"), with its clause.
+            assumed = {}
+            for token in sentence:
+                if token.lemma_.lower() == "assume":
+                    qualified, clause = self._assumption(token, sentence)
+                    if qualified:
+                        assumed[token] = clause
+            even_if = re.search(r"\beven\s+if\b", sentence.text, re.IGNORECASE)
             emitted_arguendo = False
             emitted_reporting = False
             sharing = set()
@@ -115,7 +120,7 @@ class PropositionExtractor:
                 frame = REPORTING_VERBS.get(lemma)
                 if frame is None:
                     continue
-                complement = next(
+                complement = assumed.get(token) or next(
                     (child for child in token.children if child.dep_ in _COMPLEMENT_DEPS),
                     None,
                 )
@@ -127,7 +132,9 @@ class PropositionExtractor:
                     start <= complement.idx < end for start, end in quote_ranges
                 ):
                     continue
-                active_frame = ARGUENDO_FRAME if arguendo and lemma == "assume" else frame
+                active_frame = (
+                    ARGUENDO_FRAME if token in assumed or (even_if and lemma == "assume") else frame
+                )
                 if active_frame is ARGUENDO_FRAME:
                     emitted_arguendo = True
                 span = self._negation_safe_span(token, self._content_span(complement, text), text)
@@ -148,27 +155,15 @@ class PropositionExtractor:
 
             # "Even if" often has no reporting verb; treat its subordinate clause
             # as the assumed content while staying conservative to that exact marker.
-            if arguendo and not emitted_arguendo and arguendo == "even if":
-                # The parse bounds that clause, so the ruling beside it stays out.
-                marker = next(
-                    (t for t in sentence if t.lower_ == "if" and t.dep_ == "mark"
-                     and t.i > sentence.start and t.nbor(-1).lower_ == "even"),
-                    None,
-                )
-                if marker is None:
-                    continue
-                last = marker.head.right_edge
-                start, end, content = self._trim_span(
-                    text, marker.idx + len(marker), last.idx + len(last)
-                )
-                if content:
+            if even_if and not emitted_arguendo:
+                for start, end, content in self._even_if_spans(sentence, text):
                     results.append(
                         build(sentence, start, end, content, ARGUENDO_FRAME, "court", source_uri)
                     )
 
             # Do not promote attributed complements, questions, or quoted
             # predicates into direct assertions of the opinion's court.
-            if not emitted_reporting and not arguendo:
+            if not emitted_reporting and not assumed and not even_if:
                 root = sentence.root
                 quoted = any(start <= root.idx < end for start, end in quote_ranges)
                 if not quoted and "?" not in sentence.text and root.lemma_ not in REPORTING_VERBS:
@@ -279,6 +274,59 @@ class PropositionExtractor:
             if role in lemmas:
                 return role
         return "court" if lemmas & _COURT_SUBJECTS else fallback
+
+    @staticmethod
+    def _assumption(verb, sentence):
+        """Whether "assume" is qualified ("assume without deciding that ..."), and
+        the clause it governs.
+
+        The parser often hangs that clause on "deciding" or "sake", so read the
+        words up to "that" instead. The clause is None if they do not lead to one.
+        """
+        qualified = sentence.start < verb.i and verb.nbor(-1).lower_ == "even"
+        phrase = False
+        for token in sentence.doc[verb.i + 1 : sentence.end]:
+            if token.lower_ == "that":
+                return qualified, token.head if token.dep_ == "mark" else None
+            if token.lower_ in ARGUENDO_OPENERS or (phrase and token.lower_ in ARGUENDO_WORDS):
+                phrase = True
+                qualified = qualified or token.lower_ not in ARGUENDO_LINKS
+            elif not token.is_punct and not token.is_space:
+                break
+        return qualified, None
+
+    def _even_if_spans(self, sentence, text):
+        """Yield each "even if" clause of *sentence*, which the parse bounds."""
+        markers = [
+            t for t in sentence if t.lower_ == "if" and t.dep_ == "mark"
+            and t.i > sentence.start and t.nbor(-1).lower_ == "even"
+        ]
+        for marker, following in zip(markers, [*markers[1:], None]):
+            clause = marker.head
+            start = marker.idx + len(marker)
+            end = clause.right_edge.idx + len(clause.right_edge)
+            # A comma right after "if" opens an aside: "even if, as plaintiff contends, ...".
+            aside = re.compile(r"\s*,[^,.;]*,").match(text, start, end)
+            if aside:
+                start = aside.end()
+            for child in clause.children:
+                words = [t.lower_ for t in child.lefts]
+                if child.i > clause.i and "as" in words and child.lemma_.lower() in REPORTING_VERBS:
+                    end = min(end, child.left_edge.idx)  # "..., as plaintiff contends"
+                elif (
+                    child.dep_ == "conj" and clause.dep_ == "ROOT"
+                    and child.left_edge.nbor(-1).is_punct
+                    and any(t.dep_ in {"nsubj", "nsubjpass"} for t in child.lefts)
+                ):
+                    end = min(end, child.left_edge.idx)  # the ruling, parsed as a second clause
+            if following is not None and start < following.idx < end:
+                end = following.nbor(-1).idx
+            joined = re.search(r"[\s,]+(?:and|or|but)\s*$", text[start:end], re.IGNORECASE)
+            if joined:
+                end = start + joined.start()
+            span = self._trim_span(text, start, end)
+            if span[2]:
+                yield span
 
     @staticmethod
     def _quote_ranges(text, doc):
