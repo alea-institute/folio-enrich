@@ -11,7 +11,6 @@ from app.models.document import DocumentInput
 from app.services.ingestion.base import IngestorBase
 from app.services.ingestion.html_ingestor import extract_html_text
 
-
 # Headers carried into the document text, in reading order.
 KEPT_HEADERS = ("From", "To", "Cc", "Bcc", "Subject", "Date")
 
