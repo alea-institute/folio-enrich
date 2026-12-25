@@ -5,6 +5,7 @@ import binascii
 import email
 import email.policy
 import re
+from collections.abc import Iterator
 from email.message import EmailMessage
 
 from app.models.document import DocumentInput
@@ -37,6 +38,10 @@ class EmailIngestor(IngestorBase):
         # "decodes" into garbage; decode strictly and keep only real headers.
         raw_eml = _decode_b64_eml(content)
         source = content.encode("utf-8", "replace") if raw_eml is None else raw_eml
+        return self._message_text(source, decoded=raw_eml is None)
+
+    def _message_text(self, source: bytes, *, decoded: bool) -> str:
+        """The headers and body of a message, then those of each message attached to it."""
         msg = email.message_from_bytes(source, policy=email.policy.default)
         parts = []
 
@@ -52,7 +57,7 @@ class EmailIngestor(IngestorBase):
         # Extract body text
         body = msg.get_body(preferencelist=("plain", "html"))
         if body is not None:
-            body_content = _body_text(body, decoded=raw_eml is None)
+            body_content = _body_text(body, decoded=decoded)
             if body.get_content_type() == "text/html":
                 body_content = extract_html_text(body_content)
             parts.append(body_content)
@@ -64,7 +69,10 @@ class EmailIngestor(IngestorBase):
             if text.strip():
                 parts.append(extract_html_text(text) if _HTML_START.match(text) else text)
 
-        return "\n".join(parts)
+        texts = ["\n".join(parts)]
+        for attached, encoded in _attached_messages(msg):
+            texts.append(self._message_text(attached, decoded=decoded and not encoded))
+        return _join_messages(texts)
 
     def _ingest_msg(self, content: str) -> str:
         """Parse Outlook ``.msg`` files via ``olefile`` (BSD).
@@ -85,12 +93,16 @@ class EmailIngestor(IngestorBase):
         msg_bytes = base64.b64decode(content)
 
         with olefile.OleFileIO(io.BytesIO(msg_bytes)) as ole:
-            sender = _msg_str(ole, "0C1A")  # PidTagSenderName
-            to = _msg_str(ole, "0E04")  # PidTagDisplayTo
-            cc = _msg_str(ole, "0E03")  # PidTagDisplayCc
-            subject = _msg_str(ole, "0037")  # PidTagSubject
-            date = _msg_date(ole)  # PidTagClientSubmitTime
-            body = _msg_str(ole, "1000") or _msg_html_body(ole)  # PidTagBody
+            return _join_messages([self._msg_text(ole, folder) for folder in _msg_folders(ole)])
+
+    def _msg_text(self, ole, folder: str) -> str:
+        """The headers and body of the message whose properties are in *folder*."""
+        sender = _msg_str(ole, "0C1A", folder)  # PidTagSenderName
+        to = _msg_str(ole, "0E04", folder)  # PidTagDisplayTo
+        cc = _msg_str(ole, "0E03", folder)  # PidTagDisplayCc
+        subject = _msg_str(ole, "0037", folder)  # PidTagSubject
+        date = _msg_date(ole, folder)  # PidTagClientSubmitTime
+        body = _msg_str(ole, "1000", folder) or _msg_html_body(ole, folder)  # PidTagBody
 
         parts = []
         if sender:
@@ -154,18 +166,53 @@ def _body_text(part: EmailMessage, *, decoded: bool) -> str:
         return _decode_unlabeled(raw)
 
 
-def _msg_html_body(ole) -> str | None:
+def _join_messages(texts: list[str]) -> str:
+    """Put a blank line between a message and the ones attached to it."""
+    texts = [text for text in texts if text.strip()] or [""]
+    return "\n\n".join([*(text.rstrip("\r\n") for text in texts[:-1]), texts[-1]])
+
+
+def _attached_messages(msg: EmailMessage) -> Iterator[tuple[bytes, bool]]:
+    """Yield the source of each message attached to *msg*, and whether it was encoded.
+
+    Mail programs attach one as message/rfc822, or as a file named "*.eml". A
+    message inside an attached one is left for that one's own turn.
+    """
+    if msg.get_content_type() == "message/rfc822" or not msg.is_multipart():
+        return
+    for part in msg.get_payload():
+        encoded = str(part.get("Content-Transfer-Encoding", "")).strip().lower() in ("base64", "quoted-printable")
+        if part.get_content_type() == "message/rfc822":
+            source = part.get_payload(0).as_bytes()
+            # Encoding is against the standard here, so the parser took it for text.
+            decoded = _decode_b64_eml(source.decode("ascii", "replace")) if encoded else None
+            yield (source, False) if decoded is None else (decoded, True)
+        elif (part.get_filename() or "").lower().endswith(".eml"):
+            yield part.get_payload(decode=True) or b"", encoded
+        else:
+            yield from _attached_messages(part)
+
+
+def _msg_folders(ole) -> list[str]:
+    """The folder of an Outlook message, then those of the messages attached to it."""
+    return ["", *sorted(
+        "/".join(folder) + "/" for folder in ole.listdir(streams=False, storages=True)
+        if folder[-1] == "__substg1.0_3701000D"  # PidTagAttachDataObject
+    )]
+
+
+def _msg_html_body(ole, folder: str = "") -> str | None:
     """Text of an HTML-only message (PidTagHtml, PT_BINARY)."""
-    stream = "__substg1.0_10130102"
+    stream = f"{folder}__substg1.0_10130102"
     if not ole.exists(stream):
         return None
     return extract_html_text(_decode_unlabeled(ole.openstream(stream).read())) or None
 
 
-def _msg_str(ole, prop_id: str) -> str | None:
+def _msg_str(ole, prop_id: str, folder: str = "") -> str | None:
     """Read a MAPI string property, preferring Unicode (``001F``) over ASCII (``001E``)."""
     for type_suffix, encoding in (("001F", "utf-16-le"), ("001E", "cp1252")):
-        stream = f"__substg1.0_{prop_id}{type_suffix}"
+        stream = f"{folder}__substg1.0_{prop_id}{type_suffix}"
         if ole.exists(stream):
             raw = ole.openstream(stream).read()
             try:
@@ -176,23 +223,24 @@ def _msg_str(ole, prop_id: str) -> str | None:
     return None
 
 
-def _msg_date(ole) -> str | None:
+def _msg_date(ole, folder: str = "") -> str | None:
     """Best-effort ISO date from PidTagClientSubmitTime (0x0039, PT_SYSTIME).
 
     Fixed-width properties are stored 16 bytes each in the top-level
-    ``__properties_version1.0`` stream (32-byte header, then entries of
+    ``__properties_version1.0`` stream (32-byte header, or 24 bytes in an attached
+    message, then entries of
     ``[tag u32][flags u32][value u64]``). Returns ``None`` if absent/unparseable.
     """
     import datetime
     import struct
 
-    stream = "__properties_version1.0"
+    stream = f"{folder}__properties_version1.0"
     if not ole.exists(stream):
         return None
     try:
         data = ole.openstream(stream).read()
         target_tag = 0x00390040  # id 0x0039 (submit time) | type 0x0040 (PT_SYSTIME)
-        pos = 32
+        pos = 24 if folder else 32
         while pos + 16 <= len(data):
             tag = struct.unpack_from("<I", data, pos)[0]
             if tag == target_tag:
