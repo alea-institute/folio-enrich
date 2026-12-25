@@ -106,6 +106,27 @@ class EntityExtractor(ABC):
         )
 
 
+# A number, matched from its first digit: never the "000" of "1,000" or the "5"
+# of "0.5" or ".5". The first form is the European "1.234,56".
+_DIGITS = (
+    r"(?:(?<![\w.])\.\d+|(?<!\w)(?<!\d[.,/])"
+    r"(?:\d{1,3}(?:\.\d{3})+,\d{1,2}|\d(?:[\d,]*\d)?(?:\.\d+)?))"
+)
+_SCALE = r"(?:hundred|thousand|million|billion|trillion)"
+_NUMBER_WORD = (
+    r"(?:(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|"
+    r"thirty|forty|fifty|sixty|seventy|eighty|ninety)\b"
+    rf"|{_SCALE}\b(?:\s+and\b|(?<!hundred),)?)"
+)
+# "twenty-five", "two hundred and fifty", "one thousand, five hundred". The
+# "million" of "$5 million, thirty days" ends another number, so it starts none
+# here. The limit keeps a long run of number words from taking quadratic time.
+_WORDS = (
+    rf"\b(?!(?<=[\d)][\s-]){_SCALE}\b){_NUMBER_WORD}(?:[\s-]+{_NUMBER_WORD}){{0,20}}"
+)
+
+
 class MonetaryAmountExtractor(EntityExtractor):
     @property
     def name(self) -> str:
@@ -123,15 +144,11 @@ class MonetaryAmountExtractor(EntityExtractor):
     # suffixes are case-sensitive and must end the word, so "$10 more" or
     # "$20 Monthly" never absorb the next word's initial.
     _PATTERN = re.compile(
-        r"(?:[$€£¥₹])\s*\d(?:[\d,]*\d)?(?:\.\d+)?"
+        r"(?:[$€£¥₹])\s*(?:\d{1,3}(?:\.\d{3})+,\d{1,2}\b|\.\d+|\d(?:[\d,]*\d)?(?:\.\d+)?)"
         r"(?:\s*(?:hundred|thousand|million|billion|trillion)\b(?:\s+dollars?\b)?"
         r"|(?-i:\s?(?:[KMBT]|MM|bn)|[kmb]|mm)\b)?|"
-        r"\d(?:[\d,]*\d)?(?:\.\d+)?\s*(?:dollars?|cents?|USD|EUR|GBP|JPY)\b|"
-        r"(?:(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
-        r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|"
-        r"thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|"
-        r"million|billion|trillion)[\s-]*)+"
-        r"(?:dollars?|cents?|pounds?|euros?)\b",
+        rf"{_DIGITS}\s*(?:{_SCALE}\s+)?(?:dollars?|cents?|USD|EUR|GBP|JPY)\b|"
+        rf"{_WORDS}(?:\s+and\s+(?:no|\d\d)/100)?\s+(?:dollars?|cents?|pounds?|euros?)\b",
         re.IGNORECASE,
     )
 
@@ -166,14 +183,15 @@ class DateExtractor(EntityExtractor):
     _MONTHS = (
         r"January|February|March|April|May|June|July|August|"
         r"September|October|November|December|"
-        r"Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec"
+        r"Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec"
     )
 
     _PATTERN = re.compile(
-        rf"(?:(?:{_MONTHS})\.?\s+\d{{1,2}},?\s+\d{{4}})|"          # January 15, 2023
-        rf"(?:\d{{1,2}}\s+(?:{_MONTHS})\.?\s+\d{{4}})|"            # 15 January 2023
-        r"(?:\d{1,2}/\d{1,2}/\d{2,4})|"                            # 01/15/2023
-        r"(?:\d{4}-\d{2}-\d{2})|"                                  # 2023-01-15
+        rf"(?:\b(?:{_MONTHS})\.?\s+\d{{1,2}},?\s+\d{{4}}\b)|"      # January 15, 2023
+        rf"(?:\b\d{{1,2}}\s+(?:{_MONTHS})\.?\s+\d{{4}}\b)|"        # 15 January 2023
+        # 01/15/2023, but not part of a docket number such as 12345/67/8901
+        r"(?:(?<![\w/])\d{1,2}/\d{1,2}/(?:\d{4}|\d{2})(?![\w/]))|"
+        r"(?:(?<![\w-])\d{4}-\d{2}-\d{2}(?!-?\d))|"                 # 2023-01-15
         rf"(?:the\s+\d{{1,2}}(?:st|nd|rd|th)\s+day\s+of\s+(?:{_MONTHS})\.?,?\s+\d{{4}})",
         re.IGNORECASE,
     )
@@ -200,10 +218,10 @@ class DurationExtractor(EntityExtractor):
         return 0.90
 
     _PATTERN = re.compile(
-        r"(?:\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|"
-        r"eleven|twelve|thirteen|fourteen|fifteen|twenty|thirty|sixty|ninety)"
+        rf"(?:{_DIGITS}|{_WORDS})"
         r"(?:\s*\(\d+\))?"  # optional "(6)" clarifier
-        r"\s+(?:second|minute|hour|day|week|month|year|decade)s?",
+        r"\s+(?:(?:business|calendar|working|court)\s+)?"
+        r"(?:second|minute|hour|day|week|month|year|decade)s?\b",
         re.IGNORECASE,
     )
 
@@ -229,11 +247,8 @@ class PercentageExtractor(EntityExtractor):
         return 0.93
 
     _PATTERN = re.compile(
-        r"\d+(?:\.\d+)?\s*%|"
-        r"(?:one|two|three|four|five|six|seven|eight|nine|ten|"
-        r"twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)"
-        r"\s+percent|"
-        r"\d+(?:\.\d+)?\s+basis\s+points?",
+        rf"{_DIGITS}\s*(?:%|per\s?cent\b|basis\s+points?\b)|"
+        rf"{_WORDS}(?:\s*\(\d+(?:\.\d+)?\))?\s+(?:per\s?cent|basis\s+points?)\b",
         re.IGNORECASE,
     )
 
@@ -379,7 +394,7 @@ class ConstraintExtractor(EntityExtractor):
         r"\b(?:no\s+more\s+than|no\s+less\s+than|no\s+fewer\s+than|"
         r"at\s+least|at\s+most|not\s+to\s+exceed|"
         r"(?:shall|must|will)\s+not\s+exceed|"
-        r"up\s+to\s+(?:and\s+including\s+)?\w|"
+        rf"up\s+to(?:\s+and\s+including)?(?=\s+(?:[$€£¥₹]?\s*\d|{_NUMBER_WORD}))|"
         r"a\s+maximum\s+of|a\s+minimum\s+of|"
         r"not\s+(?:more|less|fewer)\s+than)\b",
         re.IGNORECASE,
