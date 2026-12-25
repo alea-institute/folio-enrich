@@ -54,6 +54,12 @@ class Neo4jExporter(ExporterBase):
                 for link in (*triple.subject_links, *triple.object_links)
                 if link.entity_type == "concept" and link.folio_iri
             )
+            reserved_ids.update(
+                link.folio_iri for ind in job.result.individuals for link in ind.class_links if link.folio_iri
+            )
+            reserved_ids.update(
+                iri for prop in job.result.properties for iri in (*prop.domain_iris, *prop.range_iris)
+            )
         concept_number = 0
 
         # Relationships header
@@ -85,7 +91,24 @@ class Neo4jExporter(ExporterBase):
                     ann.span.start, ann.span.end,
                 ])
 
-        linked_concepts = seen_concepts.difference(unlinked_ids.values())
+        labels = {
+            link.folio_iri: link.folio_label
+            for links in (
+                *(ind.class_links for ind in job.result.individuals),
+                *(triple.subject_links + triple.object_links for triple in job.result.triples),
+            )
+            for link in links if link.folio_iri and link.folio_label
+        }
+
+        def concept_node(iri: str, branch: str = "") -> str:
+            """Return a concept's node ID, writing the node if no tag has.
+
+            Importers reject a relationship whose node is missing.
+            """
+            if iri not in seen_concepts:
+                seen_concepts.add(iri)
+                write_node([iri, labels.get(iri, iri), iri, branch, "Concept"] + [""] * len(extra))
+            return iri
 
         # Individual nodes and relationships
         for ind in job.result.individuals:
@@ -105,10 +128,9 @@ class Neo4jExporter(ExporterBase):
             ])
             # Link individual to its class concepts
             for cl in ind.class_links:
-                concept_iri = cl.folio_iri
-                if concept_iri and concept_iri in linked_concepts:
+                if cl.folio_iri:
                     write_relationship([
-                        ind_id, concept_iri, "INSTANCE_OF",
+                        ind_id, concept_node(cl.folio_iri, cl.branch), "INSTANCE_OF",
                         f"{cl.confidence:.4f}",
                         "", "",
                     ])
@@ -131,17 +153,9 @@ class Neo4jExporter(ExporterBase):
             ])
             # Link property to domain/range concepts
             for domain_iri in prop.domain_iris:
-                if domain_iri in linked_concepts:
-                    write_relationship([
-                        prop_id, domain_iri, "HAS_DOMAIN",
-                        "", "", "",
-                    ])
+                write_relationship([prop_id, concept_node(domain_iri), "HAS_DOMAIN", "", "", ""])
             for range_iri in prop.range_iris:
-                if range_iri in linked_concepts:
-                    write_relationship([
-                        prop_id, range_iri, "HAS_RANGE",
-                        "", "", "",
-                    ])
+                write_relationship([prop_id, concept_node(range_iri), "HAS_RANGE", "", "", ""])
 
         # Triple relationships (subject → predicate → object)
         individual_ids = {ind.id for ind in job.result.individuals}
@@ -149,21 +163,14 @@ class Neo4jExporter(ExporterBase):
         def endpoint(links: list[TripleLink]) -> str | None:
             """Return the node a triple's end refers to, writing it if needed.
 
-            Importers reject a relationship whose node is missing. A triple can
-            link to a concept that no annotation carries, so its node comes from
-            the link. An individual that is no longer in the result is skipped.
+            A triple can link to a concept that no annotation carries, so its node
+            comes from the link. An individual no longer in the result is skipped.
             """
             for link in links:
                 if link.entity_type == "individual" and link.entity_id in individual_ids:
                     return f"ind_{link.entity_id}"
                 if link.entity_type == "concept" and link.folio_iri:
-                    if link.folio_iri not in seen_concepts:
-                        seen_concepts.add(link.folio_iri)
-                        write_node([
-                            link.folio_iri, link.folio_label or link.folio_iri,
-                            link.folio_iri, "", "Concept",
-                        ] + [""] * len(extra))
-                    return link.folio_iri
+                    return concept_node(link.folio_iri)
             return None
 
         for t in job.result.triples:
