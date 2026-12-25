@@ -238,7 +238,7 @@ class GoldStore:
                 ]
             except (OSError, KeyError, ValueError) as exc:
                 raise GoldDataError(f"cannot load gold record {slug}: {exc}") from exc
-            if await self.job_store.load(job_id) is None:
+            if await self.job_store.load_to_read(job_id) is None:
                 await self.job_store.save_if_absent(Job(
                     id=job_id, status=JobStatus.COMPLETED,
                     input=DocumentInput(content=text, filename=entry["text_file"]),
@@ -291,7 +291,7 @@ class GoldStore:
         baseline: bool = False,
     ) -> AnnotationSession:
         parsed = UUID(str(job_id))
-        job = await self.job_store.load(parsed)
+        job = await self.job_store.load_to_read(parsed)
         if job is None:
             raise LookupError("job not found")
         selector = PreSelector.model_validate(
@@ -458,7 +458,7 @@ class GoldStore:
     async def set_blind_segment(self, session_id: str, start: int, end: int) -> AnnotationSession:
         async with self._locks[session_id]:
             session = await self._load(session_id)
-            job = await self.job_store.load(UUID(session.job_id))
+            job = await self.job_store.load_to_read(UUID(session.job_id))
             text = job.result.canonical_text.full_text if job and job.result.canonical_text else ""
             if start < 0 or end <= start or end > len(text):
                 raise ValueError("blind segment boundaries are invalid")
@@ -636,7 +636,7 @@ class GoldStore:
             unreviewed = sum(c.outcome == "unreviewed" for c in session.candidates)
             if unreviewed:
                 raise ValueError(f"export refused: {unreviewed} unreviewed candidate(s)")
-            job = await self.job_store.load(UUID(session.job_id))
+            job = await self.job_store.load_to_read(UUID(session.job_id))
             if job is None:
                 raise LookupError("job not found")
             if session.validation_of:

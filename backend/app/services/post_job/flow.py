@@ -70,7 +70,7 @@ class PostJobError(Exception):
         self.status_code = status_code
 
 
-def _lock(job_id: UUID | str) -> asyncio.Lock:
+def job_lock(job_id: UUID | str) -> asyncio.Lock:
     key = str(job_id)
     lock = _locks.get(key)
     if lock is None:
@@ -118,8 +118,8 @@ def is_push_in_flight(job_id: UUID | str) -> bool:
 def _queue(state: PostJobState, job_id: UUID | str) -> None:
     """Record a decided push as pending in the save that decides it.
 
-    :func:`schedule_push` (called right after the lock is released, with no
-    await in between) marks it queued, so it never reads as interrupted.
+    :func:`schedule_push` (called before the lock is released, or right after it
+    with no await in between) marks it queued, so it never reads as interrupted.
     """
     state.push_status = "pending"
 
@@ -177,24 +177,27 @@ def _reconcile(state: PostJobState, job_done: bool) -> bool:
 
 
 async def _load(store, job_id: UUID) -> Job:
-    job = await store.load(job_id)
+    job = await store.load_to_read(job_id)
     if job is None:
         raise PostJobError("Job not found", 404)
     return job
 
 
 async def _commit(store, job: Job, state: PostJobState) -> None:
-    """Save ``state`` as the next post-job revision (caller holds the lock)."""
+    """Save ``state`` as the next post-job revision (caller holds the lock).
+
+    Only the state goes into the current job. The pipeline or an edit may have
+    saved the rest since *job* was read.
+    """
     def apply(current: Job) -> bool:
         state.revision = max(state.revision, effective_state(current).revision) + 1
         current.post_job = state
         return True
 
-    if job.review_set:
-        # Preserve any verdict written while this request was preparing its update.
-        if await store.update(job.id, apply) is None:
-            raise PostJobError("Job not found", 404)
+    if await store.update(job.id, apply) is not None:
         job.post_job = state
+    elif job.review_set:
+        raise PostJobError("Job not found", 404)
     else:
         apply(job)
         await store.save(job)
@@ -227,7 +230,7 @@ async def drain() -> None:
 
 async def read_state(store, job_id: UUID) -> Job:
     """Report interrupted pushes. Only ordinary jobs persist recovery on read."""
-    async with _lock(job_id):
+    async with job_lock(job_id):
         job = await _load(store, job_id)
         if job.post_job is not None:
             state = job.post_job.model_copy(deep=True)
@@ -243,8 +246,8 @@ async def on_job_completed(store, job: Job) -> None:
     """Pipeline hook: the job just finished successfully."""
     if job.post_job is None:
         return  # caller chose no post-job flow (legacy/internal job)
-    async with _lock(job.id):
-        stored = await store.load(job.id) or job
+    async with job_lock(job.id):
+        stored = await store.load_to_read(job.id) or job
         if stored.post_job is None:
             return
         state = stored.post_job.model_copy(deep=True)
@@ -261,8 +264,8 @@ async def on_job_failed(store, job: Job) -> None:
     """Pipeline hook: the job failed, so nothing waits for review or push."""
     if job.post_job is None:
         return
-    async with _lock(job.id):
-        stored = await store.load(job.id) or job
+    async with job_lock(job.id):
+        stored = await store.load_to_read(job.id) or job
         if stored.post_job is None:
             return
         state = stored.post_job.model_copy(deep=True)
@@ -305,7 +308,7 @@ async def apply_override(
     while a push is in flight records the choice and keeps the truthful final
     ``push_status`` that push writes.
     """
-    async with _lock(job_id):
+    async with job_lock(job_id):
         job = await _load(store, job_id)
         state, push_due = prepare_override(job, review, push, push_allowed=push_allowed)
         await _commit(store, job, state)
@@ -333,7 +336,7 @@ async def complete_review(store, job_id: UUID) -> Job:
 
     That push was authorized when it was requested.
     """
-    async with _lock(job_id):
+    async with job_lock(job_id):
         job = await _load(store, job_id)
         state, push_due = prepare_completion(job)
         if state is None:
@@ -373,7 +376,7 @@ async def retry_push(store, job_id: UUID) -> Job:
 
     Requesting a first push goes through :func:`apply_override` (PATCH).
     """
-    async with _lock(job_id):
+    async with job_lock(job_id):
         job = await _load(store, job_id)
         state = _prepare_retry(job)
         await _commit(store, job, state)
@@ -386,7 +389,7 @@ async def run_push(store, job_id: UUID, *, queued: bool = False) -> Job:
     ``queued`` marks the scheduled run of a push recorded by :func:`_queue`.
     """
     key = str(job_id)
-    async with _lock(job_id):
+    async with job_lock(job_id):
         if key in _in_flight or (key in _queued and not queued):
             raise PostJobError("A push for this job is already in progress.")
         _queued.discard(key)
@@ -415,7 +418,7 @@ async def run_push(store, job_id: UUID, *, queued: bool = False) -> Job:
         else:
             result = await insights_client.push_record(record, transport=push_transport)
 
-        async with _lock(job_id):
+        async with job_lock(job_id):
             try:
                 return await _record_result(store, job_id, result)
             except Exception as exc:
@@ -470,8 +473,8 @@ async def recover_on_startup(store) -> dict[str, int]:
             continue
         try:
             resume = False
-            async with _lock(job_id):
-                job = await store.load(job_id)
+            async with job_lock(job_id):
+                job = await store.load_to_read(job_id)
                 if job is None or job.post_job is None or job.review_set:
                     continue
                 state = job.post_job.model_copy(deep=True)
