@@ -74,7 +74,7 @@ class EmailIngestor(IngestorBase):
                 header = b'Content-Type: multipart/mixed; boundary="' + opening[1] + b'"\n\n'
                 inner = email.message_from_bytes(header + rest, policy=email.policy.default)
                 part = inner.get_body(preferencelist=("plain", "html"))
-                text = "" if part is None else _body_text(part, decoded=raw_eml is None)
+                text = "" if part is None else _body_text(part, decoded=decoded)
                 is_html = part is not None and part.get_content_type() == "text/html"
             else:
                 text = _decode_unlabeled(rest)
