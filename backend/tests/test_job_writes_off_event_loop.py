@@ -3,6 +3,7 @@
 import asyncio
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
@@ -220,3 +221,19 @@ async def test_busy_stages_do_not_delay_an_edit(client, store, job):
     finally:
         release.set()
         await stage
+
+
+async def test_a_save_waits_out_a_short_read_on_windows(store, job, monkeypatch):
+    """Windows refuses to replace a file while the event loop has it open."""
+    monkeypatch.setattr(job_store, "fcntl", None)
+    replace, refusals = Path.replace, [PermissionError(), PermissionError()]
+
+    def refuse_twice(path, target):
+        if refusals:
+            raise refusals.pop()
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", refuse_twice)
+    job.error = "changed"
+    await store.save(job)
+    assert (await store.load(job.id)).error == "changed"

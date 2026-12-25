@@ -30,10 +30,12 @@ def feedback(tmp_path):
         assert item.rating == rating
         return item.comment, notes.find_entry(str(job.id), "tag").comment
 
+    # Without "with", the client skips the app's startup, which loads the ontology
+    # and starts a build that closing the client would wait for.
+    client = TestClient(app)
     with (
         patch("app.api.routes.feedback._job_store", jobs),
         patch("app.api.routes.feedback._feedback_store", notes),
-        TestClient(app) as client,
     ):
         yield rate
 

@@ -6,10 +6,11 @@ import logging
 import os
 import re
 import tempfile
+import time
 from _thread import LockType
 from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -134,6 +135,20 @@ def _job_lock(path: Path) -> Iterator[None]:
             os.close(fd)
 
 
+def _replace(source: Path, target: Path) -> None:
+    """Replace *target*, and on Windows wait for a short read of it to end.
+
+    Saves run in a thread, so the event loop can be reading the file's first bytes.
+    """
+    for _ in range(20 if fcntl is None else 0):
+        try:
+            source.replace(target)
+            return
+        except PermissionError:
+            time.sleep(0.05)
+    source.replace(target)
+
+
 def _write_job_atomically(path: Path, data: str, *, overwrite: bool = True) -> None:
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     tmp_path = Path(tmp_name)
@@ -141,7 +156,7 @@ def _write_job_atomically(path: Path, data: str, *, overwrite: bool = True) -> N
         with open(fd, "w", encoding="utf-8") as f:
             f.write(data)
         if overwrite:
-            tmp_path.replace(path)
+            _replace(tmp_path, path)
         else:
             path.hardlink_to(tmp_path)
     finally:
@@ -321,6 +336,12 @@ class JobStore:
             return None
         return parse_job(data)
 
+    def _read_job_in_thread(self, path: Path) -> Job | None:
+        # Windows refuses to replace or delete a file that another thread is
+        # reading, which would fail a save. So a save there waits for the read.
+        with _thread_lock(path) if fcntl is None else nullcontext():
+            return self._read_job(path)
+
     async def load(self, job_id: UUID) -> Job | None:
         """Return a copy of the job, parsed on the event loop.
 
@@ -334,7 +355,7 @@ class JobStore:
 
         Do not save it: another request can change the job in the meantime.
         """
-        return await _in_job_thread(self._read_job, self._job_path(job_id))
+        return await _in_job_thread(self._read_job_in_thread, self._job_path(job_id))
 
     def exists(self, job_id: UUID) -> bool:
         return self._job_path(job_id).exists()
@@ -360,7 +381,7 @@ class JobStore:
             snapshot = _SNAPSHOTS.get(path)
             if snapshot is not None and snapshot.stamp == stamp:
                 return snapshot
-            job = self._read_job(path)
+            job = self._read_job_in_thread(path)
             if stamp is None or job is None:
                 return None
             snapshot = JobSnapshot(stamp, job)

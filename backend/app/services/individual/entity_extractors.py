@@ -7,12 +7,34 @@ import logging
 import re
 import threading
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from functools import partial
 from uuid import uuid4
 
 from app.models.annotation import Individual, IndividualClassLink, Span, StageEvent
 
 logger = logging.getLogger(__name__)
+
+_BLANK_LINE = re.compile(r"\n\s*\n")
+
+
+def _paragraphs(text: str) -> Iterator[tuple[int, int]]:
+    """Yield the bounds of each stretch of *text* between blank lines."""
+    start = 0
+    for gap in _BLANK_LINE.finditer(text):
+        yield start, gap.start()
+        start = gap.end()
+    yield start, len(text)
+
+
+def _matches(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:
+    """``pattern.finditer(text)``, except that no match crosses a blank line.
+
+    A blank line separates paragraphs, headings, and signature blocks, so words
+    on both sides of one never form one mention.
+    """
+    for start, end in _paragraphs(text):
+        yield from pattern.finditer(text, start, end)
 
 
 class EntityExtractor(ABC):
@@ -84,6 +106,27 @@ class EntityExtractor(ABC):
         )
 
 
+# A number, matched from its first digit: never the "000" of "1,000" or the "5"
+# of "0.5" or ".5". The first form is the European "1.234,56".
+_DIGITS = (
+    r"(?:(?<![\w.])\.\d+|(?<!\w)(?<!\d[.,/])"
+    r"(?:\d{1,3}(?:\.\d{3})+,\d{1,2}|\d(?:[\d,]*\d)?(?:\.\d+)?))"
+)
+_SCALE = r"(?:hundred|thousand|million|billion|trillion)"
+_NUMBER_WORD = (
+    r"(?:(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|"
+    r"thirty|forty|fifty|sixty|seventy|eighty|ninety)\b"
+    rf"|{_SCALE}\b(?:\s+and\b|(?<!hundred),)?)"
+)
+# "twenty-five", "two hundred and fifty", "one thousand, five hundred". The
+# "million" of "$5 million, thirty days" ends another number, so it starts none
+# here. The limit keeps a long run of number words from taking quadratic time.
+_WORDS = (
+    rf"\b(?!(?<=[\d)][\s-]){_SCALE}\b){_NUMBER_WORD}(?:[\s-]+{_NUMBER_WORD}){{0,20}}"
+)
+
+
 class MonetaryAmountExtractor(EntityExtractor):
     @property
     def name(self) -> str:
@@ -101,21 +144,17 @@ class MonetaryAmountExtractor(EntityExtractor):
     # suffixes are case-sensitive and must end the word, so "$10 more" or
     # "$20 Monthly" never absorb the next word's initial.
     _PATTERN = re.compile(
-        r"(?:[$€£¥₹])\s*\d(?:[\d,]*\d)?(?:\.\d+)?"
+        r"(?:[$€£¥₹])\s*(?:\d{1,3}(?:\.\d{3})+,\d{1,2}\b|\.\d+|\d(?:[\d,]*\d)?(?:\.\d+)?)"
         r"(?:\s*(?:hundred|thousand|million|billion|trillion)\b(?:\s+dollars?\b)?"
         r"|(?-i:\s?(?:[KMBT]|MM|bn)|[kmb]|mm)\b)?|"
-        r"\d(?:[\d,]*\d)?(?:\.\d+)?\s*(?:dollars?|cents?|USD|EUR|GBP|JPY)\b|"
-        r"(?:(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
-        r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|"
-        r"thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|"
-        r"million|billion|trillion)[\s-]*)+"
-        r"(?:dollars?|cents?|pounds?|euros?)\b",
+        rf"{_DIGITS}\s*(?:{_SCALE}\s+)?(?:dollars?|cents?|USD|EUR|GBP|JPY)\b|"
+        rf"{_WORDS}(?:\s+and\s+(?:no|\d\d)/100)?\s+(?:dollars?|cents?|pounds?|euros?)\b",
         re.IGNORECASE,
     )
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        for m in self._PATTERN.finditer(text):
+        for m in _matches(self._PATTERN, text):
             raw = m.group()
             matched = raw.strip()
             if len(matched) < 2:
@@ -144,21 +183,22 @@ class DateExtractor(EntityExtractor):
     _MONTHS = (
         r"January|February|March|April|May|June|July|August|"
         r"September|October|November|December|"
-        r"Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec"
+        r"Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec"
     )
 
     _PATTERN = re.compile(
-        rf"(?:(?:{_MONTHS})\.?\s+\d{{1,2}},?\s+\d{{4}})|"          # January 15, 2023
-        rf"(?:\d{{1,2}}\s+(?:{_MONTHS})\.?\s+\d{{4}})|"            # 15 January 2023
-        r"(?:\d{1,2}/\d{1,2}/\d{2,4})|"                            # 01/15/2023
-        r"(?:\d{4}-\d{2}-\d{2})|"                                  # 2023-01-15
+        rf"(?:\b(?:{_MONTHS})\.?\s+\d{{1,2}},?\s+\d{{4}}\b)|"      # January 15, 2023
+        rf"(?:\b\d{{1,2}}\s+(?:{_MONTHS})\.?\s+\d{{4}}\b)|"        # 15 January 2023
+        # 01/15/2023, but not part of a docket number such as 12345/67/8901
+        r"(?:(?<![\w/])\d{1,2}/\d{1,2}/(?:\d{4}|\d{2})(?![\w/]))|"
+        r"(?:(?<![\w-])\d{4}-\d{2}-\d{2}(?!-?\d))|"                 # 2023-01-15
         rf"(?:the\s+\d{{1,2}}(?:st|nd|rd|th)\s+day\s+of\s+(?:{_MONTHS})\.?,?\s+\d{{4}})",
         re.IGNORECASE,
     )
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        for m in self._PATTERN.finditer(text):
+        for m in _matches(self._PATTERN, text):
             matched = m.group().strip()
             results.append(self._make_individual(text, matched, m.start(), m.end()))
         return results
@@ -178,16 +218,16 @@ class DurationExtractor(EntityExtractor):
         return 0.90
 
     _PATTERN = re.compile(
-        r"(?:\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|"
-        r"eleven|twelve|thirteen|fourteen|fifteen|twenty|thirty|sixty|ninety)"
+        rf"(?:{_DIGITS}|{_WORDS})"
         r"(?:\s*\(\d+\))?"  # optional "(6)" clarifier
-        r"\s+(?:second|minute|hour|day|week|month|year|decade)s?",
+        r"\s+(?:(?:business|calendar|working|court)\s+)?"
+        r"(?:second|minute|hour|day|week|month|year|decade)s?\b",
         re.IGNORECASE,
     )
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        for m in self._PATTERN.finditer(text):
+        for m in _matches(self._PATTERN, text):
             matched = m.group().strip()
             results.append(self._make_individual(text, matched, m.start(), m.end()))
         return results
@@ -207,20 +247,34 @@ class PercentageExtractor(EntityExtractor):
         return 0.93
 
     _PATTERN = re.compile(
-        r"\d+(?:\.\d+)?\s*%|"
-        r"(?:one|two|three|four|five|six|seven|eight|nine|ten|"
-        r"twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)"
-        r"\s+percent|"
-        r"\d+(?:\.\d+)?\s+basis\s+points?",
+        rf"{_DIGITS}\s*(?:%|per\s?cent\b|basis\s+points?\b)|"
+        rf"{_WORDS}(?:\s*\(\d+(?:\.\d+)?\))?\s+(?:per\s?cent|basis\s+points?)\b",
         re.IGNORECASE,
     )
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        for m in self._PATTERN.finditer(text):
+        for m in _matches(self._PATTERN, text):
             matched = m.group().strip()
             results.append(self._make_individual(text, matched, m.start(), m.end()))
         return results
+
+
+# A proper name's words, case-sensitive even inside an IGNORECASE pattern:
+# "Hennepin County", "the Northern District of California", "St. Louis County".
+# Only a linking word lets the name run onto the next line, so a caption's next
+# line (a party, a docket number) stays out.
+_NAME_WORD = r"(?:(?:St|Ste|Mt|Ft)\.[^\S\n]*)?[A-Z][\w'’-]*"
+_PLACE_NAME = (
+    r"(?-i:(?:the\s+)?(?:(?:state|county|city|town|commonwealth)\s+of\s+(?:the\s+)?)?"
+    rf"{_NAME_WORD}"
+    rf"(?:(?:\s+(?:of|for)\s+(?:the\s+)?|[^\S\n]+){_NAME_WORD})*)"
+)
+# States with more than one federal district, as reporters abbreviate them.
+_DISTRICT_STATE = (
+    r"(?:Ala|Ark|Cal|Fla|Ga|Ill|Ind|Iowa|Ky|La(?=\.)|Mich|Miss|Mo|N\.\s?C|N\.\s?Y|"
+    r"Ohio|Okla|Pa|Tenn|Tex|Va|W\.\s?Va|Wash|Wis)(?:\.|\b)"
+)
 
 
 class CourtExtractor(EntityExtractor):
@@ -237,20 +291,21 @@ class CourtExtractor(EntityExtractor):
         return 0.91
 
     _PATTERN = re.compile(
-        r"(?:Supreme Court of (?:the United States|[A-Z][a-z]+(?: [A-Z][a-z]+)*))|"
+        rf"(?:Supreme Court of {_PLACE_NAME})|"
         r"(?:United States (?:District|Circuit|Bankruptcy|Tax) Court)|"
         r"(?:(?:First|Second|Third|Fourth|Fifth|Sixth|Seventh|Eighth|Ninth|Tenth|"
         r"Eleventh|D\.?C\.?) Circuit)|"
-        r"(?:[SNWCE]\.D\.\s*[A-Z][a-z]+\.?)|"  # S.D.N.Y., N.D. Cal.
-        r"(?:Court of (?:Appeals?|Common Pleas|Claims|Chancery)(?:\s+(?:for|of)\s+[\w\s]+)?)|"
+        rf"(?-i:\b[SNWCEM]\.\s?D\.\s*{_DISTRICT_STATE})|"  # S.D.N.Y., N.D. Cal.
+        r"(?:Court of (?:Appeals?|Common Pleas|Claims|Chancery)"
+        rf"(?:\s+(?:for|of)\s+{_PLACE_NAME})?)|"
         r"(?:(?:Superior|District|Circuit|Appellate|Family|Probate|Surrogate(?:'s)?|"
-        r"Municipal|Juvenile|Small Claims) Court(?:\s+(?:of|for)\s+[\w\s]+)?)",
+        rf"Municipal|Juvenile|Small Claims) Court(?:\s+(?:of|for)\s+{_PLACE_NAME})?)",
         re.IGNORECASE,
     )
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        for m in self._PATTERN.finditer(text):
+        for m in _matches(self._PATTERN, text):
             matched = m.group().strip()
             results.append(self._make_individual(text, matched, m.start(), m.end()))
         return results
@@ -270,17 +325,17 @@ class DefinitionExtractor(EntityExtractor):
         return 0.88
 
     _PATTERN = re.compile(
-        r"""(?:[""\u201c])([A-Z][\w\s]{1,60}?)(?:[""\u201d])\s+"""
+        r"""(?:[""\u201c])([A-Z][\w\s&/.,'’()-]{0,60}?)(?:[""\u201d])\s+"""
         r"(?:means?|shall mean|is defined as|refers to|shall refer to|"
-        r"has the meaning|hereby defined as)",
+        r"(?:has|shall\s+have) the meaning|hereby defined as)\b",
         re.IGNORECASE,
     )
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        for m in self._PATTERN.finditer(text):
+        for m in _matches(self._PATTERN, text):
             full_match = m.group()
-            defined_term = m.group(1).strip() if m.group(1) else full_match.strip()
+            defined_term = m.group(1).strip(", \n") if m.group(1) else full_match.strip()
             results.append(
                 self._make_individual(
                     text,
@@ -316,7 +371,7 @@ class ConditionExtractor(EntityExtractor):
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        for m in self._PATTERN.finditer(text):
+        for m in _matches(self._PATTERN, text):
             matched = m.group().strip()
             results.append(self._make_individual(text, matched, m.start(), m.end()))
         return results
@@ -339,7 +394,7 @@ class ConstraintExtractor(EntityExtractor):
         r"\b(?:no\s+more\s+than|no\s+less\s+than|no\s+fewer\s+than|"
         r"at\s+least|at\s+most|not\s+to\s+exceed|"
         r"(?:shall|must|will)\s+not\s+exceed|"
-        r"up\s+to\s+(?:and\s+including\s+)?\w|"
+        rf"up\s+to(?:\s+and\s+including)?(?=\s+(?:[$€£¥₹]?\s*\d|{_NUMBER_WORD}))|"
         r"a\s+maximum\s+of|a\s+minimum\s+of|"
         r"not\s+(?:more|less|fewer)\s+than)\b",
         re.IGNORECASE,
@@ -347,7 +402,7 @@ class ConstraintExtractor(EntityExtractor):
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        for m in self._PATTERN.finditer(text):
+        for m in _matches(self._PATTERN, text):
             matched = m.group().strip()
             results.append(self._make_individual(text, matched, m.start(), m.end()))
         return results
@@ -380,7 +435,7 @@ class AddressExtractor(EntityExtractor):
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        for m in self._PATTERN.finditer(text):
+        for m in _matches(self._PATTERN, text):
             matched = m.group().strip()
             if len(matched) < 10:
                 continue
@@ -412,15 +467,15 @@ class TrademarkExtractor(EntityExtractor):
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        previous_end = 0
-        for mark in self._MARK.finditer(text):
-            words = self._WORDS_REVERSED.match(text[previous_end:mark.start()][::-1])
-            previous_end = mark.end()
-            if words:
-                start = mark.start() - words.end()
-                results.append(
-                    self._make_individual(text, text[start:mark.end()], start, mark.end())
-                )
+        for previous_end, paragraph_end in _paragraphs(text):
+            for mark in self._MARK.finditer(text, previous_end, paragraph_end):
+                words = self._WORDS_REVERSED.match(text[previous_end:mark.start()][::-1])
+                previous_end = mark.end()
+                if words:
+                    start = mark.start() - words.end()
+                    results.append(
+                        self._make_individual(text, text[start:mark.end()], start, mark.end())
+                    )
         return results
 
 
@@ -439,13 +494,20 @@ class CopyrightExtractor(EntityExtractor):
 
     _PATTERN = re.compile(
         r"(?:©|Copyright\s*(?:\(c\)|©)?)\s*\d{4}(?:\s*[-–]\s*\d{4})?"
-        r"(?:\s+[A-Z][\w\s,&.]+)?",
+        # The owner: capitalized words, ending at a sentence's or line's end.
+        r"(?:\s+(?-i:(?:by\s+)?(?:the\s+)?(?!All\s+[Rr]ights)[a-z]?[A-Z][\w&'’-]*"
+        r"(?:(?:\.?,?[^\S\n]+(?:(?:Inc|LLC|LLP|LP|Ltd|Corp|Co|Company)\b)"
+        # "Smith, Jones & Co.": a comma continues a name only on the way to an "&".
+        r"|,[^\S\n]+(?=(?:[A-Z][\w'’-]*,?[^\S\n]+){1,6}&)[A-Z][\w'’-]*"
+        r"|(?<=\b[A-Z])\.[^\S\n]*[A-Z][\w'’-]*"
+        r"|[^\S\n]+(?:(?:of|and|the|for|&)[^\S\n]+)*(?!All\s+[Rr]ights)[A-Z][\w&'’-]*)"
+        r")*(?:(?<=Inc)\.|(?<=Ltd)\.|(?<=Corp)\.|(?<=Co)\.)?))?",
         re.IGNORECASE,
     )
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        for m in self._PATTERN.finditer(text):
+        for m in _matches(self._PATTERN, text):
             matched = m.group().strip()
             results.append(self._make_individual(text, matched, m.start(), m.end()))
         return results
