@@ -19,6 +19,16 @@ _BLOCK_TAGS = _ELEMENT_TAGS | {
     "section", "summary", "table", "tbody", "tfoot", "thead", "tr", "ul",
 }
 _HIDDEN_STYLE = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", re.IGNORECASE)
+_LISTS = ["ol", "ul", "menu"]
+_LIST_STYLE = re.compile(r"(?:^|;)\s*list-style(?:-type)?\s*:([^;]*)", re.IGNORECASE)
+_CSS_NUMBERS = {
+    "none": "", "disc": "", "circle": "", "square": "", "decimal": "1", "lower-alpha": "a", "lower-latin": "a",
+    "upper-alpha": "A", "upper-latin": "A", "lower-roman": "i", "upper-roman": "I",
+}
+_ROMAN = (
+    (1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"),
+    (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i"),
+)
 _HTML_WHITESPACE = re.compile(r"[ \t\r\n\f]+")
 
 
@@ -35,7 +45,62 @@ def _parse_html(content: str) -> BeautifulSoup:
         # Removing a parent removes its children, which this list may also hold.
         if not element.decomposed:
             element.decompose()
+    _number_lists(soup)
     return soup
+
+
+def _number_lists(soup: BeautifulSoup) -> None:
+    """Write each number that a browser shows before a list item into the item's text."""
+    items: dict[int, tuple[Tag, list[Tag]]] = {}
+    owners: dict[int, Tag | None] = {}
+    for item in soup.find_all("li"):
+        owner = item.find_parent([*_LISTS, "li"])
+        if owner is not None and owner.name == "li":  # An item left open holds the ones after it.
+            owner = owners[id(owner)]
+        owners[id(item)] = owner
+        if owner is not None and owner.name == "ol" and owner.find_parent("nav") is None:
+            items.setdefault(id(owner), (owner, []))[1].append(item)
+    for owner, numbered in items.values():
+        backward = owner.has_attr("reversed")
+        count = _whole_number(owner.get("start"), len(numbered) if backward else 1)
+        for item in numbered:
+            count = _whole_number(item.get("value"), count)
+            marker = _marker(item, owner, count)
+            count += -1 if backward else 1
+            text = next((
+                node for node in item.descendants
+                if type(node) in (NavigableString, CData) and node.strip() and node.find_parent([*_LISTS, "li"]) is item
+            ), None)
+            # An author who numbers items by hand hides the browser's own numbers.
+            if marker and text is not None and not re.match(rf"\s*[(\[]?{re.escape(marker)}[.)\]]", text):
+                text.replace_with(NavigableString(f"{marker}. {text.lstrip()}"))
+
+
+def _marker(item: Tag, owner: Tag, count: int) -> str:
+    """The number in the style that the item or its list asks for. "" means none."""
+    for tag in (item, owner):
+        styles = _LIST_STYLE.findall(tag.get("style") or "")
+        named = next((word for style in styles for word in style.lower().split() if word in _CSS_NUMBERS), None)
+        kind = _CSS_NUMBERS[named] if named else tag.get("type")
+        if kind is not None:
+            break
+    if kind == "" or count < 1:
+        return "" if kind == "" else str(count)
+    if kind in ("a", "A") and count <= 26 * 27:
+        high, low = divmod(count - 1, 26)
+        letters = (chr(96 + high) if high else "") + chr(97 + low)
+    elif kind in ("i", "I") and count < 4000:
+        letters, rest = "", count
+        for value, digits in _ROMAN:
+            letters += digits * (rest // value)
+            rest %= value
+    else:
+        return str(count)
+    return letters.upper() if kind.isupper() else letters
+
+
+def _whole_number(value: str | None, default: int) -> int:
+    return int(value) if value and re.fullmatch(r"\s*-?[0-9]{1,9}\s*", value) else default
 
 
 def _is_hidden(tag: Tag) -> bool:
