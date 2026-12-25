@@ -60,9 +60,11 @@ async def upsert_feedback_for_annotation(
     annotation: Annotation,
     rating: str,
     stage: str | None = None,
-    comment: str = "",
+    comment: str | None = None,
 ) -> str:
     """Create or update a feedback entry for an annotation. Returns entry ID.
+
+    A *comment* of None keeps the saved note; an empty one deletes it.
 
     Shared by the feedback API and the reject/restore endpoints so that
     every user action lands in the feedback/insights system.
@@ -71,7 +73,7 @@ async def upsert_feedback_for_annotation(
 
 
 def _upsert_feedback(
-    job_id: str, annotation: Annotation, rating: str, stage: str | None, comment: str,
+    job_id: str, annotation: Annotation, rating: str, stage: str | None, comment: str | None,
     *, review_snapshot: ReviewPrecondition | None = None, projection: list[FeedbackEntry] | None = None,
 ) -> str:
     now = datetime.now(timezone.utc).isoformat()
@@ -85,12 +87,9 @@ def _upsert_feedback(
         existing.rating = rating
         if stage:
             existing.stage = stage
-        if comment or review_snapshot is not None:
+        if comment is not None:
             existing.comment = comment
         existing.created_at = now
-        if review_snapshot is None:
-            _feedback_store.save_entry(existing)
-            return existing.id
 
     entry = existing or FeedbackEntry(
         id=str(uuid4()),
@@ -98,7 +97,7 @@ def _upsert_feedback(
         annotation_id=annotation.id,
         rating=rating,
         stage=stage,
-        comment=comment,
+        comment=comment or "",
         annotation_text=annotation.span.text,
         sentence_text=annotation.span.sentence_text,
         folio_iri=concept.folio_iri if concept else None,
@@ -236,7 +235,8 @@ async def save_job_feedback(
         raise HTTPException(status_code=404, detail="Review set not found")
     annotation = _feedback_annotation(job, req.annotation_id)
     entry_id = await upsert_feedback_for_annotation(
-        job_id=legacy_job_id, annotation=annotation, rating=req.rating, stage=req.stage, comment=req.comment,
+        job_id=legacy_job_id, annotation=annotation, rating=req.rating, stage=req.stage,
+        comment=req.comment if "comment" in req.model_fields_set else None,
     )
     await store.save(job)
     return {"id": entry_id, "status": "saved"}
