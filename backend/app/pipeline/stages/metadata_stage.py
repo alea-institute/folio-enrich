@@ -225,7 +225,7 @@ class MetadataStage(PipelineStage):
         elements = job.result.canonical_text.elements
         pages = [e.page for e in elements if e.page is not None]
         if pages:
-            fields["page_count"] = str(max(pages) + 1)
+            fields["page_count"] = str(max(pages))
         fields["source_format"] = job.result.canonical_text.source_format.value
 
         # Store in job metadata
