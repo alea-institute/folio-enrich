@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
 import re
 
 from app.models.document import DocumentInput, TextElement
 from app.services.ingestion.base import IngestorBase
+
+logger = logging.getLogger(__name__)
 
 # PDF text extraction uses pypdf (pure-Python, BSD). PyMuPDF was removed to keep
 # folio-enrich cleanly MIT-compatible (PyMuPDF is AGPL-3.0). See THIRD-PARTY.md.
@@ -87,6 +90,40 @@ def _strip_page_furniture(pages: list[tuple[int, str]]) -> list[tuple[int, str]]
     return stripped
 
 
+def _holds_image(resources, seen: set[int]) -> bool:
+    """Whether a page's resources hold a picture, also one inside a form."""
+    resources = resources.get_object() if resources is not None else {}
+    objects = resources.get("/XObject")
+    for item in (objects.get_object() if objects is not None else {}).values():
+        item = item.get_object()
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        if item.get("/Subtype") == "/Image" or _holds_image(item.get("/Resources"), seen):
+            return True
+    return False
+
+
+def _page_list(pages: list[int]) -> str:
+    """Write [2, 3, 4, 7] as "2-4 and 7"."""
+    runs: list[list[int]] = []
+    for page in pages:
+        if runs and page == runs[-1][-1] + 1:
+            runs[-1][1:] = [page]
+        else:
+            runs.append([page])
+    names = [str(run[0]) if len(run) == 1 else f"{run[0]}\N{EN DASH}{run[1]}" for run in runs]
+    return " and ".join(filter(None, [", ".join(names[:-1]), names[-1]]))
+
+
+def _scanned_notice(pages: list[int], total: int) -> str:
+    one = len(pages) == 1
+    return (
+        f"{'Page' if one else 'Pages'} {_page_list(pages)} of {total} gave no text. "
+        f"{'It holds an image' if one else 'They hold images'} and may need text recognition (OCR)."
+    )
+
+
 class PDFIngestor(IngestorBase):
     def _get_pdf_bytes(self, doc: DocumentInput) -> bytes:
         """Decode base64 content to raw PDF bytes."""
@@ -109,6 +146,19 @@ class PDFIngestor(IngestorBase):
             pages.append((page_num, page.extract_text() or ""))
         return pages
 
+    def _pages_with_image(self, doc: DocumentInput, pages: list[int]) -> list[int]:
+        """Keep the pages that hold an image. A blank page holds none."""
+        import io
+
+        from pypdf import PdfReader
+
+        try:
+            reader = PdfReader(io.BytesIO(self._get_pdf_bytes(doc)))
+            return [page for page in pages if _holds_image(reader.pages[page - 1].get("/Resources"), set())]
+        except Exception:  # noqa: BLE001 - a broken picture must not cost the text
+            logger.warning("Could not look for scanned pages", exc_info=True)
+            return []
+
     # -- Public interface --------------------------------------------------
 
     def ingest(self, doc: DocumentInput) -> str:
@@ -116,14 +166,21 @@ class PDFIngestor(IngestorBase):
         return text
 
     def ingest_with_elements(self, doc: DocumentInput) -> tuple[str, list[TextElement]]:
+        text, elements, _ = self.ingest_with_notices(doc)
+        return text, elements
+
+    def ingest_with_notices(self, doc: DocumentInput) -> tuple[str, list[TextElement], list[str]]:
         pages = self._extract_pages_pypdf(doc)
 
         elements: list[TextElement] = []
         page_texts: list[str] = []
+        empty: list[int] = []
 
         for page_num, text in _strip_page_furniture(pages):
             text = self._normalize_pdf_text(text)
             page_texts.append(text)
+            if text.strip() in ("", str(page_num)):  # A stamped page number is not the page's text.
+                empty.append(page_num)
             for para in text.split("\n\n"):
                 para = para.strip()
                 if para:
@@ -135,7 +192,9 @@ class PDFIngestor(IngestorBase):
                         )
                     )
 
-        return "\n\n".join(page_texts), elements
+        scanned = self._pages_with_image(doc, empty) if empty else []
+        notices = [_scanned_notice(scanned, len(pages))] if scanned else []
+        return "\n\n".join(page_texts), elements, notices
 
     def _normalize_pdf_text(self, text: str) -> str:
         text = _LINE_END_HYPHEN.sub(_rejoin_hyphen, text)

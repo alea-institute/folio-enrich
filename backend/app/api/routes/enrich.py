@@ -29,7 +29,7 @@ from app.models.document import DocumentInput
 from app.models.job import Job, JobStatus, ReviewOperation
 from app.pipeline.orchestrator import PipelineOrchestrator, TaskLLMs
 from app.services import insights_client
-from app.services.ingestion.registry import detect_format, ingest
+from app.services.ingestion.registry import detect_format, ingest_with_notices
 from app.services.post_job import flow as post_job_flow
 from app.services.proposition.source import (
     job_source_uri,
@@ -218,17 +218,18 @@ async def extract_text(req: ExtractRequest) -> dict:
     """Decode an uploaded document (e.g. base64 PDF/DOCX) into plain text.
 
     Used by the frontend so the editor shows readable text instead of the
-    raw base64 blob after a binary file is uploaded.
+    raw base64 blob after a binary file is uploaded. ``notices`` is there only
+    when parts of the document gave no text, with a sentence for each.
     """
     fmt = req.format or detect_format(req.filename, req.content).value
     doc = DocumentInput(content=req.content, format=fmt, filename=req.filename)
     try:
         # Reading a large PDF takes seconds of CPU, so keep it off the event loop.
-        text = await asyncio.to_thread(ingest, doc)
+        text, _, notices = await asyncio.to_thread(ingest_with_notices, doc)
     except Exception as exc:  # noqa: BLE001 — surface a clean error to the UI
         logger.warning("Text extraction failed for %s", req.filename, exc_info=True)
         raise HTTPException(status_code=422, detail=f"Could not extract text: {exc}") from exc
-    return {"text": text, "format": fmt, "filename": req.filename}
+    return {"text": text, "format": fmt, "filename": req.filename, **({"notices": notices} if notices else {})}
 
 
 @router.get("/branches")
