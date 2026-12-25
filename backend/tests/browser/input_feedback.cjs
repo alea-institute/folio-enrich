@@ -1,6 +1,6 @@
 // Driven by backend/tests/test_input_feedback_browser.py.
 const assert = require('node:assert/strict');
-const { openApp, makeJob, run } = require('./page_harness.cjs');
+const { ORIGIN, openApp, makeJob, run } = require('./page_harness.cjs');
 
 const JOB = '22222222-2222-4222-8222-222222222222';
 const pdf = name => ({ name, mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 stub') });
@@ -312,9 +312,44 @@ async function failedUploadKeepsTheUnreadNotice(browser) {
   assert.ok(await unread(app.page).isVisible());
 }
 
+// The job carries the notice, so a reload, during the run or after it, and a link show it again.
+async function unreadNoticeStaysWithTheJob(browser) {
+  const other = '33333333-3333-4333-8333-333333333333';
+  const text = extracted('scan.pdf').json.text;
+  const jobs = { [JOB]: { ...makeJob(JOB, text), status: 'matching' }, [other]: makeJob(other, 'Another text.') };
+  const app = await open(browser, partlyRead, ({ method, path }) => {
+    if (method === 'POST' && path === '/enrich') return { status: 202, json: { job_id: JOB, status: 'pending' } };
+    if (path === `/enrich/${JOB}/stream`) return 'abort';
+    const id = path.split('/')[2];
+    return path === `/enrich/${id}` && jobs[id] ? { json: jobs[id] } : undefined;
+  });
+  await app.page.evaluate(() => { _llmBannerDismissed = true; });
+  await app.upload(pdf('scan.pdf'));
+  await unread(app.page).waitFor();
+  await app.page.locator('#enrichBtn').click();
+  await app.page.waitForFunction(id => currentJobId === id, JOB);
+  const [sent] = app.submitted();
+  assert.deepEqual(sent.body.notices, [UNREAD, 'Second sentence.']);
+
+  await app.page.reload();
+  await unread(app.page).waitFor();
+  jobs[JOB] = makeJob(JOB, text);
+  jobs[JOB].input.notices = sent.body.notices;
+  await app.page.goto(`${ORIGIN}/?job=${JOB}`);
+  await app.page.waitForFunction(id => currentJob?.id === id, JOB);
+  assert.equal(await unread(app.page).textContent(), `${UNREAD} Second sentence.`);
+  await app.page.evaluate(() => forgetRun());
+  await app.page.goto(`${ORIGIN}/`);
+  await app.page.waitForFunction(id => currentJob?.id === id, JOB);
+  assert.ok(await unread(app.page).isVisible());
+  await app.page.goto(`${ORIGIN}/?job=${other}`);
+  await app.page.waitForFunction(id => currentJob?.id === id, other);
+  assert.equal(await app.page.locator('#unreadNotice').textContent(), '');
+}
+
 run({
   failedUploadSaysWhy, droppedConnectionSaysWhy, emptyFileSaysSo, emptyEnrichSaysSo, lastUploadWins,
   enrichWaitsForUpload, typingDuringUploadIsKept, clearCancelsUpload, sameFileLoadsAgain, keyboardOpensFilePicker,
   rejectedRequestIsReadable, strayDropsKeepThePage, unreadableTypesAreRefused, windowsTextKeepsItsQuotes,
   uploadLeavesTheDemo, unreadPagesAreNamed,
-  unreadNoticeLeavesWithItsText, failedUploadKeepsTheUnreadNotice, failedUploadSaysWhatToDo, failedRunSaysWhatToDo, failedExportSaysWhatToDo });
+  unreadNoticeLeavesWithItsText, failedUploadKeepsTheUnreadNotice, unreadNoticeStaysWithTheJob, failedUploadSaysWhatToDo, failedRunSaysWhatToDo, failedExportSaysWhatToDo });

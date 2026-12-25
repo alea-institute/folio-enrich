@@ -34,14 +34,20 @@ class DocumentInput(BaseModel):
     # app.services.proposition.source.job_source_uri). Validated at the request
     # boundary (EnrichRequest.source_uri); optional so legacy jobs deserialize.
     source_uri: str | None = None
+    # What /enrich/extract could not read in the file that *content* came from. The
+    # page sends it back with the text, so the job can still say so after a reload.
+    notices: list[str] = Field(default_factory=list)
 
     @model_serializer(mode="wrap")
-    def _omit_unset_source_uri(self, handler):
+    def _omit_unset_fields(self, handler):
         # Keep serialized jobs (and every export derived from them) byte-identical
-        # to the pre-source_uri shape unless a caller actually supplied a URI.
+        # to their earlier shape unless a caller actually supplied these.
         data = handler(self)
-        if isinstance(data, dict) and data.get("source_uri") is None:
-            data.pop("source_uri", None)
+        if isinstance(data, dict):
+            if data.get("source_uri") is None:
+                data.pop("source_uri", None)
+            if not data.get("notices"):
+                data.pop("notices", None)
         return data
 
 

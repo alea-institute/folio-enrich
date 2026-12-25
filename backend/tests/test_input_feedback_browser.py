@@ -12,7 +12,7 @@ from tests.browser_support import run_browser_scenario
     "keyboardOpensFilePicker", "rejectedRequestIsReadable", "strayDropsKeepThePage", "unreadableTypesAreRefused",
     "windowsTextKeepsItsQuotes", "uploadLeavesTheDemo", "unreadPagesAreNamed",
     "unreadNoticeLeavesWithItsText", "failedUploadKeepsTheUnreadNotice",
-    "windowsTextKeepsItsQuotes", "uploadLeavesTheDemo", "failedUploadSaysWhatToDo",
+    "unreadNoticeStaysWithTheJob", "failedUploadSaysWhatToDo",
     "failedRunSaysWhatToDo", "failedExportSaysWhatToDo",
 ])
 def test_input_feedback_browser(scenario):
