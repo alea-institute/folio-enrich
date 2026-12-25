@@ -32,7 +32,7 @@ Any order works. A trial merge of all ten onto `main`, together with pull reques
 
 1. **Removing a tag replaces its note.** `reject` saves "Removed as false positive" over the reader's words. Passing `comment=None` when a note exists would keep it. Bulk removal does the same.
 2. **No export carries ratings or notes.** All 13 formats leave out removed tags correctly.
-3. **A long job blocks the server while it saves.** Each rating or removal on the 108-page job takes about 2 seconds, and a small concept lookup once waited 8 seconds behind it. The job is about 29 MB as JSON; part-of-speech data takes 11 MB of that.
+3. **Long jobs are slow on the server.** Each removal on the 108-page job takes about 2 seconds, and so does each download of it. The job is about 29 MB as JSON; its metadata takes 11 MB of that. One concept lookup took 8 seconds while a 108-page run was in progress, and 0.01 seconds when repeated. The cause of that wait is not confirmed.
 4. **The status says "Finalize" two seconds into a run.** The early property stage sets `extracting_properties` while most work is still ahead.
 5. **An email's attachment is dropped without a word.** The reader is not told that its text is missing.
 
