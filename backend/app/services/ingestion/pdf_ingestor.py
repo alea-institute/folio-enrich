@@ -150,6 +150,10 @@ def _join_pages(pages: list[tuple[int, str]]) -> str:
         if not before or not after:  # An unread page can hold the rest of the sentence.
             continue
         footer, header = _repeated_edge(split, index - 1, -1), _repeated_edge(split, index, 1)
+        # A page of nothing but its header and footer has no sentence to join.
+        if (_repeated_edge(split, index - 1, 1) + footer >= len(before)
+                or header + _repeated_edge(split, index, -1) >= len(after)):
+            continue
         if _runs_on(before[-footer - 1], after[header]):
             separators[index] = "\n"
             texts[index - 1] = _without_edge(texts[index - 1], footer, -1).rstrip()

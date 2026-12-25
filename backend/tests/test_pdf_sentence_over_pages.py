@@ -100,3 +100,11 @@ def test_a_blank_page_between_keeps_the_halves_apart():
 def test_each_element_still_belongs_to_its_page():
     _, elements = ingest_with_elements(_pdf(START, "contract."))
     assert [(item.page, item.text) for item in elements] == [(1, START), (2, "contract.")]
+
+
+def test_a_page_with_only_a_header_and_a_footer():
+    header, footer = "Agreement of Acme and Beta", "draft for review"
+    pages = [f"{header}\n{words}\n{footer}" for words in ("The tenant shall pay the rent on the first day of", "each month.")]
+    text = _read(pages[0], f"{header}\n{footer}", pages[1])
+    assert [page.split() for page in text.split("\n\n")] == [
+        page.split() for page in (pages[0], f"{header} {footer}", pages[1])]
