@@ -4805,8 +4805,23 @@ function dismissOrdinaryJobControls() {
   closeCascadeModal();
 }
 
+// Tag ids, ratings, and open panels belong to one document. Drop them all before the next one.
+function forgetDocumentTags() {
+  // Leaving a note field saves it, which must happen while its own job is current.
+  if (document.activeElement?.closest('#tooltip, #detailNotes')) document.activeElement.blur();
+  _hideTooltip();
+  for (const store of [_annotationDataById, _individualDataById, _propertyDataById,
+    _feedbackCache, _noteCache, _dismissedCache]) {
+    for (const id in store) delete store[id];
+  }
+  _unsavedNotes.clear();
+  resetDetailPanel();
+  document.getElementById('detailToggleBtn').classList.remove('has-content');
+}
+
 function setCurrentJobId(jobId) {
   if (currentJobId !== jobId) {
+    forgetDocumentTags();
     dismissOrdinaryJobControls();
     if (isReviewSet()) {
       reviewNoteDraft = null;
@@ -4816,8 +4831,12 @@ function setCurrentJobId(jobId) {
     }
     stopFollowingRun();
   }
+  const changed = currentJobId !== jobId;
   currentJobId = jobId;
   jobJustOpened = true;
+  if (!changed) return;
+  document.getElementById('insightsPanel').innerHTML = '';
+  if (jobId && document.getElementById('tab-insights').classList.contains('active')) loadInsights();
 }
 
 // Stop showing progress for the displayed job, so its late events cannot reach another one.
@@ -11478,6 +11497,7 @@ function toggleLeftPanel() {
 }
 
 function resetDetailPanel() {
+  document.getElementById('detailEmpty').textContent = 'Click an annotation to view concept details';
   document.getElementById('detailEmpty').style.display = 'block';
   document.getElementById('detailLoading').style.display = 'none';
   document.getElementById('detailContent').style.display = 'none';
@@ -13582,9 +13602,14 @@ const insightsLineageClasses = new Map([
   ['kept', 'act-kept'],
 ]);
 
+let _insightsRequest = 0;
+
 async function loadInsights() {
   const panel = document.getElementById('insightsPanel');
   if (!panel) return;
+  const request = ++_insightsRequest;
+  const jobId = currentJobId;
+  const stillWanted = () => request === _insightsRequest && currentJobId === jobId;
 
   const url = _insightsScope === 'job' && currentJobId
     ? `${API}/feedback/insights/${currentJobId}`
@@ -13596,8 +13621,10 @@ async function loadInsights() {
     const resp = await fetch(url);
     if (!resp.ok) throw new Error('Failed to load');
     const data = await resp.json();
+    if (!stillWanted()) return;
     renderInsightsPanel(data);
   } catch (e) {
+    if (!stillWanted()) return;
     panel.innerHTML = '<div class="insights-empty">Failed to load insights</div>';
   }
 }
@@ -16445,11 +16472,6 @@ function clearWorkspace({ preserveUrl = false } = {}) {
   resetPropositionSessionState();
   renderPropositionsTab();
   resetPostJobState();
-  // Clear feedback, dismiss, and data caches
-  Object.keys(_feedbackCache).forEach(k => delete _feedbackCache[k]);
-  Object.keys(_noteCache).forEach(k => delete _noteCache[k]);
-  Object.keys(_dismissedCache).forEach(k => delete _dismissedCache[k]);
-  Object.keys(_propertyDataById).forEach(k => delete _propertyDataById[k]);
   // Reset concepts tab tree cache
   _conceptsTabTreeCache = null;
   Object.keys(_conceptsTabCollapsed).forEach(k => delete _conceptsTabCollapsed[k]);
@@ -16464,10 +16486,6 @@ function clearWorkspace({ preserveUrl = false } = {}) {
   renderProgressStages('pending');
 
   dropUpload();
-
-  // Reset detail panel
-  resetDetailPanel();
-  document.getElementById('detailToggleBtn').classList.remove('has-content');
 
   // Reset to first tab
   activateTab(document.querySelector('.tab[data-tab="annotated"]'), 'annotated');
