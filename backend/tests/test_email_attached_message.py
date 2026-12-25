@@ -57,6 +57,21 @@ def test_several_and_nested_messages_each_appear_once():
     assert all(text.count(f"{word} text.") == 1 for word in ("First", "Second", "Third", "Fourth"))
 
 
+@pytest.mark.parametrize("cte", ["", "Content-Transfer-Encoding: base64\n"], ids=["plain", "mislabeled"])
+def test_a_long_thread_of_forwarded_messages(cte):
+    depth = 300
+    opened = "".join(
+        f'Subject: Message {n}\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary="b{n}"\n\n'
+        f"--b{n}\nContent-Type: text/plain\n\nText {n}.\n--b{n}\nContent-Type: message/rfc822\n{cte}\n"
+        for n in range(depth)
+    )
+    closed = "".join(f"\n--b{n}--\n" for n in reversed(range(depth)))
+    source = f"From: a@example.com\n{opened}Subject: First notice\n\n{NOTICE}\n{closed}"
+    text = ingest(DocumentInput(content=source, format=DocumentFormat.EMAIL))
+    assert [line for line in text.splitlines() if line.startswith("Text ")] == [f"Text {n}." for n in range(depth)]
+    assert text.rstrip().endswith(f"Subject: First notice\n\n{NOTICE}")
+
+
 def test_an_encoded_message_part():
     inner = base64.encodebytes(_mail("Notice", NOTICE).as_bytes()).decode()
     source = (
