@@ -7860,6 +7860,27 @@ function startSSE() {
     renderTriples(accumulatedTriples, true);
   });
 
+  // A later stage can merge or drop what an earlier one found.
+  const dropFrom = (event, items, render) => eventSource.addEventListener(event, (e) => {
+    const { id } = JSON.parse(e.data);
+    const idx = items().findIndex(item => item.id === id);
+    if (idx < 0) return;
+    items().splice(idx, 1);
+    render();
+  });
+  dropFrom('individual_removed', () => accumulatedIndividuals, () => {
+    rerenderAnnotatedText();
+    renderIndividualsTab(accumulatedIndividuals);
+  });
+  dropFrom('property_removed', () => accumulatedProperties, () => {
+    rerenderAnnotatedText();
+    renderPropertiesTab(accumulatedProperties);
+  });
+  dropFrom('proposition_removed', () => accumulatedPropositions, () => {
+    if (document.querySelector('.tab[data-tab="propositions"]')?.classList.contains('active')) renderPropositionsTab();
+  });
+  dropFrom('triple_removed', () => accumulatedTriples, () => renderTriples(accumulatedTriples, true));
+
   eventSource.addEventListener('pos_ready', (e) => {
     const data = JSON.parse(e.data);
     accumulatedPOS = data.sentence_pos;
