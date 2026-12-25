@@ -15,9 +15,10 @@ _ELEMENT_TAGS = _HEADING_TAGS | _LIST_TAGS | _TABLE_CELL_TAGS | {"p"}
 _BLOCK_TAGS = _ELEMENT_TAGS | {
     "address", "article", "aside", "blockquote", "caption", "dd", "details",
     "dialog", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer",
-    "form", "header", "hgroup", "hr", "main", "menu", "nav", "ol", "pre",
+    "form", "header", "hgroup", "hr", "main", "menu", "nav", "noscript", "ol", "pre",
     "section", "summary", "table", "tbody", "tfoot", "thead", "tr", "ul",
 }
+_HIDDEN_STYLE = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", re.IGNORECASE)
 _HTML_WHITESPACE = re.compile(r"[ \t\r\n\f]+")
 
 
@@ -28,9 +29,24 @@ def extract_html_text(content: str) -> str:
 
 def _parse_html(content: str) -> BeautifulSoup:
     soup = BeautifulSoup(content, "html.parser")
-    for element in soup(["script", "style", "head"]):
+    for element in soup(["script", "style", "head", "template"]):
         element.decompose()
+    for element in soup.find_all(_is_hidden):
+        # Removing a parent removes its children, which this list may also hold.
+        if not element.decomposed:
+            element.decompose()
     return soup
+
+
+def _is_hidden(tag: Tag) -> bool:
+    """True if the page itself hides *tag*, as filings do with their data block.
+
+    A page that hides its whole body shows it again by script, so that counts as
+    visible.
+    """
+    if tag.name in {"html", "body"}:
+        return False
+    return tag.has_attr("hidden") or bool(_HIDDEN_STYLE.search(tag.get("style") or ""))
 
 
 def _extract_text(root: Tag) -> str:

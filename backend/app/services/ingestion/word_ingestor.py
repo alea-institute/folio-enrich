@@ -22,10 +22,15 @@ class WordIngestor(IngestorBase):
         # Content is base64-encoded docx bytes. Never hand the request content
         # to Document() directly: python-docx treats a str as a filesystem path,
         # so a body like "/etc/passwd" would be opened on the server.
+        docx_bytes = b""
         try:
             docx_bytes = base64.b64decode(doc.content)
             document = Document(io.BytesIO(docx_bytes))
         except Exception as exc:
+            if docx_bytes.startswith(b"PK"):  # a real .docx, which is a ZIP package
+                raise ValueError(
+                    "Could not read the Word document: the .docx file is damaged or incomplete."
+                ) from exc
             raise ValueError(
                 "Could not read the Word document: expected base64-encoded .docx content."
             ) from exc
