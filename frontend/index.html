@@ -9144,6 +9144,7 @@ function showIndividualTooltip(event, el) {
   const ind = _individualDataById[indId];
   if (!ind || !canSelectReviewTag('individuals', indId, () => showIndividualTooltip(event, el))
       || !selectReviewQueueTag(el, ind, 'individuals')) return;
+  _tooltipTrigger = el;
 
   // Multi-individual overlay: when multiple individuals overlap at this span
   const multiIndCount = parseInt(el.dataset.multiIndCount || '1', 10);
@@ -9243,6 +9244,7 @@ function showPropertyTooltip(event, el, propId = el.dataset.propId, scroll = tru
   const prop = _propertyDataById[propId];
   if (!prop || !canSelectReviewTag('properties', propId, () => showPropertyTooltip(event, el, propId, scroll))) return false;
   if (!selectReviewQueueTag(el, prop, 'properties', scroll)) return;
+  _tooltipTrigger = el;
 
   const label = prop.folio_label || prop.property_text || '';
   const iri = prop.folio_iri || '';
@@ -10858,6 +10860,22 @@ function _updateAnnotationSpanState(annIds, newState) {
   _editTags(annIds, tag => { tag.state = newState; });
   _renderEditedTags();
   _applyAnnotationFilter();
+  _returnFocusToTag(annIds);
+}
+
+// The redraw replaces the tag, and its popover or toast closes. Put lost focus on the tag,
+// or on the next visible one when this one is hidden.
+function _returnFocusToTag(annIds) {
+  const focused = document.activeElement;
+  if (!annIds.length || (focused && focused !== document.body && !focused.closest('#tooltip, #undoToast'))) return;
+  const opened = _tooltipTrigger?.dataset.annId;
+  const id = annIds.includes(opened) ? opened : annIds[0];
+  const start = _annotationDataById[id]?.span.start;
+  const visible = [...document.querySelectorAll('#annotatedText .annotation-span')].filter(span => span.getClientRects().length);
+  const target = visible.find(span => spanIds(span.dataset.annIds).includes(id))
+    || visible.find(span => _annotationDataById[span.dataset.annId]?.span.start >= start)
+    || visible.at(-1);
+  target?.focus({ preventScroll: true });
 }
 
 function _renderEditedTags() {
@@ -10899,6 +10917,7 @@ function _showUndoToast(message, undoFn, bulkFn, bulkCount) {
   const toast = document.createElement('div');
   toast.className = 'undo-toast';
   toast.id = 'undoToast';
+  toast.setAttribute('role', 'status');
 
   let html = `<span>${escapeHtml(message)}</span>`;
   if (undoFn) html += `<button data-undo-tag>Undo</button>`;
@@ -10913,7 +10932,12 @@ function _showUndoToast(message, undoFn, bulkFn, bulkCount) {
   });
 
   document.body.appendChild(toast);
-  _undoToastTimer = setTimeout(() => _dismissUndoToast(), 8000);
+  // Stay while the reader is on it.
+  const expire = () => {
+    if (toast.matches(':hover, :focus-within')) _undoToastTimer = setTimeout(expire, 2000);
+    else _dismissUndoToast();
+  };
+  _undoToastTimer = setTimeout(expire, 8000);
 }
 
 function _dismissUndoToast(immediate = false) {
@@ -10946,7 +10970,11 @@ let _tooltipTrigger = null;
 function closeTagPopover() {
   if (reviewBusy()) return;
   _hideTooltip();
-  if (_tooltipTrigger?.isConnected) _tooltipTrigger.focus({ preventScroll: true });
+  if (!_tooltipTrigger) return;
+  // A redraw while the popover was open replaced the tag it belongs to.
+  const { annId, annSegment } = _tooltipTrigger.dataset;
+  const trigger = _tooltipTrigger.isConnected ? _tooltipTrigger : annId && annotationSpanForId(annId, annSegment);
+  trigger?.focus({ preventScroll: true });
 }
 
 // Preserve the original control on Cancel so its label, action and focus survive.
@@ -10968,6 +10996,7 @@ function confirmTagRemoval(button, identifier, bulk = false) {
       row._cancel();
       if (currentJob !== job || isReviewSet()) return;
       if (label === 'Remove') {
+        button.focus({ preventScroll: true });
         if (bulk) {
           if (typeof identifier === 'function') identifier();
           else bulkDismiss(identifier, job);
