@@ -18,6 +18,7 @@ from app.services.llm.base import LLMProvider
 from app.services.llm.prompts.individual_extraction import (
     build_individual_extraction_prompt,
 )
+from app.services.matching.casefold import lower_same_length
 
 logger = logging.getLogger(__name__)
 
@@ -133,7 +134,7 @@ class LLMIndividualIdentifier:
             pos = chunk.text.find(mention_text)
             if pos < 0:
                 # Try case-insensitive
-                pos = chunk.text.lower().find(mention_text.lower())
+                pos = lower_same_length(chunk.text).find(lower_same_length(mention_text))
             if pos < 0:
                 continue
 
