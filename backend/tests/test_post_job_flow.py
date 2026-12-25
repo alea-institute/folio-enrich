@@ -553,3 +553,13 @@ async def test_push_record_protocol_and_network_errors(monkeypatch):
     monkeypatch.setattr(settings, "insights_api_url", "")
     result = await insights_client.push_record({})
     assert result.state == "not_configured"
+
+
+@pytest.mark.timeout(5)
+async def test_drain_ends_when_a_push_has_just_finished():
+    push = asyncio.get_running_loop().create_future()
+    push.set_result(None)
+    flow._background.add(push)
+    push.add_done_callback(flow._background.discard)  # Runs on the loop's next turn.
+    await flow.drain()
+    assert push not in flow._background

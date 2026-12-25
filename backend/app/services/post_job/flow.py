@@ -223,6 +223,7 @@ async def drain() -> None:
     """Wait for every scheduled background push (used by tests and shutdown)."""
     while _background:
         await asyncio.gather(*list(_background), return_exceptions=True)
+        await asyncio.sleep(0)  # Let a push that had already finished leave the set.
 
 
 async def read_state(store, job_id: UUID) -> Job:
