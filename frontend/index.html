@@ -11090,7 +11090,7 @@ function _syncViewMode() {
     const layer = chip.dataset.layer;
     chip.classList.toggle('active', _activeLayers.has(layer));
   });
-  _applyLayerVisibility();
+  _applyAnnotationFilter();
 }
 
 async function toggleLineage(annId) {
@@ -16403,7 +16403,7 @@ function toggleUncertain() {
   showUncertain = cb.checked;
   cb.setAttribute('aria-checked', String(cb.checked));
   // Re-render if we have results
-  if (currentJob) renderAnnotatedText(
+  if (currentJob) _renderAnnotatedTextWithPOS(
     currentJob.result?.canonical_text?.full_text || '',
     currentJob.result?.annotations || [],
     currentJob.result?.individuals || [],
