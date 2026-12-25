@@ -7,12 +7,34 @@ import logging
 import re
 import threading
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from functools import partial
 from uuid import uuid4
 
 from app.models.annotation import Individual, IndividualClassLink, Span, StageEvent
 
 logger = logging.getLogger(__name__)
+
+_BLANK_LINE = re.compile(r"\n\s*\n")
+
+
+def _paragraphs(text: str) -> Iterator[tuple[int, int]]:
+    """Yield the bounds of each stretch of *text* between blank lines."""
+    start = 0
+    for gap in _BLANK_LINE.finditer(text):
+        yield start, gap.start()
+        start = gap.end()
+    yield start, len(text)
+
+
+def _matches(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:
+    """``pattern.finditer(text)``, except that no match crosses a blank line.
+
+    A blank line separates paragraphs, headings, and signature blocks, so words
+    on both sides of one never form one mention.
+    """
+    for start, end in _paragraphs(text):
+        yield from pattern.finditer(text, start, end)
 
 
 class EntityExtractor(ABC):
@@ -115,7 +137,7 @@ class MonetaryAmountExtractor(EntityExtractor):
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        for m in self._PATTERN.finditer(text):
+        for m in _matches(self._PATTERN, text):
             raw = m.group()
             matched = raw.strip()
             if len(matched) < 2:
@@ -158,7 +180,7 @@ class DateExtractor(EntityExtractor):
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        for m in self._PATTERN.finditer(text):
+        for m in _matches(self._PATTERN, text):
             matched = m.group().strip()
             results.append(self._make_individual(text, matched, m.start(), m.end()))
         return results
@@ -187,7 +209,7 @@ class DurationExtractor(EntityExtractor):
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        for m in self._PATTERN.finditer(text):
+        for m in _matches(self._PATTERN, text):
             matched = m.group().strip()
             results.append(self._make_individual(text, matched, m.start(), m.end()))
         return results
@@ -217,7 +239,7 @@ class PercentageExtractor(EntityExtractor):
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        for m in self._PATTERN.finditer(text):
+        for m in _matches(self._PATTERN, text):
             matched = m.group().strip()
             results.append(self._make_individual(text, matched, m.start(), m.end()))
         return results
@@ -250,7 +272,7 @@ class CourtExtractor(EntityExtractor):
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        for m in self._PATTERN.finditer(text):
+        for m in _matches(self._PATTERN, text):
             matched = m.group().strip()
             results.append(self._make_individual(text, matched, m.start(), m.end()))
         return results
@@ -278,7 +300,7 @@ class DefinitionExtractor(EntityExtractor):
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        for m in self._PATTERN.finditer(text):
+        for m in _matches(self._PATTERN, text):
             full_match = m.group()
             defined_term = m.group(1).strip() if m.group(1) else full_match.strip()
             results.append(
@@ -316,7 +338,7 @@ class ConditionExtractor(EntityExtractor):
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        for m in self._PATTERN.finditer(text):
+        for m in _matches(self._PATTERN, text):
             matched = m.group().strip()
             results.append(self._make_individual(text, matched, m.start(), m.end()))
         return results
@@ -347,7 +369,7 @@ class ConstraintExtractor(EntityExtractor):
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        for m in self._PATTERN.finditer(text):
+        for m in _matches(self._PATTERN, text):
             matched = m.group().strip()
             results.append(self._make_individual(text, matched, m.start(), m.end()))
         return results
@@ -380,7 +402,7 @@ class AddressExtractor(EntityExtractor):
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        for m in self._PATTERN.finditer(text):
+        for m in _matches(self._PATTERN, text):
             matched = m.group().strip()
             if len(matched) < 10:
                 continue
@@ -412,15 +434,15 @@ class TrademarkExtractor(EntityExtractor):
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        previous_end = 0
-        for mark in self._MARK.finditer(text):
-            words = self._WORDS_REVERSED.match(text[previous_end:mark.start()][::-1])
-            previous_end = mark.end()
-            if words:
-                start = mark.start() - words.end()
-                results.append(
-                    self._make_individual(text, text[start:mark.end()], start, mark.end())
-                )
+        for previous_end, paragraph_end in _paragraphs(text):
+            for mark in self._MARK.finditer(text, previous_end, paragraph_end):
+                words = self._WORDS_REVERSED.match(text[previous_end:mark.start()][::-1])
+                previous_end = mark.end()
+                if words:
+                    start = mark.start() - words.end()
+                    results.append(
+                        self._make_individual(text, text[start:mark.end()], start, mark.end())
+                    )
         return results
 
 
@@ -445,7 +467,7 @@ class CopyrightExtractor(EntityExtractor):
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        for m in self._PATTERN.finditer(text):
+        for m in _matches(self._PATTERN, text):
             matched = m.group().strip()
             results.append(self._make_individual(text, matched, m.start(), m.end()))
         return results
