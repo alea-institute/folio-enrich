@@ -32,7 +32,7 @@ A reviewer's rating, note, and removal reason leave the app with the tag they be
 
 ## Implementation Units
 
-- U1. `backend/app/services/export/base.py`, and the eleven other exporters in that folder that list tags.
+- U1. `backend/app/services/export/base.py`, and the twelve exporters in that folder that list tags.
 
 ## Verification Contract
 
