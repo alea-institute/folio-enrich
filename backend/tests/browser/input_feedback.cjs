@@ -125,6 +125,7 @@ async function sameFileLoadsAgain(browser) {
 async function keyboardOpensFilePicker(browser) {
   for (const key of ['Enter', 'Space']) {
     const app = await open(browser, extracted);
+    app.page.on('filechooser', () => {});  // starts interception now; waitForEvent alone races the key press
     await app.page.getByRole('button', { name: /Drop a file here or click to upload/ }).focus();
     const chooser = app.page.waitForEvent('filechooser');
     await app.page.keyboard.press(key);
