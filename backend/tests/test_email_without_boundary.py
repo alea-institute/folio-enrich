@@ -31,6 +31,24 @@ def test_text_survives(rest, body, encode):
     assert text.encode("utf-8")
 
 
+@pytest.mark.parametrize("header", ["multipart/mixed", 'multipart/mixed; boundary="wrong"'])
+def test_parts_under_another_boundary_are_read_as_parts(header):
+    rest = (
+        f"Content-Type: {header}\n\n--right\nContent-Type: text/plain; charset=utf-8\n\n"
+        "The tenant’s rent is due.\n--right\nContent-Type: application/pdf\n"
+        "Content-Transfer-Encoding: base64\n\nJVBERi0=\n--right--\n"
+    ).encode()
+    for content in ((HEAD + rest).decode(), base64.b64encode(HEAD + rest).decode()):
+        text = ingest(DocumentInput(content=content, format=DocumentFormat.EMAIL))
+        assert text.split("\n\n", 1)[1].strip() == "The tenant’s rent is due."
+
+
+def test_an_email_that_is_only_a_file_adds_nothing():
+    rest = b"Content-Type: application/pdf\nContent-Transfer-Encoding: base64\n\nJVBERi0=\n"
+    text = ingest(DocumentInput(content=(HEAD + rest).decode(), format=DocumentFormat.EMAIL))
+    assert "JVBER" not in text
+
+
 def test_an_email_with_only_an_attachment_adds_nothing():
     rest = (
         b"Content-Type: multipart/mixed; boundary=X\n\n--X\nContent-Type: application/pdf\n"
