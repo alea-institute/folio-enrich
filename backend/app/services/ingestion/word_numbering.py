@@ -128,6 +128,12 @@ class _List(NamedTuple):
         return self.restarts.get(level, self.levels[level].start)
 
 
+class _StyleLink(NamedTuple):
+    list_id: str | None
+    level: int | None
+    fixed: bool  # The list itself names the style that uses this level.
+
+
 class WordNumbering:
     """Counts a document's numbered paragraphs, which must arrive in order."""
 
@@ -135,7 +141,7 @@ class WordNumbering:
         self._style_chain = style_chain
         self._default_style = default_style
         self._lists: dict[str, _List] = {}
-        self._style_links: dict[str | None, tuple[str | None, int | None]] = {}
+        self._style_links: dict[str | None, _StyleLink] = {}
         self._counts: dict[str, list[int | None]] = {}
         self._started: set[str] = set()
         if root is not None:
@@ -168,25 +174,32 @@ class WordNumbering:
 
     def _from_style(self, style_id: str | None) -> tuple[str | None, int | None]:
         """The list and level that a paragraph style asks for."""
-        if style_id not in self._style_links:
-            list_id = level = None
+        known = self._style_links
+        if style_id not in known:
+            found = _StyleLink(None, None, False)
+            passed = []
             for style in self._style_chain(style_id):
+                own = style.get(_W + "styleId")
+                if own in known:
+                    found = known[own]
+                    break
                 properties = style.find(f"{_W}pPr/{_W}numPr")
-                if properties is None:
-                    continue
-                if level is None:
-                    level = _number(_value(properties, "ilvl"))
                 list_id = _value(properties, "numId")
+                level = _number(_value(properties, "ilvl"))
                 if list_id is not None:
                     # A level can name the style that uses it, and then that level counts.
-                    named = self._lists.get(list_id)
-                    own = style.get(_W + "styleId")
-                    level = next(
-                        (index for index, item in (named.levels if named else {}).items() if item.style == own), level
-                    )
+                    levels = self._lists[list_id].levels if list_id in self._lists else {}
+                    named = next((index for index, item in levels.items() if item.style == own), None)
+                    found = _StyleLink(list_id, level if named is None else named, named is not None)
+                    known[own] = found
                     break
-            self._style_links[style_id] = (list_id, level)
-        return self._style_links[style_id]
+                passed.append((own, level))
+            for own, level in reversed(passed):  # Each style adds its own level to what it inherits.
+                if level is not None and not found.fixed:
+                    found = found._replace(level=level)
+                known[own] = found
+            known.setdefault(style_id, found)
+        return known[style_id][:2]
 
     def next_number(self, para) -> str:
         """Count *para*, and return the number that Word prints before it, or ""."""

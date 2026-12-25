@@ -151,3 +151,18 @@ def test_a_start_number_too_large_for_word_counts_from_zero():
     document = _document(_level(0, "decimal", "%1.", start="9" * 4000))
     _add(document, "Rent")
     assert _read(document) == ["0. Rent"]
+
+
+@pytest.mark.timeout(5)
+def test_very_many_styles_based_on_each_other_read_quickly():
+    document = _document([("decimal", "%1."), ("lowerLetter", "(%2)")])
+    links = {0: '<w:ilvl w:val="0"/><w:numId w:val="1"/>', 1000: '<w:ilvl w:val="1"/>'}
+    styles = "".join(
+        f'<w:style w:type="paragraph" w:styleId="C{i}"><w:basedOn w:val="C{i - 1}"/>'
+        f'<w:pPr><w:numPr>{links.get(i, "")}</w:numPr></w:pPr></w:style>' for i in range(3000))
+    for style in parse_xml(f"<w:styles {W}>{styles}</w:styles>"):
+        document.styles.element.append(style)
+    for i in range(3000):
+        document.add_paragraph("x")._p.get_or_add_pPr().append(parse_xml(f'<w:pStyle {W} w:val="C{i}"/>'))
+    lines = _read(document)
+    assert (lines[0], lines[999], lines[1000], lines[1001]) == ("1. x", "1000. x", "(a) x", "(b) x")
