@@ -4735,7 +4735,7 @@
 <div role="dialog" aria-modal="true" aria-labelledby="graphModalTitle" tabindex="-1" class="graph-modal-overlay" id="graphModal">
   <div class="graph-modal-header">
     <h3 id="graphModalTitle">Entity Graph</h3>
-    <span class="graph-stats" id="graphStats"></span>
+    <span class="graph-stats" id="graphStats" role="status"></span>
     <button onclick="toggleDescendants()" id="graphDescBtn">Show Descendants</button>
     <button onclick="toggleGraphDirection()" id="graphDirBtn">Top-Down</button>
     <button onclick="fitGraph()">Fit</button>
@@ -13231,7 +13231,11 @@ function renderDetailGraphButton(iriHash, label) {
 // Entity Graph — ELK + HTML/SVG
 // ==============================================
 
+// Opening, closing, or reloading the graph makes every earlier answer stale.
+let _graphRequest = 0;
+
 async function openGraphModal(iriHash) {
+  const request = ++_graphRequest;
   const modal = document.getElementById('graphModal');
   modal.classList.add('visible');
   document.getElementById('graphModalTitle').textContent = 'Loading graph...';
@@ -13246,18 +13250,22 @@ async function openGraphModal(iriHash) {
   document.getElementById('graphDescBtn').textContent = 'Show Descendants';
 
   try {
-    _graphData = await loadGraphData(iriHash);
+    const data = await loadGraphData(iriHash);
+    if (request !== _graphRequest) return;
+    _graphData = data;
     document.getElementById('graphModalTitle').textContent = `Entity Graph: ${_graphData.focus_label}`;
     document.getElementById('graphStats').textContent = `${_graphData.nodes.length} nodes, ${_graphData.edges.length} edges`;
     await layoutAndRender();
-    initGraphPanZoom();
+    if (request === _graphRequest) initGraphPanZoom();
   } catch (e) {
+    if (request !== _graphRequest) return;
     console.error('Graph load error:', e);
     document.getElementById('graphModalTitle').textContent = e.message || 'Failed to load graph';
   }
 }
 
 function closeGraphModal() {
+  _graphRequest++;
   const modal = document.getElementById('graphModal');
   modal.classList.remove('visible');
   _graphData = null;
@@ -13328,8 +13336,10 @@ async function runELKLayout(data, direction) {
 
 async function layoutAndRender() {
   if (!_graphData) return;
-  const elkResult = await runELKLayout(_graphData, _graphDirection);
-  renderGraph(elkResult, _graphData);
+  const data = _graphData;
+  const elkResult = await runELKLayout(data, _graphDirection);
+  if (data !== _graphData) return;
+  renderGraph(elkResult, data);
   fitGraph();
 }
 
@@ -13640,17 +13650,21 @@ async function handleGraphNodeClick(iriHash) {
   if (!_graphExpandedNodes.has(iriHash) && iriHash !== _graphFocusIriHash) {
     // Expand: fetch 1-hop neighbors and merge
     _graphExpandedNodes.add(iriHash);
+    const request = _graphRequest;
     try {
       const newData = await fetch(conceptEndpoint(_graphNodeIri(iriHash), '/graph', 'ancestors_depth=1&descendants_depth=1'));
-      if (newData.ok) {
-        const extra = await newData.json();
-        mergeGraphData(extra);
-        document.getElementById('graphStats').textContent =
-          `${_graphData.nodes.length} nodes, ${_graphData.edges.length} edges`;
-        await layoutAndRender();
-      }
+      if (!newData.ok) throw new Error(`HTTP ${newData.status}`);
+      const extra = await newData.json();
+      if (request !== _graphRequest) return;
+      mergeGraphData(extra);
+      document.getElementById('graphStats').textContent =
+        `${_graphData.nodes.length} nodes, ${_graphData.edges.length} edges`;
+      await layoutAndRender();
     } catch (e) {
       console.error('Expand error:', e);
+      if (request !== _graphRequest) return;
+      _graphExpandedNodes.delete(iriHash);  // so the next click tries again
+      document.getElementById('graphStats').textContent = 'Related concepts did not load. Try again.';
     }
   } else {
     loadConceptDetail(_graphNodeIri(iriHash));
@@ -13712,19 +13726,28 @@ async function toggleGraphDirection() {
   await layoutAndRender();
 }
 
+function setGraphDescendants(show) {
+  _graphShowDescendants = show;
+  document.getElementById('graphDescBtn').textContent = show ? 'Hide Descendants' : 'Show Descendants';
+}
+
 async function toggleDescendants() {
-  _graphShowDescendants = !_graphShowDescendants;
-  document.getElementById('graphDescBtn').textContent =
-    _graphShowDescendants ? 'Hide Descendants' : 'Show Descendants';
+  const shown = _graphShowDescendants;
+  setGraphDescendants(!shown);
   if (_graphFocusIriHash) {
+    const request = ++_graphRequest;
     try {
-      _graphData = await loadGraphData(_graphFocusIriHash);
+      const data = await loadGraphData(_graphFocusIriHash);
+      if (request !== _graphRequest) return;
+      _graphData = data;
       // Re-merge any expanded nodes data
       for (const expandedId of _graphExpandedNodes) {
         if (expandedId !== _graphFocusIriHash) {
           try {
             const resp = await fetch(conceptEndpoint(_graphNodeIri(expandedId), '/graph', 'ancestors_depth=1&descendants_depth=1'));
-            if (resp.ok) mergeGraphData(await resp.json());
+            const extra = resp.ok ? await resp.json() : null;
+            if (request !== _graphRequest) return;
+            mergeGraphData(extra);
           } catch (_) {}
         }
       }
@@ -13733,6 +13756,9 @@ async function toggleDescendants() {
       await layoutAndRender();
     } catch (e) {
       console.error('Toggle descendants error:', e);
+      if (request !== _graphRequest) return;
+      setGraphDescendants(shown);
+      document.getElementById('graphStats').textContent = 'Descendants did not load. Try again.';
     }
   }
 }
