@@ -14261,7 +14261,7 @@ function renderInsightsPanel(data) {
                   </td>
                   <td>
                     ${fb.comment ? `<div class="insights-comment">${escapeHtml(fb.comment)}</div>` : ''}
-                    ${fb.removal_reason ? `<div class="insights-comment">${escapeHtml(fb.removal_reason)}</div>` : ''}
+                    ${fb.removal_reason ? `<div style="font-size:11px;color:var(--text-dim);margin-top:4px">${escapeHtml(fb.removal_reason)}</div>` : ''}
                     ${fb.stage ? `<div style="font-size:11px;color:var(--text-dim);margin-top:4px">Stage: ${escapeHtml(fb.stage)}</div>` : ''}
                     ${lineageHtml}
                   </td>

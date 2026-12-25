@@ -9,7 +9,7 @@ from tests.browser_support import run_browser_scenario
 @pytest.mark.parametrize("scenario", [
     "removedTagSurvivesReload", "swapSurvivesNextEditAndReload", "ratingAndNoteSurviveReload",
     "failedEditsSaySo", "failedNoteIsRetried", "unratedNoteAsksForRating", "lateFailureLeavesNewJobAlone",
-    "undoKeepsRatingAndNote", "removedTagKeepsItsNoteAfterReload", "removalSurvivesRefetch",
+    "undoKeepsRatingAndNote", "removedTagKeepsItsNoteAfterReload", "insightsTellsNoteFromReason", "removalSurvivesRefetch",
 ])
 def test_saved_edits_browser(scenario):
     run_browser_scenario("saved_edits.cjs", scenario)
