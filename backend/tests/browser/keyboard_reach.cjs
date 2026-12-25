@@ -76,4 +76,24 @@ async function inputPanelClosesAndOpens(browser) {
   assert.deepEqual(errors, []);
 }
 
-run({ layerButtonsWork, everyMarkOpensItsPopover, cardsAndGroupsWork, inputPanelClosesAndOpens });
+async function documentTypesWork(browser) {
+  const { page, errors } = await openApp(browser, ({ path }) => (path === '/synthetic/types'
+    ? { json: { types: { Contracts: ['Lease', 'NDA'], Pleadings: ['Complaint'] } } } : undefined));
+  await page.evaluate(() => openSynthetic());
+  const category = page.locator('#docTypeTree').getByRole('button', { name: 'Contracts' });
+  const lease = page.locator('#docTypeTree').getByRole('button', { name: 'Lease' });
+  await category.waitFor();
+  assert.equal(await category.getAttribute('aria-expanded'), 'false');
+  await category.focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await category.getAttribute('aria-expanded'), 'true');
+  await page.keyboard.press('Tab');
+  assert.ok(await lease.evaluate(element => element === document.activeElement), 'Tab skipped the first type');
+  await page.keyboard.press(' ');
+  assert.equal(await lease.getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.evaluate(() => selectedDocType), 'Lease');
+  assert.equal(await page.locator('#docTypeTree').getByRole('button', { name: 'NDA' }).getAttribute('aria-pressed'), 'false');
+  assert.deepEqual(errors, []);
+}
+
+run({ layerButtonsWork, everyMarkOpensItsPopover, cardsAndGroupsWork, inputPanelClosesAndOpens, documentTypesWork });

@@ -16267,6 +16267,12 @@ async function loadDocTypes() {
     }
 
     tree.innerHTML = html;
+    for (const row of tree.querySelectorAll('[onclick]')) {
+      row.setAttribute('role', 'button');
+      row.tabIndex = 0;
+      row.dataset.keyClick = '';
+      row.setAttribute(row.matches('.doc-type-category') ? 'aria-expanded' : 'aria-pressed', 'false');
+    }
   } catch (e) {
     tree.innerHTML = '<p style="color:var(--text-dim)">Failed to load document types. Make sure the backend is running.</p>';
   }
@@ -16275,6 +16281,7 @@ async function loadDocTypes() {
 function toggleDocCategory(catId, category) {
   const subtypes = document.getElementById(`subtypes-${catId}`);
   const arrow = document.getElementById(`arrow-${catId}`);
+  subtypes.previousElementSibling.setAttribute('aria-expanded', !subtypes.classList.contains('open'));
 
   if (subtypes.classList.contains('open')) {
     subtypes.classList.remove('open');
@@ -16290,8 +16297,10 @@ function toggleDocCategory(catId, category) {
 }
 
 function selectDocType(el, type) {
-  document.querySelectorAll('.doc-type-subtype').forEach(s => s.classList.remove('selected'));
-  el.classList.add('selected');
+  document.querySelectorAll('.doc-type-subtype').forEach(s => {
+    s.classList.toggle('selected', s === el);
+    s.setAttribute('aria-pressed', s === el);
+  });
   selectedDocType = type;
 }
 
