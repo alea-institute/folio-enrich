@@ -103,6 +103,9 @@ class PDFIngestor(IngestorBase):
 
         pdf_bytes = self._get_pdf_bytes(doc)
         reader = PdfReader(io.BytesIO(pdf_bytes))
+        # An empty password opens a file that only restricts printing or copying.
+        if reader.is_encrypted and not reader.decrypt(""):
+            raise ValueError("the PDF needs a password; upload a copy without one")
 
         pages = []
         for page_num, page in enumerate(reader.pages, start=1):
