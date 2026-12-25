@@ -152,6 +152,7 @@
     --text-dim: var(--gray-600);
     --accent: var(--blue-400);
     --accent-dim: var(--blue-500);
+    --on-accent: var(--gray-950);  /* text on an --accent fill */
 
     /* Status */
     --green: var(--green-500);
@@ -275,6 +276,7 @@
     --text-dim: #5c6070;
     --accent: #2d5ee0;
     --accent-dim: var(--blue-500);
+    --on-accent: #ffffff;  /* text on an --accent fill */
 
     /* Status (darker variants for light backgrounds) */
     --green: var(--green-600);
@@ -400,6 +402,7 @@
     --text-dim: var(--gray-600);
     --accent: var(--blue-400);
     --accent-dim: var(--blue-500);
+    --on-accent: var(--gray-950);  /* text on an --accent fill */
     --green: var(--green-500);
     --orange: var(--orange-500);
     --red: var(--red-500);
@@ -523,6 +526,7 @@
     --text-dim: #5c6070;
     --accent: #2d5ee0;
     --accent-dim: var(--blue-500);
+    --on-accent: #ffffff;  /* text on an --accent fill */
     --green: var(--green-600);
     --orange: var(--orange-600);
     --red: var(--red-600);
@@ -602,7 +606,7 @@
      ACTION accent wins across all three theme blocks. The IDENTITY gold is only
      applied to the wordmark. Palette swap is a plain var reassignment — no
      transition is declared here, so it applies instantly with no motion. */
-  [data-theme][data-ontology="canon"] { --accent: #856404; --accent-dim: #5e4a03; }
+  [data-theme][data-ontology="canon"] { --accent: #856404; --accent-dim: #5e4a03; --on-accent: #ffffff; }
   /* Mixed theme redefines --accent to a hardcoded blue on its light panels/modals;
      re-assert crimson there so the swap is cohesive across every theme (AC). */
   [data-ontology="canon"][data-theme="mixed"] .panel-right,
@@ -610,7 +614,7 @@
   [data-ontology="canon"][data-theme="mixed"] .modal,
   [data-ontology="canon"][data-theme="mixed"] .concept-tooltip,
   [data-ontology="canon"][data-theme="mixed"] .graph-modal-overlay {
-    --accent: #856404; --accent-dim: #5e4a03;
+    --accent: #856404; --accent-dim: #5e4a03; --on-accent: #ffffff;
   }
   [data-ontology="canon"] header h1 span { color: #a8841a; }         /* gold brand-mark */
   [data-ontology="canon"] header h1 {
@@ -755,7 +759,7 @@
 
   .header-btn.btn-primary {
     background: var(--accent);
-    color: var(--white);
+    color: var(--on-accent);
     border-color: var(--accent);
     font-weight: 600;
   }
@@ -770,8 +774,8 @@
      toggle. The popover mirrors .system-popover's anchored, fixed, viewport-clamped
      styling; rows are role="menuitemradio". No animation on the palette swap. */
   .ontology-btn { gap: 5px; }
-  .ontology-btn .ont-caret { font-size: 9px; opacity: 0.6; }
-  .ontology-btn:hover .ont-caret { opacity: 0.9; }
+  .ontology-btn .ont-caret { font-size: 9px; opacity: 0.9; }
+  .ontology-btn:hover .ont-caret { opacity: 1; }
   .ontology-btn[aria-expanded="true"] .ont-caret { transform: rotate(180deg); }
   .ontology-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .ontology-btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; pointer-events: none; }
@@ -1011,12 +1015,11 @@
   }
   .ancestry-branch-header .ancestry-toggle {
     flex-shrink: 0; background: none; border: none; padding: 0;
-    cursor: pointer; font-size: 10px; line-height: 1; opacity: 0.6;
+    cursor: pointer; font-size: 10px; line-height: 1;
     font-family: inherit;
   }
-  .ancestry-branch-header .ancestry-toggle:hover { opacity: 1; }
   .ancestry-branch-count {
-    font-weight: 400; opacity: 0.6; margin-left: 2px;
+    font-weight: 400; margin-left: 2px;
   }
   .hierarchy-path-count {
     font-size: 11px; font-weight: 400; color: var(--text-dim); margin-left: 4px;
@@ -1290,7 +1293,7 @@
     background: var(--surface2); color: var(--text); border: 1px solid var(--border);
     border-radius: 6px; padding: 5px 12px; font-size: 12px; cursor: pointer;
   }
-  .graph-modal-header button:hover { border-color: var(--accent); color: var(--white); }
+  .graph-modal-header button:hover { border-color: var(--accent); color: var(--text); }
   .graph-viewport {
     position: relative; flex: 1; overflow: hidden;
     background: var(--bg); cursor: grab;
@@ -1400,11 +1403,11 @@
   button.primary {
     background: var(--accent);
     border-color: var(--accent);
-    color: var(--white);
+    color: var(--on-accent);
     font-weight: 600;
   }
 
-  button.primary:hover { background: var(--accent-dim); }
+  button.primary:hover { background: var(--accent-dim); color: var(--white); }
   button.primary:disabled { opacity: 0.5; cursor: not-allowed; }
 
   :is(button, a:where(.button)).secondary { background: transparent; border-color: var(--border); color: var(--text-dim); }
@@ -1450,10 +1453,10 @@
   }
   .status-chip.clickable .chip-gear {
     font-size: 10px;
-    opacity: 0.4;
+    opacity: 0.85;
     transition: opacity 0.2s;
   }
-  .status-chip.clickable:hover .chip-gear { opacity: 0.9; }
+  .status-chip.clickable:hover .chip-gear { opacity: 1; }
 
   /* ── Consolidated System status chip + anchored popover (Phase 03) ──
      Box metrics inherit .status-chip verbatim (padding:3px 10px; gap:5px;
@@ -1509,10 +1512,10 @@
      Mirrors the System chip disclosure: anchored fixed popover, viewport-clamped
      in JS. Box metrics inherit .status-chip; the caret reads as expandable. */
   .annotations-chip .chip-caret {
-    font-size: 9px; opacity: 0.6; margin-left: 1px;
+    font-size: 9px; opacity: 0.9; margin-left: 1px;
     transition: opacity 0.2s, transform 0.2s;
   }
-  .annotations-chip:hover .chip-caret { opacity: 0.9; }
+  .annotations-chip:hover .chip-caret { opacity: 1; }
   .annotations-chip[aria-expanded="true"] .chip-caret { transform: rotate(180deg); }
   /* Keyboard focus ring — never bare outline:none (WCAG 2.4.7) */
   .annotations-chip:focus-visible {
@@ -1615,10 +1618,10 @@
   .folio-actions button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
   .folio-actions button:disabled { opacity: 0.5; cursor: not-allowed; }
   .folio-actions button.primary-action {
-    background: var(--accent); color: var(--bg); border-color: var(--accent);
+    background: var(--accent); color: var(--on-accent); border-color: var(--accent);
   }
   .folio-actions button.primary-action:hover:not(:disabled) {
-    background: var(--accent-dim); border-color: var(--accent-dim); color: var(--bg);
+    background: var(--accent-dim); border-color: var(--accent-dim); color: var(--white);
   }
   .folio-actions button.danger {
     color: var(--red); border-color: color-mix(in srgb, var(--red) 40%, transparent);
@@ -2053,7 +2056,7 @@
   }
   .undo-toast.toast-out { animation: toast-out 0.2s ease-in forwards; }
   .undo-toast button {
-    background: none; border: 1px solid rgba(255,255,255,0.3); color: var(--accent);
+    background: none; border: 1px solid color-mix(in srgb, currentColor 50%, transparent); color: inherit;
     padding: 3px 10px; border-radius: 4px; cursor: pointer; font-size: 12px;
     font-family: -apple-system, BlinkMacSystemFont, sans-serif;
   }
@@ -2154,8 +2157,8 @@
     font-size: 9px; font-weight: 700; text-transform: uppercase;
     padding: 2px 6px; border-radius: 10px; letter-spacing: 0.4px;
   }
-  .ind-card .ind-type-badge.citation { background: color-mix(in srgb, var(--individual-citation) 15%, transparent); color: var(--individual-citation); }
-  .ind-card .ind-type-badge.entity   { background: color-mix(in srgb, var(--individual-entity) 15%, transparent); color: var(--individual-entity); }
+  .ind-card .ind-type-badge.citation { background: color-mix(in srgb, var(--individual-citation) 15%, transparent); color: color-mix(in srgb, var(--individual-citation) 60%, var(--text)); }
+  .ind-card .ind-type-badge.entity   { background: color-mix(in srgb, var(--individual-entity) 15%, transparent); color: color-mix(in srgb, var(--individual-entity) 60%, var(--text)); }
   .ind-card .ind-conf { font-size: 11px; color: var(--text-dim); min-width: 28px; text-align: right; }
   .ind-card .ind-count { font-size: 10px; color: var(--text-dim); }
   .ind-class-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; justify-content: center; }
@@ -2205,7 +2208,7 @@
   .layer-chip[data-layer="concepts"]:not(.active) { background: var(--surface2); color: var(--text-dim); border-color: transparent; }
   .layer-chip[data-layer="concepts"]:not(.active) .chip-dot { background: transparent; }
   /* Individuals chip */
-  .layer-chip[data-layer="individuals"]          { background: color-mix(in srgb, var(--individual-citation) 15%, transparent); color: var(--individual-citation); }
+  .layer-chip[data-layer="individuals"]          { background: color-mix(in srgb, var(--individual-citation) 15%, transparent); color: color-mix(in srgb, var(--individual-citation) 60%, var(--text)); }
   .layer-chip[data-layer="individuals"] .chip-dot { background: var(--individual-citation); }
   .layer-chip[data-layer="individuals"]:not(.active) { background: var(--surface2); color: var(--text-dim); border-color: transparent; }
   .layer-chip[data-layer="individuals"]:not(.active) .chip-dot { background: transparent; }
@@ -2403,7 +2406,7 @@
   .prop-card .prop-label-badge {
     font-size: 9px; font-weight: 700; text-transform: uppercase;
     padding: 2px 6px; border-radius: 10px; letter-spacing: 0.4px;
-    background: color-mix(in srgb, var(--property-underline) 15%, transparent); color: var(--property-underline);
+    background: color-mix(in srgb, var(--property-underline) 15%, transparent); color: color-mix(in srgb, var(--property-underline) 60%, var(--text));
   }
   .prop-card .prop-conf { font-size: 11px; color: var(--text-dim); min-width: 28px; text-align: right; }
 
@@ -2805,7 +2808,7 @@
     transition: all 0.15s;
   }
   .llm-banner-actions .btn-configure {
-    background: var(--accent); color: var(--bg); border-color: var(--accent);
+    background: var(--accent); color: var(--on-accent); border-color: var(--accent);
   }
   .llm-banner-actions .btn-configure:hover { opacity: 0.9; }
   .llm-banner-actions .btn-symbolic {
@@ -3699,8 +3702,8 @@
     transition: opacity 0.15s;
   }
   .demo-toggle:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
-  .demo-toggle[aria-pressed="true"] { background: var(--accent); color: #fff; }
-  .demo-toggle[aria-pressed="true"]::before { opacity: 1; background: #fff; }
+  .demo-toggle[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+  .demo-toggle[aria-pressed="true"]::before { opacity: 1; background: currentColor; }
   .demo-toggle-hint { font-size: 10px; color: var(--text-dim); }
 
   /* Superimposed DEMO badge on the 22 exemplar buttons when demo mode is active */
@@ -3715,7 +3718,7 @@
     position: absolute;
     top: -6px; right: -4px;
     background: var(--accent);
-    color: #fff;
+    color: var(--on-accent);
     font-size: 8px;
     font-weight: 800;
     letter-spacing: 0.5px;
@@ -14112,24 +14115,24 @@ function renderTriples(triples, isFirstClass) {
     let predBadges = '';
     if (isFirstClass) {
       for (const link of (t.subject_links || [])) {
-        if (link.entity_type === 'individual') subjBadges += `<span style="font-size:9px;background:var(--individual-citation);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Individual: ${escapeAttr(link.folio_label || '')}">IND</span>`;
-        else if (link.entity_type === 'concept') subjBadges += `<span style="font-size:9px;background:var(--accent);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Concept: ${escapeAttr(link.folio_label || '')}">CLS</span>`;
+        if (link.entity_type === 'individual') subjBadges += `<span style="font-size:9px;background:var(--individual-citation);color:var(--bg);padding:0 4px;border-radius:3px;margin-left:3px" title="Individual: ${escapeAttr(link.folio_label || '')}">IND</span>`;
+        else if (link.entity_type === 'concept') subjBadges += `<span style="font-size:9px;background:var(--accent);color:var(--on-accent);padding:0 4px;border-radius:3px;margin-left:3px" title="Concept: ${escapeAttr(link.folio_label || '')}">CLS</span>`;
       }
       for (const link of (t.object_links || [])) {
-        if (link.entity_type === 'individual') objBadges += `<span style="font-size:9px;background:var(--individual-citation);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Individual: ${escapeAttr(link.folio_label || '')}">IND</span>`;
-        else if (link.entity_type === 'concept') objBadges += `<span style="font-size:9px;background:var(--accent);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Concept: ${escapeAttr(link.folio_label || '')}">CLS</span>`;
+        if (link.entity_type === 'individual') objBadges += `<span style="font-size:9px;background:var(--individual-citation);color:var(--bg);padding:0 4px;border-radius:3px;margin-left:3px" title="Individual: ${escapeAttr(link.folio_label || '')}">IND</span>`;
+        else if (link.entity_type === 'concept') objBadges += `<span style="font-size:9px;background:var(--accent);color:var(--on-accent);padding:0 4px;border-radius:3px;margin-left:3px" title="Concept: ${escapeAttr(link.folio_label || '')}">CLS</span>`;
       }
       for (const link of (t.predicate_links || [])) {
-        if (link.entity_type === 'property') predBadges += `<span style="font-size:9px;background:var(--property-underline);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Property: ${escapeAttr(link.folio_label || '')}">PROP</span>`;
+        if (link.entity_type === 'property') predBadges += `<span style="font-size:9px;background:var(--property-underline);color:var(--bg);padding:0 4px;border-radius:3px;margin-left:3px" title="Property: ${escapeAttr(link.folio_label || '')}">PROP</span>`;
       }
     }
 
-    const voiceBadge = t.voice === 'passive' ? `<span style="font-size:9px;background:var(--orange);color:white;padding:0 4px;border-radius:3px;margin-left:4px">passive</span>` : '';
+    const voiceBadge = t.voice === 'passive' ? `<span style="font-size:9px;background:color-mix(in srgb, var(--orange) 60%, var(--text));color:var(--bg);padding:0 4px;border-radius:3px;margin-left:4px">passive</span>` : '';
 
     html += `<div class="triple-item ${linkClass}" style="padding:8px;border:1px solid var(--border);border-radius:6px;margin-bottom:4px">
-      <span style="color:var(--cyan);font-weight:600">${escapeHtml(t.subject || '')}</span>${subjBadges}
+      <span style="color:color-mix(in srgb, var(--cyan) 60%, var(--text));font-weight:600">${escapeHtml(t.subject || '')}</span>${subjBadges}
       <span style="color:var(--text-dim)"> \u2192 </span>
-      <span style="color:var(--orange)">${escapeHtml(t.predicate || '')}</span>${predBadges}${voiceBadge}
+      <span style="color:color-mix(in srgb, var(--orange) 60%, var(--text))">${escapeHtml(t.predicate || '')}</span>${predBadges}${voiceBadge}
       <span style="color:var(--text-dim)"> \u2192 </span>
       <span style="color:var(--purple);font-weight:600">${escapeHtml(t.object || '')}</span>${objBadges}
       ${t.sentence ? `<div style="font-size:10px;color:var(--text-dim);margin-top:4px;font-style:italic">"${escapeHtml(t.sentence.slice(0,120))}${t.sentence.length > 120 ? '...' : ''}"</div>` : ''}
