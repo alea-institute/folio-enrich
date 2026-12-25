@@ -7,6 +7,7 @@ import re
 from folio_propositions import ActorRef, AdjudicatorRef, CitationEdge, Proposition
 
 from app.models.job import Job
+from app.services.dependency.parser import iter_spacy_chunks
 from app.services.nlp.spacy_singleton import get_spacy_nlp
 from app.services.proposition.lexicon import (
     ASSERTION_FRAMES,
@@ -37,11 +38,26 @@ class PropositionExtractor:
         canonical = job.result.canonical_text
         if canonical is None or not canonical.full_text:
             return []
-        text = canonical.full_text
         # Resolved once per extraction; every proposition's content IRI shares it.
         source_uri = job_source_uri(job)
-        doc = get_spacy_nlp()(text)
+        nlp = get_spacy_nlp()
+        unique: dict[tuple[int | None, int | None, str], Proposition] = {}
+        # Long texts are parsed chunk by chunk: spaCy refuses 1,000,000 characters
+        # and needs about 1 GB per 100,000. A shorter text is one chunk.
+        for offset, chunk in iter_spacy_chunks(canonical.full_text):
+            for proposition in self._extract_chunk(job, nlp(chunk), chunk, offset, source_uri):
+                key = (proposition.start_char, proposition.end_char, proposition.proposition_type)
+                unique[key] = proposition
+        return sorted(unique.values(), key=lambda p: (p.start_char or 0, p.end_char or 0))
+
+    def _extract_chunk(
+        self, job: Job, doc, text: str, offset: int, source_uri: str
+    ) -> list[Proposition]:
+        """Extract from one parsed chunk, which begins at *offset* in the document."""
         results: list[Proposition] = []
+
+        def build(sentence, start, end, *args) -> Proposition:
+            return self._build(job, sentence, start + offset, end + offset, *args)
 
         quote_ranges = self._quote_ranges(text, doc)
         attributed_quotes = set()
@@ -80,7 +96,7 @@ class PropositionExtractor:
                     continue
                 role = self._subject_role(token, active_frame.asserter_role)
                 results.append(
-                    self._build(job, sentence, start, end, content, active_frame, role, source_uri)
+                    build(sentence, start, end, content, active_frame, role, source_uri)
                 )
                 emitted_reporting = True
                 attributed_quotes.update(
@@ -96,7 +112,7 @@ class PropositionExtractor:
                 start, end, content = self._trim_span(text, start, end)
                 if content:
                     results.append(
-                        self._build(job, sentence, start, end, content, ARGUENDO_FRAME, "court", source_uri)
+                        build(sentence, start, end, content, ARGUENDO_FRAME, "court", source_uri)
                     )
 
             # Do not promote attributed complements, questions, or quoted
@@ -110,7 +126,7 @@ class PropositionExtractor:
                         span = self._trim_span(text, sentence.start_char, sentence.end_char)
                         span = self._negation_safe_span(root, span, text)
                         if span and span[2]:
-                            results.append(self._build(job, sentence, *span, frame, "court", source_uri))
+                            results.append(build(sentence, *span, frame, "court", source_uri))
 
         for start, end in quote_ranges:
             if (start, end) in attributed_quotes:
@@ -130,12 +146,9 @@ class PropositionExtractor:
             if span is None or not span[2]:
                 continue
             frame = QUOTED_AUTHORITY_FRAME if self._authority_anchor(doc, start, end, text) else QUOTED_COURT_FRAME
-            results.append(self._build(job, governor.sent, *span, frame, frame.asserter_role, source_uri))
+            results.append(build(governor.sent, *span, frame, frame.asserter_role, source_uri))
 
-        unique: dict[tuple[int | None, int | None, str], Proposition] = {}
-        for proposition in results:
-            unique[(proposition.start_char, proposition.end_char, proposition.proposition_type)] = proposition
-        return sorted(unique.values(), key=lambda p: (p.start_char or 0, p.end_char or 0))
+        return results
 
     @staticmethod
     def _quote_ranges(text, doc):
