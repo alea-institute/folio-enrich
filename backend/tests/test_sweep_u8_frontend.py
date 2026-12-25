@@ -58,9 +58,10 @@ def test_dropped_legacy_doc_goes_to_extraction(html):
 def test_leaving_demo_clears_results_and_header(html):
     assert "if (isDemoMode) exitDemoMode({ clearResults: true });" in _function_body(html, "submitEnrichmentForTransition")
     assert "exitDemoMode({ clearResults: true })" in _function_body(html, "toggleDemoMode")
-    clear = _function_body(html, "clearResultsOnly")
+    assert "clearRenderedResults();" in _function_body(html, "clearResultsOnly")
+    clear = _function_body(html, "clearRenderedResults")
     assert "hideDocTypeBanner();" in clear
-    assert "triTab.textContent = 'Triples'" in clear
+    assert "textContent = 'Triples'" in clear
 
 
 def test_skipped_llm_stages_render_as_skipped(html):
