@@ -3,13 +3,31 @@ from __future__ import annotations
 import re
 
 from markdown_it import MarkdownIt
+from markdown_it.rules_block import StateBlock
+from markdown_it.rules_block.reference import reference
 from markdown_it.token import Token
 
 from app.models.document import DocumentInput
 from app.services.ingestion.base import IngestorBase
 from app.services.ingestion.html_ingestor import extract_html_text
 
+_NOTE_LABEL = re.compile(r"\[\^([^\]\s]+)\]:[ \t]*")
+_NOTE_MARK = re.compile(r"\[\^([^\]\s]+)\]")
+
+
+def _note_or_reference(state: StateBlock, start: int, end: int, silent: bool) -> bool:
+    """Leave "[^1]: Ibid." to the paragraph rule.
+
+    Without this it is a link named "^1" to the address "Ibid.", and its text is
+    gone.
+    """
+    if _NOTE_LABEL.match(state.src, state.bMarks[start] + state.tShift[start]):
+        return False
+    return reference(state, start, end, silent)
+
+
 _MARKDOWN = MarkdownIt("commonmark").enable("table")
+_MARKDOWN.block.ruler.at("reference", _note_or_reference)
 
 # Tags that Markdown files hold for formatting. A template's blank, such as
 # "<Name of Party>" or "<Date>", has the same shape and is part of the text.
@@ -40,10 +58,25 @@ def _html_text(content: str) -> str:
     return extract_html_text(kept)
 
 
-def _inline_text(tokens: list[Token]) -> str:
+def _note_labels(tokens: list[Token]) -> set[str]:
+    """The labels of the notes that a paragraph's lines start."""
+    starts = [
+        token for before, token in zip([None, *tokens], tokens)
+        if token.type == "text" and (before is None or before.type == "softbreak")
+    ]
+    return {label[1] for token in starts if (label := _NOTE_LABEL.match(token.content))}
+
+
+def _inline_text(tokens: list[Token], notes: set[str]) -> str:
+    """The text without footnote marks. A mark with no note stays, as Markdown shows it."""
     parts: list[str] = []
     for token in tokens:
-        if token.type in {"text", "code_inline"}:
+        if token.type == "text":
+            text = token.content
+            if not parts or parts[-1] == "\n":
+                text = _NOTE_LABEL.sub("", text, count=1) if _NOTE_LABEL.match(text) else text
+            parts.append(_NOTE_MARK.sub(lambda mark: "" if mark[1] in notes else mark[0], text))
+        elif token.type == "code_inline":
             parts.append(token.content)
         elif token.type in {"softbreak", "hardbreak"}:
             parts.append("\n")
@@ -53,7 +86,7 @@ def _inline_text(tokens: list[Token]) -> str:
             elif re.match(r"<br\b", token.content, re.IGNORECASE):
                 parts.append("\n")
         elif token.type == "image":
-            parts.append(_inline_text(token.children or []))
+            parts.append(_inline_text(token.children or [], notes))
     return "".join(parts)
 
 
@@ -61,9 +94,11 @@ class MarkdownIngestor(IngestorBase):
     def ingest(self, doc: DocumentInput) -> str:
         parts: list[str] = []
         previous_end = 0
-        for token in _MARKDOWN.parse(doc.content):
+        tokens = _MARKDOWN.parse(doc.content)
+        notes = set().union(*(_note_labels(token.children or []) for token in tokens if token.type == "inline"))
+        for token in tokens:
             if token.type == "inline":
-                text = _inline_text(token.children or [])
+                text = _inline_text(token.children or [], notes)
             elif token.type in {"fence", "code_block"}:
                 text = token.content
             elif token.type == "html_block":
