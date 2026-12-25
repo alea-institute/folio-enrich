@@ -3,9 +3,11 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from app.models.job import Job, JobStatus
+from app.pipeline.failures import record_batch_failures
 from app.pipeline.stages.base import PipelineStage
 from app.services.concept.branch_judge import BranchJudge
 from app.services.llm.base import LLMProvider
+from app.services.llm.batch import row_confidence
 from app.services.matching.casefold import lower_same_length
 
 
@@ -57,7 +59,10 @@ class BranchJudgeStage(PipelineStage):
             results = await self.judge.judge_batch(
                 judge_items, document_type=document_type, ontology_id=job.ontology
             )
-            # Update concepts with judge decisions
+            errors = [result for result in results if isinstance(result, Exception)]
+            record_batch_failures(job, self.name, errors, len(results), "branch judgments")
+            # Update concepts with judge decisions. A failed request decides
+            # nothing, so its concept keeps the state the pipeline gave it.
             for concept, result in zip(ambiguous, results):
                 if isinstance(result, dict):
                     branch = result.get("branch", "")
@@ -65,7 +70,7 @@ class BranchJudgeStage(PipelineStage):
                     concept["branches"] = [branch] if branch else []
                     # Weighted blend: 70% pipeline score + 30% judge score
                     existing_conf = concept.get("confidence", 0)
-                    judge_conf = result.get("confidence", 0)
+                    judge_conf = row_confidence(result, default=0.0)
                     concept["confidence"] = min(1.0, existing_conf * 0.7 + judge_conf * 0.3)
                     # Judge validates → confirmed; no branch found → rejected
                     concept["state"] = "confirmed" if branch else "rejected"
