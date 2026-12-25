@@ -40,11 +40,14 @@ class EmailIngestor(IngestorBase):
         # "decodes" into garbage; decode strictly and keep only real headers.
         raw_eml = _decode_b64_eml(content)
         source = content.encode("utf-8", "replace") if raw_eml is None else raw_eml
-        return self._message_text(source, decoded=raw_eml is None)
+        return self._message_text(_parse(source), source, decoded=raw_eml is None)
 
-    def _message_text(self, source: bytes, *, decoded: bool) -> str:
-        """The headers and body of a message, then those of each message attached to it."""
-        msg = email.message_from_bytes(source, policy=email.policy.default)
+    def _message_text(self, msg: EmailMessage, source: bytes | None, *, decoded: bool, files: int = 0) -> str:
+        """The headers and body of a message, then those of each message attached to it.
+
+        *source* is absent for a message that was parsed as part of another one.
+        *files* counts the attached files that this message sits in.
+        """
         parts = []
 
         # Add headers
@@ -67,7 +70,7 @@ class EmailIngestor(IngestorBase):
             # A multipart message whose boundary is missing or wrong has no
             # parts. Take everything after the headers, from the source, because
             # the parser has already replaced any accented bytes.
-            rest = re.split(rb"\r?\n\r?\n", source, maxsplit=1)[-1]
+            rest = re.split(rb"\r?\n\r?\n", msg.as_bytes() if source is None else source, maxsplit=1)[-1]
             opening = _PART_START.search(rest)
             if opening:
                 # Read the parts, or their headers and encoded files would be text.
@@ -83,8 +86,10 @@ class EmailIngestor(IngestorBase):
                 parts.append(extract_html_text(text) if is_html else text)
 
         texts = ["\n".join(parts)]
-        for attached, encoded in _attached_messages(msg):
-            texts.append(self._message_text(attached, decoded=decoded and not encoded))
+        for attached, own_source, encoded in _attached_messages(msg, files < _MOST_NESTED_FILES):
+            texts.append(self._message_text(
+                attached, own_source, decoded=decoded and not encoded, files=files + (own_source is not None),
+            ))
         return _join_messages(texts)
 
     def _ingest_msg(self, content: str) -> str:
@@ -185,8 +190,17 @@ def _join_messages(texts: list[str]) -> str:
     return "\n\n".join([*(text.rstrip("\r\n") for text in texts[:-1]), texts[-1]])
 
 
-def _attached_messages(msg: EmailMessage) -> Iterator[tuple[bytes, bool]]:
-    """Yield the source of each message attached to *msg*, and whether it was encoded.
+# A file inside a file is parsed again at each level, so a crafted email could take
+# minutes. The standard form is parsed once, with the email itself, and has no limit.
+_MOST_NESTED_FILES = 10
+
+
+def _parse(source: bytes) -> EmailMessage:
+    return email.message_from_bytes(source, policy=email.policy.default)
+
+
+def _attached_messages(msg: EmailMessage, read_files: bool) -> Iterator[tuple[EmailMessage, bytes | None, bool]]:
+    """Yield each message attached to *msg*, its source if it was a file, and whether that was encoded.
 
     Mail programs attach one as message/rfc822, or as a file named "*.eml". A
     message inside an attached one is left for that one's own turn.
@@ -196,14 +210,16 @@ def _attached_messages(msg: EmailMessage) -> Iterator[tuple[bytes, bool]]:
     for part in msg.get_payload():
         encoded = str(part.get("Content-Transfer-Encoding", "")).strip().lower() in ("base64", "quoted-printable")
         if part.get_content_type() == "message/rfc822":
-            source = part.get_payload(0).as_bytes()
+            attached = part.get_payload(0)
             # Encoding is against the standard here, so the parser took it for text.
-            decoded = _decode_b64_eml(source.decode("ascii", "replace")) if encoded else None
-            yield (source, False) if decoded is None else (decoded, True)
+            source = _decode_b64_eml(attached.as_bytes().decode("ascii", "replace")) if encoded and read_files else None
+            yield (attached, None, False) if source is None else (_parse(source), source, True)
         elif (part.get_filename() or "").lower().endswith(".eml"):
-            yield part.get_payload(decode=True) or b"", encoded
+            if read_files:
+                source = part.get_payload(decode=True) or b""
+                yield _parse(source), source, encoded
         else:
-            yield from _attached_messages(part)
+            yield from _attached_messages(part, read_files)
 
 
 def _msg_folders(ole) -> list[str]:

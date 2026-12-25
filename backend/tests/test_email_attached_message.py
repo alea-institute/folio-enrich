@@ -92,3 +92,43 @@ def test_an_outlook_message_with_messages_attached(monkeypatch):
     )
     text = ingest(DocumentInput(content=base64.b64encode(b"x").decode(), format=DocumentFormat.EMAIL, filename="m.msg"))
     assert text.split() == f"Subject: Fwd See attached. Subject: Notice {NOTICE} Innermost. Subject: Reply".split()
+
+
+def _count_parses(monkeypatch) -> list[int]:
+    from app.services.ingestion import email_ingestor
+
+    sizes = []
+    parse = email_ingestor.email.message_from_bytes
+
+    def counted(source, **options):
+        sizes.append(len(source))
+        return parse(source, **options)
+
+    monkeypatch.setattr(email_ingestor.email, "message_from_bytes", counted)
+    return sizes
+
+
+def test_a_deep_chain_of_messages_is_parsed_once(monkeypatch):
+    """Parsing each level again made 20 KB of nested messages take seconds."""
+    message = _mail("Level 0", "Text 0.")
+    for level in range(1, 30):
+        outer = _mail(f"Level {level}", f"Text {level}.")
+        outer.add_attachment(message)
+        message = outer
+    parses = _count_parses(monkeypatch)
+    text = _read(message)
+    assert all(text.count(f"Text {level}.\n") == 1 for level in range(1, 30))
+    assert text.endswith("Text 0.")
+    assert len(parses) == 1
+
+
+def test_files_inside_files_are_read_to_a_limit(monkeypatch):
+    message = _mail("File 0", "Text 0.")
+    for level in range(1, 15):
+        outer = _mail(f"File {level}", f"Text {level}.")
+        outer.add_attachment(message.as_bytes(), maintype="application", subtype="octet-stream", filename="a.eml", cte="8bit")
+        message = outer
+    parses = _count_parses(monkeypatch)
+    text = _read(message)
+    assert text.count("Text ") == len(parses) == 11
+    assert text.endswith("Text 4.")
