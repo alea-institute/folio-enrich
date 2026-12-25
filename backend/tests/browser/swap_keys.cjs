@@ -5,7 +5,7 @@ const { openApp, makeJob, makeTag, run } = require('./page_harness.cjs');
 const TEXT = 'The claim survives. The second claims fail.';
 const JOB = '11111111-1111-4111-8111-111111111111';
 
-async function openAlternatives(browser) {
+async function openAlternatives(browser, { failAfterSwap = false } = {}) {
   const job = makeJob(JOB, TEXT, { annotations: [
     makeTag(TEXT, 'claim', 'first', ['Claim', 'Cause of Action']),
     makeTag(TEXT, 'claims', 'second', ['Claim', 'Cause of Action']),
@@ -16,6 +16,7 @@ async function openAlternatives(browser) {
     if (path.endsWith('/promote')) { promoted.push(body.concept_index); return { json: { promoted_iri: 'https://example.org/CauseofAction' } }; }
     if (path.endsWith('/cascade-promote')) return { json: { updated_count: 1 } };
     if (!path.startsWith('/concepts/') || method !== 'GET') return undefined;
+    if (failAfterSwap && promoted.length) return { status: 500, json: {} };
     const label = route.request().url().includes('Cause') ? 'Cause of Action' : 'Claim';
     const iri = `https://example.org/${label.replace(/\W/g, '')}`;
     return { json: { iri, label, branch: 'Event', hierarchy_path: [{ iri_hash: 'Event', iri: 'https://example.org/Event', label: 'Event' }, { iri_hash: iri, iri, label }] } };
@@ -56,4 +57,15 @@ async function mouseStillSwaps(browser) {
   assert.deepEqual(promoted, [1]);
 }
 
-run({ keyboardSwapsTheConcept, mouseStillSwaps });
+async function failedDetailsReturnToTheTag(browser) {
+  const { page, row } = await openAlternatives(browser, { failAfterSwap: true });
+  await row.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.locator('#cascadeModal');
+  await page.locator('#cascadeModal.visible').waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => document.activeElement.dataset.annId === 'first', null, { timeout: 3000 });
+}
+
+run({ failedDetailsReturnToTheTag, keyboardSwapsTheConcept, mouseStillSwaps });
