@@ -1100,8 +1100,8 @@
   .ancestry-node.alt-node:hover {
     background: color-mix(in srgb, var(--accent) 8%, transparent); color: var(--text);
   }
-  .ancestry-node.alt-node:hover .ancestry-conf-badge { opacity: 1; }
-  .ancestry-node.alt-node:hover .alt-promote-icon { opacity: 1; }
+  .ancestry-node.alt-node:is(:hover, :focus-visible) .ancestry-conf-badge { opacity: 1; }
+  .ancestry-node.alt-node:is(:hover, :focus-visible) .alt-promote-icon { opacity: 1; }
 
   /* ---- Concepts Tab Tree ---- */
   .ct-summary-line {
@@ -11476,6 +11476,10 @@ function toggleAlternatives(annId) {
   }
 }
 
+function focusAlternatives() {
+  document.querySelector('.hierarchy-alts-toggle')?.focus({ preventScroll: true });
+}
+
 async function promoteConcept(annId, conceptIndex) {
   if (!annId || !currentJobId || isReviewSet()) return;
   const jobId = currentJobId;
@@ -11484,6 +11488,7 @@ async function promoteConcept(annId, conceptIndex) {
   const oldPrimaryIri = annData.concepts[0] ? annData.concepts[0].folio_iri : null;
   const oldPrimaryLabel = annData.concepts[0] ? annData.concepts[0].folio_label : null;
   const promotedLabel = annData.concepts[conceptIndex] ? annData.concepts[conceptIndex].folio_label : null;
+  const fromRow = document.activeElement?.matches('[data-hierarchy-promote]');
 
   try {
     const resp = await fetch(`${API}/enrich/${jobId}/annotations/${encodeURIComponent(annId)}/promote`, {
@@ -11505,7 +11510,10 @@ async function promoteConcept(annId, conceptIndex) {
       const newIdent = newAnn.concepts[0].folio_iri || null;
       if (newIdent) {
         delete _conceptDetailCache[newIdent]; // force fresh fetch
-        loadConceptDetail(newIdent, annId);
+        await loadConceptDetail(newIdent, annId);
+        if (currentJobId !== jobId) return;
+        // The chosen row is gone. Its neighbor takes the focus, and gets it back after the dialog.
+        if (fromRow && document.activeElement === document.body) focusAlternatives();
       }
     }
 
@@ -12026,7 +12034,11 @@ function renderAncestryTree(detail) {
     html += renderSingleAncestryTree(detail, annData);
   }
 
+  // The redraw replaces a focused control, so move the focus to its new copy.
+  const focused = container.contains(document.activeElement) ? document.activeElement : null;
   container.innerHTML = html;
+  if (focused?.matches('.hierarchy-alts-toggle')) focusAlternatives();
+  else if (focused?.dataset.ancestryToggle) container.querySelector(`[data-ancestry-toggle="${CSS.escape(focused.dataset.ancestryToggle)}"]`)?.focus({ preventScroll: true });
   if (annData && !isReviewSet()) container.onclick = event => {
     const swap = event.target.closest('[data-hierarchy-promote]');
     if (!swap) return;
@@ -12381,7 +12393,7 @@ function renderConceptLeaf(node, concept) {
   } else {
     // Alternative: hollow bullet, muted, outline badge, hover-reveal promote icon
     const writable = !isReviewSet();
-    const target = writable ? ` data-hierarchy-promote="${concept.conceptIndex}" title="Click to promote to primary"`
+    const target = writable ? ` role="button" tabindex="0" data-key-click aria-label="Use ${escapeAttr(node.label)} instead" data-hierarchy-promote="${concept.conceptIndex}" title="Use this concept instead"`
       : ` data-annotation-target="${escapeAttr(_currentDetailAnnId)}"`;
     html += `<div class="ancestry-node alt-node"${target}>`;
     html += `<span class="ancestry-toggle-spacer"></span>`;
