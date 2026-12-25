@@ -2049,7 +2049,7 @@
   }
   .undo-toast.toast-out { animation: toast-out 0.2s ease-in forwards; }
   /* Badges follow one another without spaces, so each must be able to start a line. */
-  .triple-badge { display: inline-block; }
+  .triple-item span[title] { display: inline-block; }
   .undo-toast button {
     background: none; border: 1px solid rgba(255,255,255,0.3); color: var(--accent);
     padding: 3px 10px; border-radius: 4px; cursor: pointer; font-size: 12px;
@@ -13964,15 +13964,15 @@ function renderTriples(triples, isFirstClass) {
     let predBadges = '';
     if (isFirstClass) {
       for (const link of (t.subject_links || [])) {
-        if (link.entity_type === 'individual') subjBadges += `<span class="triple-badge" style="font-size:9px;background:var(--individual-citation);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Individual: ${escapeAttr(link.folio_label || '')}">IND</span>`;
-        else if (link.entity_type === 'concept') subjBadges += `<span class="triple-badge" style="font-size:9px;background:var(--accent);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Concept: ${escapeAttr(link.folio_label || '')}">CLS</span>`;
+        if (link.entity_type === 'individual') subjBadges += `<span style="font-size:9px;background:var(--individual-citation);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Individual: ${escapeAttr(link.folio_label || '')}">IND</span>`;
+        else if (link.entity_type === 'concept') subjBadges += `<span style="font-size:9px;background:var(--accent);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Concept: ${escapeAttr(link.folio_label || '')}">CLS</span>`;
       }
       for (const link of (t.object_links || [])) {
-        if (link.entity_type === 'individual') objBadges += `<span class="triple-badge" style="font-size:9px;background:var(--individual-citation);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Individual: ${escapeAttr(link.folio_label || '')}">IND</span>`;
-        else if (link.entity_type === 'concept') objBadges += `<span class="triple-badge" style="font-size:9px;background:var(--accent);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Concept: ${escapeAttr(link.folio_label || '')}">CLS</span>`;
+        if (link.entity_type === 'individual') objBadges += `<span style="font-size:9px;background:var(--individual-citation);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Individual: ${escapeAttr(link.folio_label || '')}">IND</span>`;
+        else if (link.entity_type === 'concept') objBadges += `<span style="font-size:9px;background:var(--accent);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Concept: ${escapeAttr(link.folio_label || '')}">CLS</span>`;
       }
       for (const link of (t.predicate_links || [])) {
-        if (link.entity_type === 'property') predBadges += `<span class="triple-badge" style="font-size:9px;background:var(--property-underline);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Property: ${escapeAttr(link.folio_label || '')}">PROP</span>`;
+        if (link.entity_type === 'property') predBadges += `<span style="font-size:9px;background:var(--property-underline);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Property: ${escapeAttr(link.folio_label || '')}">PROP</span>`;
       }
     }
 
