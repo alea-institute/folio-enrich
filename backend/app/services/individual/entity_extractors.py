@@ -404,8 +404,11 @@ class TrademarkExtractor(EntityExtractor):
     # The words before a mark, matched on reversed text. A forward pattern
     # (words, then the mark) retries from every word of a run that has no mark,
     # which is quadratic in the run's length.
-    _MARK = re.compile(r"[®™]")
-    _WORDS_REVERSED = re.compile(r"\s*\w+(?:\s+\w+)*")
+    _MARK = re.compile(r"[®™℠]")
+    # A name can join its parts (Coca-Cola, AT&T, L'Oréal, Johnson & Johnson)
+    # and end in "!" or "+" (Yahoo!, Disney+). \w leaves out combining accents.
+    _WORD = r"[\w\u0300-\u036f]+(?:[-\u2010\u2011'’&][\w\u0300-\u036f]+)*"
+    _WORDS_REVERSED = re.compile(rf"(?:[!+]|\s*){_WORD}(?:\s+(?:&\s+)?{_WORD})*")
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
