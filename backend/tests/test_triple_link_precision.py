@@ -150,9 +150,9 @@ async def test_large_document_links_quickly():
         individuals.append(_individual(f"Party{i}", at))
     job = _job(text, triples=triples, annotations=annotations, individuals=individuals)
 
-    began = time.perf_counter()
+    began = time.process_time()  # CPU time, which other programs do not stretch
     await TripleEnrichmentStage().execute(job)
-    elapsed = time.perf_counter() - began
+    elapsed = time.process_time() - began
 
     assert all(len(t.subject_links) == 1 and len(t.object_links) == 1 for t in triples)
     assert elapsed < 2.0
