@@ -24,6 +24,7 @@ def _ingest(monkeypatch, *pages: str) -> str:
         ("Ms. Smith-\nJones testified", "Ms. Smith-Jones testified"),
         ("the agree-\nment", "the agreement"),
         ("DEFEN-\nDANT", "DEFENDANT"),
+        ("inter-\nnation-\nal law", "international law"),
     ],
 )
 def test_line_end_hyphen(monkeypatch, wrapped, expected):
@@ -41,6 +42,23 @@ def test_physical_page_numbers_go(monkeypatch):
 def test_offset_page_numbers_go(monkeypatch):
     # A brief whose body starts at page 7 of the filing.
     assert _ingest(monkeypatch, "7\nOne.", "8\nTwo.") == "One.\n\nTwo."
+
+
+def test_reporter_page_numbers_in_the_year_range_go(monkeypatch):
+    # A law review article that runs from page 1925.
+    assert _ingest(monkeypatch, "1925\nOne.", "1926\nTwo.", "1927\nThree.") == "One.\n\nTwo.\n\nThree."
+
+
+def test_years_on_consecutive_pages_survive(monkeypatch):
+    assert _ingest(monkeypatch, "Revenue\n2023", "Revenue\n2024") == "Revenue\n2023\n\nRevenue\n2024"
+
+
+def test_figures_on_distant_pages_survive(monkeypatch):
+    # 7 on page 4 and 9 on page 6 share an offset by chance; no neighbor confirms it.
+    pages = ["Text."] * 8
+    pages[3], pages[5] = "Units\n7", "Units\n9"
+
+    assert _ingest(monkeypatch, *pages) == "\n\n".join(pages)
 
 
 def test_pleading_line_numbers_go(monkeypatch):
