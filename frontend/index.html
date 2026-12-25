@@ -16218,6 +16218,7 @@ async function downloadExport(path, filename, verdict = false) {
 let _syntheticRequest = null;
 
 async function openSynthetic() {
+  _syntheticRequest?.abort();
   // The list below loads fresh, so nothing in it is chosen yet.
   selectedDocType = null;
   document.getElementById('syntheticModal').classList.add('visible');
@@ -16283,7 +16284,10 @@ async function generateSynthetic() {
   if (reviewBusy()) return;
   const origin = isReviewSet() ? currentJob : null;
   const request = new AbortController();
-  const stillDisplayed = () => !request.signal.aborted && (!origin || (currentJob === origin && !reviewBusy()));
+  // A click outside hides the dialog without calling closeSynthetic.
+  const stillDisplayed = () => !request.signal.aborted
+    && document.getElementById('syntheticModal').classList.contains('visible')
+    && (!origin || (currentJob === origin && !reviewBusy()));
   if (!selectedDocType) {
     alert('Please select a document type first.');
     return;

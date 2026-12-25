@@ -26,13 +26,13 @@ async function openGenerator(browser) {
 const generate = page => page.locator('#generateBtn').click();
 const until = async (list, count) => { while (list.length < count) await new Promise(resolve => setTimeout(resolve, 20)); };
 
-async function cancelStopsTheDocument(browser) {
+async function leaveWhileGenerating(browser, leave) {
   const { page, errors, waiting, submitted, settled } = await openGenerator(browser);
   await page.locator('.doc-type-category').first().click();
   await page.locator('.doc-type-subtype', { hasText: 'Lease' }).click();
   await generate(page);
   await until(waiting, 1);
-  await page.locator('#syntheticModal').getByRole('button', { name: 'Cancel' }).click();
+  await leave(page);
   await page.locator('#docInput').fill('My own document');
   waiting[0]('GENERATED');
   await settled();
@@ -41,6 +41,11 @@ async function cancelStopsTheDocument(browser) {
   assert.equal(await page.locator('#generateBtn').innerText(), 'Generate & Annotate');
   assert.deepEqual(errors, []);
 }
+
+const cancelStopsTheDocument = browser => leaveWhileGenerating(browser,
+  page => page.locator('#syntheticModal').getByRole('button', { name: 'Cancel' }).click());
+
+const clickOutsideStopsTheDocument = browser => leaveWhileGenerating(browser, page => page.mouse.click(5, 5));
 
 async function onlyTheChosenTypeCounts(browser) {
   const { page, errors, asked, open } = await openGenerator(browser);
@@ -73,4 +78,4 @@ async function generatedDocumentStillRuns(browser) {
   assert.deepEqual(errors, []);
 }
 
-run({ cancelStopsTheDocument, onlyTheChosenTypeCounts, generatedDocumentStillRuns });
+run({ cancelStopsTheDocument, clickOutsideStopsTheDocument, onlyTheChosenTypeCounts, generatedDocumentStillRuns });
