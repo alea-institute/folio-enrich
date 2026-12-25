@@ -20,3 +20,7 @@ class IngestorBase(abc.ABC):
         Subclasses can override to provide richer structure.
         """
         return self.ingest(doc), []
+
+    def ingest_with_notices(self, doc: DocumentInput) -> tuple[str, list[TextElement], list[str]]:
+        """Like :meth:`ingest_with_elements`, with a sentence for each part left unread."""
+        return *self.ingest_with_elements(doc), []

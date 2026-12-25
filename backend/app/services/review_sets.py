@@ -54,7 +54,7 @@ async def seed_review_sets(store: JobStore) -> list[dict[str, str]]:
             initialize_review_candidates(job, original.get("result", {}))
             job = Job.model_validate_json(job.model_dump_json())
             if not await store.save_if_absent(job):
-                existing = await store.load(job.id)
+                existing = await store.load_to_read(job.id)
                 if (existing is None or not existing.review_set or not _same_document(existing, job)
                         or not (existing.review_set_source == path.name or (
                             existing.reimport_required and existing.review_set_source is None
