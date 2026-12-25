@@ -11308,7 +11308,8 @@ function closeCascadeModal() {
 
 function cascadeKeyHandler(e) {
   if (e.key === 'Escape') { closeCascadeModal(); e.preventDefault(); }
-  if (e.key === 'Enter') { applyCascadeSelections(); e.preventDefault(); }
+  // A focused button answers Enter itself, so Cancel must not apply the change.
+  if (e.key === 'Enter' && !e.target.closest('button')) { applyCascadeSelections(); e.preventDefault(); }
 }
 
 async function applyCascadeSelections() {
@@ -16748,7 +16749,9 @@ function escapeAttr(s) {
 // Close modals on overlay click
 document.querySelectorAll('.modal-overlay').forEach(overlay => {
   overlay.addEventListener('click', (e) => {
-    if (e.target === overlay) overlay.classList.remove('visible');
+    if (e.target !== overlay) return;
+    if (overlay.id === 'cascadeModal') closeCascadeModal();  // also stops its Enter key
+    else overlay.classList.remove('visible');
   });
 });
 
