@@ -10,6 +10,7 @@ import logging
 from datetime import datetime, timezone
 
 from app.models.job import Job
+from app.pipeline.failures import record_failure
 from app.pipeline.stages.base import PipelineStage
 from app.services.llm.base import LLMProvider
 
@@ -73,12 +74,13 @@ class DocumentTypeStage(PipelineStage):
                     },
                 },
             )
-        except Exception:
+        except Exception as err:
             logger.warning(
                 "Early document type classification failed for job %s",
                 job.id,
                 exc_info=True,
             )
+            record_failure(job, self.name, "Document type classification failed", err)
             return job
 
         self_type = result.get("self_identified_type", "")

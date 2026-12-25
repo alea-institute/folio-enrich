@@ -78,4 +78,6 @@ verification is never clobbered by a refresh.
 3. **Add a new document.** `.venv/bin/python -m eval.curate --docs <newslug>` (any
    `frontend/demos/<slug>.json`), then verify the seeded entries by hand.
 
-Re-run the eval after any change: `.venv/bin/python -m eval.runner`.
+Re-run the eval after any change: `.venv/bin/python -m eval.runner`. Then record the
+new entries with `--update-baseline`, so `--check` guards them too. Until then, `--check`
+lists them as `added` and passes.

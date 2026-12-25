@@ -7,8 +7,37 @@
     "folio": "https://folio.openlegalstandard.org/",
     "rdfs": "http://www.w3.org/2000/01/rdf-schema#",
     "rdf": "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
-    "dc": "http://purl.org/dc/elements/1.1/"
+    "dc": "http://purl.org/dc/elements/1.1/",
+    "annotations": "oa:hasAnnotation",
+    "individuals": "folio:hasIndividual",
+    "properties": "folio:hasProperty",
+    "triples": "folio:hasTriple",
+    "oa:motivatedBy": {
+      "@id": "oa:motivatedBy",
+      "@type": "@id"
+    },
+    "rdfs:domain": {
+      "@id": "rdfs:domain",
+      "@type": "@id"
+    },
+    "rdfs:range": {
+      "@id": "rdfs:range",
+      "@type": "@id"
+    },
+    "folio:subjectIRI": {
+      "@id": "folio:subjectIRI",
+      "@type": "@id"
+    },
+    "folio:predicateIRI": {
+      "@id": "folio:predicateIRI",
+      "@type": "@id"
+    },
+    "folio:objectIRI": {
+      "@id": "folio:objectIRI",
+      "@type": "@id"
+    }
   },
+  "@id": "urn:folio-enrich:job:d3e79092-f12a-5d3b-91e3-e171c7263277",
   "@type": "oa:AnnotationCollection",
   "schema:name": "FOLIO Enrich annotations for job d3e79092-f12a-5d3b-91e3-e171c7263277",
   "oa:annotatedAt": "2025-01-02T03:04:05+00:00",

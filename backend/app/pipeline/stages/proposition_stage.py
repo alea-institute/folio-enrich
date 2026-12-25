@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from folio_propositions import WORKING_TAXONOMY, ActorRef, AdjudicatorRef, Proposition
 
 from app.models.job import Job
+from app.pipeline.failures import record_failure
 from app.pipeline.stages.base import PipelineStage
 from app.services.llm.base import LLMProvider
 from app.services.proposition.extractor import PropositionExtractor
@@ -36,14 +38,16 @@ class EarlyPropositionStage(PipelineStage):
             return job
 
         source_uri = job_source_uri(job)
-        candidates = self._extractor.extract(job)
+        # The full spaCy parse is CPU-bound, so run it off the event loop.
+        candidates = await asyncio.to_thread(self._extractor.extract, job)
         job.result.metadata["proposition_lexicon_version"] = LEXICON_VERSION
         job.result.metadata[SOURCE_URI_METADATA_KEY] = source_uri
         if self.llm is not None and job.result.canonical_text is not None:
             try:
                 candidates.extend(await self._assist(job))
-            except Exception:
+            except Exception as err:
                 logger.warning("Proposition LLM assist failed", exc_info=True)
+                record_failure(job, self.name, "LLM proposition pass failed", err)
 
         deduplicated: dict[tuple[int | None, int | None, str], Proposition] = {}
         for candidate in candidates:
