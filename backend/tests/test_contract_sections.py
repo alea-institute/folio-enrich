@@ -44,3 +44,9 @@ async def test_a_bare_section_sign_is_no_citation():
 ])
 async def test_a_true_short_form_keeps_its_authority(text, short, authority):
     assert (short, authority) in await _cites(text)
+
+
+async def test_a_section_that_citeurl_cannot_name_stays():
+    text = "Under Va. Code Ann. § 8.01-581.1, the claim fails. Under Section 1983, it stands. So does § 402A."
+    found = [item.mention_text for item in await CitationExtractor().extract(text)]
+    assert found == ["Va. Code Ann. § 8.01-581.1", "Section 1983", "§ 402A"]

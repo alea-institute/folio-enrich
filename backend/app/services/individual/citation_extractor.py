@@ -237,7 +237,7 @@ def _names_authority(cite, full_names: list[str], series_end: int | None, text: 
     short = cite.text.strip()
     if cite.parent is None or short.lower().startswith(("id", "rule")):
         return True
-    if any(re.match(re.escape(name) + r"(?![\w.-])", cite.name) for name in full_names):
+    if cite.name and any(re.match(re.escape(name) + r"(?![\w.-])", cite.name) for name in full_names):
         return True  # "Section 1983" after "42 U.S.C. § 1983"
     if series_end is not None and _SERIES_GAP.fullmatch(text[series_end:cite.span[0]]):
         return True  # "§§ 504B.161, 504B.165 and 504B.171"
