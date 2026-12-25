@@ -7255,18 +7255,15 @@ function setWizardStep(num, state, detail) {
   document.getElementById(`wizDetail${num}`).textContent = detail;
 }
 
-// Read one setup or download stream and show it. Resolves with a sentence for what went wrong, or ''.
-async function followOllamaStream(path) {
+// Show one setup or download stream, from the given step on. Resolves with a sentence for
+// what went wrong, or ''. Both routes are POST-only (EventSource can only GET), so each is a fetch.
+async function followOllamaStream(step, send) {
   const bar = document.getElementById('wizProgressBar');
   const failed = [];
-  let step = path === 'setup' ? 1 : 3;
   let failure = 'Connection lost. Try again.';
   const show = (num, detail) => { step = num; setWizardStep(num, 'active', detail); };
   try {
-    // Both routes are POST-only (EventSource can only GET), so stream the SSE response through fetch.
-    const r = await fetch(`${API}/ollama/${path}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
-    });
+    const r = await send();
     if (!r.ok) {
       failure = r.status === 403 ? 'Admin only on this server' : `Setup failed (HTTP ${r.status})`;
     } else {
@@ -7321,13 +7318,15 @@ async function startOllamaWizard() {
     setWizardStep(2, 'done', 'Server already running');
     if (status.missing_models && status.missing_models.length > 0) {
       setWizardStep(3, 'active', `Downloading ${status.missing_models.length} model(s)...`);
-      failure = await followOllamaStream('pull');
+      failure = await followOllamaStream(3, () => fetch(`${API}/ollama/pull`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+      }));
     } else {
       setWizardStep(3, 'done', `All models ready (${status.models.length} installed)`);
     }
   } else {
     setWizardStep(1, 'active', 'Running auto-setup...');
-    failure = await followOllamaStream('setup');
+    failure = await followOllamaStream(1, () => fetch(`${API}/ollama/setup`, { method: 'POST' }));
   }
   btn.disabled = !failure;
   btn.textContent = failure ? 'Try again' : 'Done';
