@@ -14,7 +14,7 @@ from uuid import UUID
 
 from fastapi import APIRouter
 
-from app.api.routes.enrich import load_job_or_404
+from app.api.routes.enrich import read_job_or_404
 from app.models.job import Job
 from app.services import insights_client
 from app.services.proposition.source import stamped_propositions
@@ -40,7 +40,7 @@ def _proposition_iris(job: Job) -> dict[str, str]:
 
 @router.get("/enrich/{job_id}/insights-status")
 async def get_insights_status(job_id: UUID) -> dict[str, Any]:
-    job = await load_job_or_404(job_id)
+    job = await read_job_or_404(job_id)
     by_proposition = _proposition_iris(job)
     iris = list(dict.fromkeys(by_proposition.values()))
     status = await insights_client.fetch_status(iris)
