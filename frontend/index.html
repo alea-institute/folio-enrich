@@ -6704,6 +6704,13 @@ function populateModelSelect(sel, provider) {
   }
 }
 
+// The server's saved model may be missing from the known list: newer, or run locally.
+// Without its own option the select falls blank, and the next save erases it.
+function selectModel(sel, model) {
+  if (![...sel.options].some(option => option.value === model)) sel.add(new Option(model, model));
+  sel.value = model;
+}
+
 async function fetchDynamicModels() {
   const provider = document.getElementById('providerSelect').value;
   const apiKey = document.getElementById('apiKeyInput').value;
@@ -6753,9 +6760,7 @@ async function loadSettings() {
     if (llmProvider) {
       document.getElementById('providerSelect').value = llmProvider;
       onProviderChange();
-      if (llmModel) {
-        document.getElementById('modelSelect').value = llmModel;
-      }
+      if (llmModel) selectModel(document.getElementById('modelSelect'), llmModel);
     }
     // BYOK: re-hydrate the inline key from this browser (the server holds none).
     restoreLocalKeyForProvider();
@@ -6849,7 +6854,7 @@ function populateSettingsCards() {
     // Try to set the current model if this is the active provider
     if (name === activeProvider) {
       const currentModel = document.getElementById('modelSelect').value;
-      if (currentModel) sel.value = currentModel;
+      if (currentModel) selectModel(sel, currentModel);
     }
     updateSettingsCost(name);
   }
@@ -6996,7 +7001,7 @@ async function saveSettings() {
     // Update inline config
     document.getElementById('providerSelect').value = provider;
     onProviderChange();
-    document.getElementById('modelSelect').value = model;
+    if (model) selectModel(document.getElementById('modelSelect'), model);
 
     // Sync inline API key with the key for the current provider
     const inlineKey = document.getElementById('apiKeyInput');
@@ -7808,12 +7813,16 @@ async function submitEnrichmentForTransition() {
     // server they stay in THIS browser (localStorage) and are only sent
     // per-request below — never written to the shared server settings. A local
     // install saves them as server defaults; that PUT is best-effort because the
-    // request below carries the choice either way.
-    if (_requireUserKey) {
+    // request below carries the choice either way. Before the page has loaded the
+    // choice there is nothing to remember, and saving blanks would erase it.
+    if (!provider) {
+      // Keep what is saved.
+    } else if (_requireUserKey) {
       saveLocalLLMChoice(provider, model);
       if (apiKey) saveLocalKey(provider, apiKey);
     } else {
-      const settingsBody = { llm_provider: provider, llm_model: model };
+      const settingsBody = { llm_provider: provider };
+      if (model) settingsBody.llm_model = model;
       if (apiKey) {
         const keyField = _providerKeyField(provider);
         if (keyField) settingsBody[keyField] = apiKey;
