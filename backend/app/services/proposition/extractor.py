@@ -34,6 +34,14 @@ _OPINION_HEADING = re.compile(
 )
 
 
+def _own_words(root):
+    """Yield *root* and its modifiers, without its relative and participial clauses."""
+    yield root
+    for child in root.children:
+        if child.dep_ not in {"relcl", "acl"}:
+            yield from _own_words(child)
+
+
 class PropositionExtractor:
     def extract(self, job: Job) -> list[Proposition]:
         canonical = job.result.canonical_text
@@ -313,10 +321,17 @@ class PropositionExtractor:
     @staticmethod
     def _subject_role(verb, fallback: str) -> str:
         subjects = [child for child in verb.children if child.dep_ in {"nsubj", "nsubjpass"}]
+        # The subject's own noun names the speaker. Failing that, a modifier can
+        # ("the defendant's expert"), but not a clause about someone else ("the
+        # doctor who treated the plaintiff").
+        for subject in subjects:
+            word = subject.lemma_.lower()
+            if word in _PARTY_ROLES:
+                return word
+            if word in _COURT_SUBJECTS:
+                return "court"
         subject_words = {
-            token.lemma_.lower()
-            for subject in subjects
-            for token in subject.subtree
+            token.lemma_.lower() for subject in subjects for token in _own_words(subject)
         }
         for role in _PARTY_ROLES:
             if role in subject_words:
