@@ -8193,11 +8193,20 @@ function copyActivityLog() {
     const t = e.ts ? new Date(e.ts).toISOString() : '';
     return `${t}\t${e.stage}\t${e.msg}`;
   }).join('\n');
-  navigator.clipboard.writeText(entries).then(() => {
-    const btn = document.querySelector('.btn-copy-log');
-    btn.textContent = 'Copied!';
-    setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
-  }).catch(() => {});
+  void copyText(document.querySelector('.btn-copy-log'), entries);
+}
+
+// Copy, then say on the button whether it worked. Browsers offer no clipboard to
+// pages served over plain HTTP, and can refuse it elsewhere.
+async function copyText(button, text) {
+  let label = 'Copied!';
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    label = 'Copy failed';
+  }
+  button.textContent = label;
+  setTimeout(() => { button.textContent = 'Copy'; }, 1500);
 }
 
 function addAnnotationToView(data) {
@@ -11503,11 +11512,7 @@ document.addEventListener('click', event => {
     else if (data.conceptTarget !== undefined) loadConceptDetail(data.conceptTarget);
     else if (data.ancestryToggle !== undefined) toggleAncestryNode(data.ancestryToggle, event);
     else if (data.conceptsToggle !== undefined) toggleConceptsTabNode(data.conceptsToggle, event);
-    else if (data.copyDetailIri !== undefined) {
-      navigator.clipboard.writeText(data.copyDetailIri);
-      control.textContent = 'Copied!';
-      setTimeout(() => { control.textContent = 'Copy'; }, 1500);
-    }
+    else if (data.copyDetailIri !== undefined) void copyText(control, data.copyDetailIri);
     return;
   }
   // The verdict handler refreshes an open review popover on conflict.
