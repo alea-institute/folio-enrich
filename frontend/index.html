@@ -5014,14 +5014,16 @@ function saveLocalLLMChoice(provider, model) {
   try { localStorage.setItem(LOCAL_LLM_CHOICE_KEY, JSON.stringify({ provider, model })); } catch {}
 }
 // Write server-wide settings; a 403 means this server reserves them for its admin.
+// Says so when they were not saved, and returns whether they were.
 async function putServerSettings(body) {
   const r = await fetch(`${API}/settings`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-  });
+  }).catch(() => ({ ok: false }));
   if (r.status === 403) _showInfoToast(`${ADMIN_ONLY_MESSAGE} — server settings were not changed.`);
-  return r;
+  else if (!r.ok) _showInfoToast('Settings not saved. Try again.', 'alert');
+  return r.ok;
 }
 // Restore the inline key for the active provider from this browser's storage.
 function restoreLocalKeyForProvider() {
@@ -6883,17 +6885,17 @@ async function saveSettings() {
   savePostJobSettings();
   // Read selected provider from radio
   const checkedRadio = document.querySelector('input[name="settingsActiveProvider"]:checked');
-  if (!checkedRadio) { closeSettings(); return; }
-  const provider = checkedRadio.value;
-  const modelSel = document.getElementById(`settingsModel_${provider}`);
+  // Ollama has no card, so no radio is checked while it is the provider.
+  const provider = checkedRadio ? checkedRadio.value : document.getElementById('providerSelect').value;
+  const modelSel = document.getElementById(checkedRadio ? `settingsModel_${provider}` : 'modelSelect');
   const model = modelSel ? modelSel.value : '';
 
   try {
-    const body = { llm_provider: provider, llm_model: model };
+    const body = checkedRadio ? { llm_provider: provider, llm_model: model } : {};
 
-    // Collect translation matching toggle
+    // Send this option only when the page knows what the server holds.
     const transMatch = document.getElementById('translationMatchingEnabled');
-    if (transMatch) body.translation_matching_enabled = transMatch.checked;
+    if (transMatch.dataset.loaded) body.translation_matching_enabled = transMatch.checked;
 
     // Collect Ollama tier models if present
     const tierSimple = document.getElementById('ollamaTierSimple');
@@ -6922,9 +6924,9 @@ async function saveSettings() {
     if (_requireUserKey) {
       // Public server: keep the choice in this browser; it travels with each
       // /enrich request. Server-wide options are disabled in this posture.
-      saveLocalLLMChoice(provider, model);
-    } else {
-      await putServerSettings(body);
+      if (checkedRadio) saveLocalLLMChoice(provider, model);
+    } else if (!await putServerSettings(body)) {
+      return;
     }
 
     // Refresh provider metadata (updates api_key_set flags)
@@ -6944,7 +6946,7 @@ async function saveSettings() {
     checkHealth();
     closeSettings();
   } catch (e) {
-    alert('Failed to save settings: ' + e.message);
+    _showInfoToast('Settings not saved. Try again.', 'alert');
   }
 }
 
@@ -6953,6 +6955,7 @@ async function saveSettings() {
 // ==============================================
 
 async function populateSettingsMatchingOptions() {
+  delete document.getElementById('translationMatchingEnabled').dataset.loaded;
   try {
     const r = await fetch(`${API}/settings`);
     if (!r.ok) return;
@@ -6960,6 +6963,7 @@ async function populateSettingsMatchingOptions() {
     const transEl = document.getElementById('translationMatchingEnabled');
     if (transEl) {
       transEl.checked = !!data.translation_matching_enabled;
+      transEl.dataset.loaded = 'true';
       transEl.disabled = _requireUserKey;
       transEl.title = _requireUserKey ? ADMIN_ONLY_MESSAGE : '';
     }
