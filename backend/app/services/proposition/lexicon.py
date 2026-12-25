@@ -54,6 +54,18 @@ REPORTING_VERBS: dict[str, PropositionFrame] = {
 }
 
 
+# Verbs that can wait for a clause after an interruption: "plaintiff alleges, and
+# defendant denies, that ...". Without the commas the first group still needs its
+# clause; the second also stands alone ("the court agreed and plaintiff argued
+# that ...").
+SHARED_CLAUSE_VERBS = frozenset(
+    "contend argue assert allege maintain claim urge submit insist suggest aver testify "
+    "concede acknowledge admit deny dispute contest stipulate hold conclude determine "
+    "declare opine find note observe assume presume state".split()
+)
+SHARED_CLAUSE_VERBS_IF_PAUSED = frozenset({"agree", "disagree", "rule", "explain", "report"})
+
+
 # The words between "assume" and "that" when a court declines to decide the point:
 # "arguendo", "without deciding", "but do not decide", "for the sake of argument",
 # "for purposes of this appeal". Any other word ends the phrase.

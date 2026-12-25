@@ -17,7 +17,14 @@ from app.services.proposition.lexicon import (
     QUOTED_COURT_FRAME,
     ARGUENDO_FRAME,
     ARGUENDO_WORDS,
+    COURT_LAW,
+    PARTY_FACT,
+    PARTY_LAW,
     REPORTING_VERBS,
+    SHARED_CLAUSE_VERBS,
+    SHARED_CLAUSE_VERBS_IF_PAUSED,
+    SOURCE,
+    STIPULATION,
     PropositionFrame,
 )
 from app.services.proposition.identity import proposition_id
@@ -28,6 +35,8 @@ _PARTY_ROLES = (
     "plaintiff", "defendant", "appellant", "appellee", "petitioner", "respondent"
 )
 _COURT_SUBJECTS = {"we", "court", "panel", "judge", "justice"}
+# "We disagree that the clause is void" does not say the clause is void.
+_DENIALS = {"deny", "dispute", "contest", "disagree"}
 _COMPLEMENT_DEPS = {"ccomp", "xcomp", "acl"}
 _OPINION_HEADING = re.compile(
     r"^([A-Z][A-Z .'-]*),\s*(?:Ch\.\s*)?J\.\s*\(([^)\n]*)\):", re.MULTILINE
@@ -50,14 +59,25 @@ class PropositionExtractor:
         # Resolved once per extraction; every proposition's content IRI shares it.
         source_uri = job_source_uri(job)
         nlp = get_spacy_nlp()
-        unique: dict[tuple[int | None, int | None, str], Proposition] = {}
+        unique: dict[tuple[int | None, int | None, str], dict[str, Proposition]] = {}
         # Long texts are parsed chunk by chunk: spaCy refuses 1,000,000 characters
         # and needs about 1 GB per 100,000. A shorter text is one chunk.
         for offset, chunk in iter_spacy_chunks(canonical.full_text):
             for proposition in self._extract_chunk(job, nlp(chunk), chunk, offset, source_uri):
                 key = (proposition.start_char, proposition.end_char, proposition.proposition_type)
-                unique[key] = proposition
-        return sorted(unique.values(), key=lambda p: (p.start_char or 0, p.end_char or 0))
+                speakers = unique.setdefault(key, {})
+                role = str(proposition.asserter.role)
+                if speakers and role not in speakers:
+                    # "Plaintiff alleges, and defendant admits, that ..." is one
+                    # clause and type with two speakers, so the second needs its own id.
+                    proposition.id = proposition_id(job.id, *key[:2], f"{key[2]}:{role}")
+                elif role in speakers:
+                    proposition.id = speakers[role].id
+                speakers[role] = proposition
+        return sorted(
+            (p for speakers in unique.values() for p in speakers.values()),
+            key=lambda p: (p.start_char or 0, p.end_char or 0),
+        )
 
     def _extract_chunk(
         self, job: Job, doc, text: str, offset: int, source_uri: str
@@ -81,7 +101,17 @@ class PropositionExtractor:
             even_if = re.search(r"\beven\s+if\b", sentence.text, re.IGNORECASE)
             emitted_arguendo = False
             emitted_reporting = False
+            sharing = set()
+            for verbs, spans in self._shared_clauses(sentence, text):
+                if any(qs <= verb.idx < qe for verb in verbs for qs, qe in quote_ranges):
+                    continue
+                sharing.update(verbs)
+                for start, end, content, frame, role in spans:
+                    results.append(build(sentence, start, end, content, frame, role, source_uri))
+                    emitted_reporting = True
             for token in sentence:
+                if token in sharing:
+                    continue
                 lemma = token.lemma_.lower()
                 if any(start <= token.idx < end for start, end in quote_ranges):
                     continue
@@ -112,6 +142,7 @@ class PropositionExtractor:
                 if not content:
                     continue
                 role = self._subject_role(token, active_frame.asserter_role)
+                active_frame = self._speaker_frame(active_frame, role, lemma)
                 results.append(
                     build(sentence, start, end, content, active_frame, role, source_uri)
                 )
@@ -162,6 +193,85 @@ class PropositionExtractor:
             results.append(build(governor.sent, *span, frame, frame.asserter_role, source_uri))
 
         return results
+
+    def _shared_clauses(self, sentence, text):
+        """Yield two reporting verbs that share one clause, with a span for each.
+
+        In "Plaintiff alleges, and defendant denies, that the brakes failed" the
+        parser gives the clause to one verb, and may read the other as a noun. So
+        this reads the words between the verbs: a subject after "and" or "but",
+        and nothing that could complete the first verb.
+        """
+        doc = sentence.doc
+        for that in sentence:
+            if that.lower_ != "that" or that.dep_ != "mark":
+                continue
+            at = that.i - 1
+            paused = at > sentence.start and doc[at].text == ","
+            second = doc[at - paused]
+            words = []
+            at = second.i - 1
+            while at > sentence.start and doc[at].dep_ != "cc" and not doc[at].is_punct and len(words) < 10:
+                words.insert(0, doc[at])
+                at -= 1
+            if at <= sentence.start or doc[at].lower_ not in {"and", "but", "yet"} or not words:
+                continue
+            at -= 1
+            # One comma without the other leaves the first verb complete:
+            # "Plaintiff disagrees, and defendant argues that ...".
+            if (doc[at].text == ",") != paused:
+                continue
+            first = doc[at - paused]
+            allowed = SHARED_CLAUSE_VERBS | (SHARED_CLAUSE_VERBS_IF_PAUSED if paused else set())
+            subject = [t for t in words if t.dep_ not in {"aux", "neg", "advmod"}]
+            if (
+                first.i < sentence.start
+                or first.lemma_.lower() not in allowed
+                or second.lemma_.lower() not in allowed
+                or not subject
+                or any(t.pos_ in {"VERB", "AUX"} for t in subject)
+            ):
+                continue
+            if any(
+                outer != second and (self._clause_negators(outer) or outer.lemma_ in _DENIALS)
+                for outer in first.ancestors
+            ):
+                continue
+            last = that.head.right_edge
+            start, end, content = self._trim_span(text, that.idx, last.idx + len(last))
+            if not content:
+                continue
+            opening = min(
+                (c.left_edge for c in first.children if c.dep_ in {"nsubj", "nsubjpass"}),
+                key=lambda t: t.i, default=first,
+            )
+            negated = any(t.dep_ == "neg" or t.lower_ in {"never", "neither"} for t in words)
+            spans = []
+            for verb, begins, denies in (
+                (first, min(opening.idx, first.idx), bool(self._clause_negators(first))),
+                (second, words[0].idx, negated),
+            ):
+                lemma = verb.lemma_.lower()
+                usual = REPORTING_VERBS[lemma]
+                role = (
+                    self._subject_role(first, usual.asserter_role) if verb is first
+                    else self._role_in(subject, usual.asserter_role)
+                )
+                # A denial keeps its verb, or it would read as an assertion.
+                at = begins if denies or lemma in _DENIALS else start
+                spans.append(
+                    (at, end, text[at:end], self._speaker_frame(usual, role, lemma), role)
+                )
+            yield (first, second), spans
+
+    @staticmethod
+    def _role_in(words, fallback: str) -> str:
+        """The first party or court that *words* name, a party before a court."""
+        lemmas = {word.lemma_.lower() for word in words}
+        for role in _PARTY_ROLES:
+            if role in lemmas:
+                return role
+        return "court" if lemmas & _COURT_SUBJECTS else fallback
 
     @staticmethod
     def _assumption(verb, sentence):
@@ -333,14 +443,14 @@ class PropositionExtractor:
         clause = governor.head if governor.pos_ == "NOUN" else governor
         start, end, _ = span
         for outer in clause.ancestors:
-            if self._clause_negators(outer) or outer.lemma_ in {"deny", "dispute", "contest"}:
+            if self._clause_negators(outer) or outer.lemma_ in _DENIALS:
                 # Widen only within the governing clause's own subtree.
                 # An outer negation would swallow a separate assertion.
                 return None
         negators = self._clause_negators(clause)
         if negators and all(start <= t.idx < end for t in negators):
             return span
-        if negators or governor.lemma_ in {"deny", "dispute", "contest"}:
+        if negators or governor.lemma_ in _DENIALS:
             subtree = list(clause.subtree)
             if any(negator not in subtree for negator in negators):
                 return None
@@ -374,8 +484,30 @@ class PropositionExtractor:
         return start, end, text[start:end]
 
     @staticmethod
+    def _speaker_frame(frame: PropositionFrame, role: str, lemma: str) -> PropositionFrame:
+        """Fit a verb's usual frame to the speaker who used it.
+
+        A frame describes the verb's usual speaker. Only a court rules, so "the
+        defendant noted that ..." is a party's claim, and only both parties
+        stipulate, so one party's "agrees" concedes and a court's concludes.
+        """
+        if role in _PARTY_ROLES:
+            if frame.asserter_role == "court" and frame is not ARGUENDO_FRAME:
+                return PARTY_LAW if frame is COURT_LAW else PARTY_FACT
+            if frame is SOURCE or (frame is STIPULATION and lemma == "agree"):
+                return PARTY_LAW
+        if role == "court" and frame is STIPULATION and lemma == "agree":
+            return COURT_LAW
+        return frame
+
+    @staticmethod
     def _subject_role(verb, fallback: str) -> str:
         subjects = [child for child in verb.children if child.dep_ in {"nsubj", "nsubjpass"}]
+        if fallback == "both_parties" and any(
+            sum(word.lemma_.lower() in _PARTY_ROLES for word in (subject, *subject.conjuncts)) > 1
+            for subject in subjects
+        ):
+            return fallback
         # The subject's own noun names the speaker. Failing that, a modifier can
         # ("the defendant's expert"), but not a clause about someone else ("the
         # doctor who treated the plaintiff").
@@ -385,15 +517,9 @@ class PropositionExtractor:
                 return word
             if word in _COURT_SUBJECTS:
                 return "court"
-        subject_words = {
-            token.lemma_.lower() for subject in subjects for token in _own_words(subject)
-        }
-        for role in _PARTY_ROLES:
-            if role in subject_words:
-                return role
-        if subject_words & _COURT_SUBJECTS:
-            return "court"
-        return fallback
+        return PropositionExtractor._role_in(
+            [token for subject in subjects for token in _own_words(subject)], fallback
+        )
 
     def _build(
         self, job: Job, sentence, start: int, end: int, content: str,
