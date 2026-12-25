@@ -27,6 +27,8 @@ COPYRIGHT = CopyrightExtractor()
         (COURT, "the Court of Appeals for the\nNinth Circuit reversed", ["Court of Appeals for the\nNinth Circuit"]),
         (COURT, "SUPERIOR COURT OF THE STATE OF CALIFORNIA\nJOHN SMITH, Plaintiff", ["SUPERIOR COURT OF THE STATE OF CALIFORNIA"]),
         (COURT, "UNITED STATES COURT OF APPEALS\nFOR THE FIFTH CIRCUIT\nNo. 22-1", ["COURT OF APPEALS\nFOR THE FIFTH CIRCUIT"]),
+        (COURT, "sued in the Superior Court of California in March 2020", ["Superior Court of California"]),
+        (COURT, "the Supreme Court of Delaware and Acme disagree", ["Supreme Court of Delaware"]),
         (COURT, "the district court for good reason agreed", ["district court"]),
         (COURT, "the superior court of the county denied relief", ["superior court"]),
         (COURT, "Doe v. Roe (S.D.N.Y. 1999)", ["S.D.N.Y."]),

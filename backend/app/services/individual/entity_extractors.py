@@ -230,7 +230,7 @@ class PercentageExtractor(EntityExtractor):
 _NAME_WORD = r"(?:(?:St|Ste|Mt|Ft)\.[^\S\n]*)?[A-Z][\w'’-]*"
 _PLACE_NAME = (
     rf"(?-i:(?:the\s+)?{_NAME_WORD}"
-    rf"(?:(?:\s+(?:of|for|and|in)\s+(?:the\s+)?|[^\S\n]+){_NAME_WORD})*)"
+    rf"(?:(?:\s+(?:of|for)\s+(?:the\s+)?|[^\S\n]+){_NAME_WORD})*)"
 )
 # States with more than one federal district, as reporters abbreviate them.
 _DISTRICT_STATE = (
