@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from app.models.document import DocumentInput
 from app.services.ingestion.base import IngestorBase
+from app.services.ingestion.word_numbering import WordNumbering
 
 if TYPE_CHECKING:
     from docx.document import Document as DocxDocument
@@ -61,20 +62,50 @@ class WordIngestor(IngestorBase):
         """
         self._load_styles(document)
         body = document.element.body  # lxml element for <w:body>
-        paragraphs = self._paragraphs(body)
+        paragraphs = self._paragraphs(body, self._numbering(document))
         for kind in ("footnote", "endnote"):
             paragraphs.extend(self._note_paragraphs(document, body, kind))
         return "\n\n".join(paragraphs)
 
-    def _paragraphs(self, root) -> list[str]:
-        """The text of every non-empty paragraph under *root*."""
+    def _numbering(self, document: DocxDocument) -> WordNumbering:
+        """A fresh count of the document's lists. The body and each kind of note have their own."""
+        from docx.oxml import parse_xml
+
+        part = self._related_part(document, "numbering")
+        root = None if part is None else parse_xml(part.blob)
+        return WordNumbering(root, self._style_chain, self._default_styles.get("paragraph"))
+
+    def _related_part(self, document: DocxDocument, kind: str):
+        return next(
+            (
+                rel.target_part
+                for rel in document.part.rels.values()
+                if not rel.is_external and rel.reltype.endswith(f"/{kind}")
+            ),
+            None,
+        )
+
+    def _is_gone(self, para) -> bool:
+        """Whether a paragraph with no text left is itself deleted, moved away, or hidden."""
+        w = self._W_NS
+        mark = para.find(f"{{{w}}}pPr/{{{w}}}rPr")
+        if mark is not None and any(mark.find(f"{{{w}}}{tag}") is not None for tag in ("del", "moveFrom")):
+            return True
+        own = self._vanish(para.find(f"{{{w}}}pPr"))
+        return self._style_hides(para, "pPr", "pStyle", "paragraph") if own is None else own
+
+    def _paragraphs(self, root, numbering: WordNumbering) -> list[str]:
+        """The text of every non-empty paragraph under *root*, after its number if it has one."""
         paragraphs: list[str] = []
         for para in root.iter(f"{{{self._W_NS}}}p"):
             if self._skip_fallback_paragraph(para):
                 continue
             text = self._para_text(para)
+            if not text and self._is_gone(para):
+                continue
+            number = numbering.next_number(para)  # An empty paragraph also takes a number.
             if text:
-                paragraphs.append(text)
+                paragraphs.append(f"{number} {text}" if number else text)
         return paragraphs
 
     def _note_paragraphs(self, document: DocxDocument, body, kind: str) -> list[str]:
@@ -86,14 +117,7 @@ class WordIngestor(IngestorBase):
         from docx.oxml import parse_xml
 
         w = self._W_NS
-        part = next(
-            (
-                rel.target_part
-                for rel in document.part.rels.values()
-                if not rel.is_external and rel.reltype.endswith(f"/{kind}s")
-            ),
-            None,
-        )
+        part = self._related_part(document, f"{kind}s")
         if part is None:
             return []
         notes = {
@@ -105,11 +129,12 @@ class WordIngestor(IngestorBase):
             for ref in body.iter(f"{{{w}}}{kind}Reference")
             if next(ref.iterancestors(f"{{{w}}}moveFrom", f"{{{w}}}del"), None) is None
         )
+        numbering = self._numbering(document)
         return [
             text
             for note_id in cited
             if note_id in notes
-            for text in self._paragraphs(notes[note_id])
+            for text in self._paragraphs(notes[note_id], numbering)
         ]
 
     def _skip_fallback_paragraph(self, para) -> bool:
