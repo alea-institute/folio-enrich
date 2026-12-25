@@ -91,9 +91,11 @@ def _value(element, name: str) -> str | None:
 
 def _number(text: str | None, default: int | None = None) -> int | None:
     try:
-        return default if text is None else int(text)
+        number = default if text is None else int(text)
     except ValueError:
         return default
+    # Word stores 32-bit numbers. A longer one comes from a damaged file.
+    return number if number is None or abs(number) < 2**31 else default
 
 
 class _Level(NamedTuple):

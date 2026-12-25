@@ -145,3 +145,9 @@ def test_a_document_without_lists_reads_as_before():
     document = Document()
     document.add_paragraph("Plain.")
     assert _read(document) == ["Plain."]
+
+
+def test_a_start_number_too_large_for_word_counts_from_zero():
+    document = _document(_level(0, "decimal", "%1.", start="9" * 4000))
+    _add(document, "Rent")
+    assert _read(document) == ["0. Rent"]
