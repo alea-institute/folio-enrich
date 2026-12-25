@@ -4016,11 +4016,11 @@
           <button class="ppl-expand" id="pplExpand" type="button" aria-pressed="false"
                   aria-label="Show all pipeline stages" title="Show all stages" onclick="togglePplExpand()">⤢</button>
         </div>
-        <div class="ppl-track" id="pplTrack" role="progressbar" aria-valuemin="0" aria-valuemax="8"
-             aria-valuenow="0" aria-label="Pipeline progress">
-          <div class="ppl-rail" aria-hidden="true"></div>
+        <div class="ppl-track">
+          <div class="ppl-rail" id="pplTrack" role="progressbar" aria-valuemin="0" aria-valuemax="8"
+               aria-valuenow="0" aria-label="Pipeline progress"></div>
           <div class="ppl-fill" id="pplFill" aria-hidden="true"></div>
-          <ol class="ppl-steps" id="pplSteps" aria-hidden="true"></ol>
+          <div class="ppl-steps" id="pplSteps" role="group" aria-label="Pipeline stages"></div>
         </div>
         <div class="ppl-status">
           <span class="ppl-desc" id="pplDesc"></span>
@@ -8411,9 +8411,9 @@ const PipelineJourney = {
     if (!stepsEl) return;
     stepsEl.innerHTML = PPL_STAGES.map(s => {
       const name = STAGE_LABELS[s.key] || s.key;
-      return `<li class="ppl-step todo" data-key="${s.key}" role="button" tabindex="0" aria-expanded="false"`
+      return `<div class="ppl-step todo" data-key="${s.key}" role="button" tabindex="0" aria-expanded="false"`
         + ` aria-label="${escapeHtml(name + ': show what this stage did')}"><span class="ppl-node"></span>`
-        + `<span class="ppl-step-label">${escapeHtml(s.label)}</span></li>`;
+        + `<span class="ppl-step-label">${escapeHtml(s.label)}</span></div>`;
     }).join('');
     // Wire click/keyboard once (event delegation survives innerHTML rebuilds of the <li>s).
     if (!this._wired) {
