@@ -633,6 +633,14 @@
   }
 
   /* Header */
+  .skip-link {
+    position: absolute; top: 8px; left: 8px; z-index: 4000;
+    padding: 8px 14px; border-radius: 6px;
+    background: var(--surface); color: var(--text); border: 2px solid var(--accent);
+    font-size: 14px; font-weight: 600;
+  }
+  .skip-link:not(:focus) { clip-path: inset(50%); width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; }
+
   header {
     background: var(--surface);
     border-bottom: 1px solid var(--border);
@@ -3851,6 +3859,7 @@
 </head>
 <body>
 
+<a class="skip-link" id="skipLink" href="#annotatedText" onclick="skipToFirstTag(event)" hidden>Skip to first tag</a>
 <header>
   <h1>FOLIO <span>Enrich</span></h1>
   <div class="status-bar" id="statusBar">
@@ -16610,6 +16619,19 @@ function activateTab(tabEl, name) {
   }
   if (name === 'insights') void loadInsights();
 }
+
+// Some sixty controls come before the first tag in Tab order. The link is there only when a tag is.
+function skipToFirstTag(event) {
+  event.preventDefault();
+  const tab = document.querySelector('.tab[data-tab="annotated"]');
+  if (!tab.classList.contains('active')) switchTab(tab, 'annotated');
+  const tags = [...document.querySelectorAll('#annotatedText [tabindex="0"]')];
+  // A filter can hide every tag. The filter comes right after the tab.
+  (tags.find(tag => tag.getClientRects().length) || tab).focus();
+}
+new MutationObserver(() => {
+  document.getElementById('skipLink').hidden = !document.querySelector('#annotatedText [tabindex="0"]');
+}).observe(document.getElementById('annotatedText'), { childList: true });
 
 function toggleUncertain() {
   if (reviewBusy()) return;
