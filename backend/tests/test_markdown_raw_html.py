@@ -34,10 +34,15 @@ def test_tags_stay_out(markdown, text):
     [
         "This lease is between <Name of Party> and <Tenant>.",
         "<Tenant>",
+        "Rent is due under <Section>, as <Summary> says. Attach <Source>.",
+        "The cost is a <b and c> d.",
+        "<Section> of the lease applies.",
+        "<head> Head of State signs.",
         "Pay if 1 < 2 and 3 > 2.",
         "Write to a@example.com.",
     ],
-    ids=["blanks", "blank-line", "comparison", "address"],
+    ids=["blanks", "blank-line", "blanks-named-like-tags", "inequality", "blank-starts-line", "no-end-tag",
+         "comparison", "address"],
 )
 def test_text_with_angle_brackets_stays(text):
     assert _read(text) == text

@@ -42,17 +42,30 @@ _BLOCK_TAGS = {
     "template", "tfoot", "th", "thead", "tr", "ul", "video",
 }
 _TAG_NAME = re.compile(r"</?([a-zA-Z][a-zA-Z0-9-]*)")
+_TAG = re.compile(r"</?[a-zA-Z][^<>]*")
 
 
-def _is_markup(tag: str) -> bool:
+# These may stand alone. Any other tag without its end tag or an attribute, such as
+# "<Section>", is a blank too.
+_STAND_ALONE = {"body", "br", "dd", "dt", "hr", "html", "li", "p", "td", "th", "tr", "wbr"}
+
+
+def _is_markup(tag: str, ended: set[str]) -> bool:
+    """Whether *tag* formats the text. *ended* names the tags that the file ends."""
     name = _TAG_NAME.match(tag)
-    # Without a name it is a comment, a declaration, or an instruction.
-    return name is None or name[1].lower() in _INLINE_TAGS | _BLOCK_TAGS
+    if name is None:  # a comment, a declaration, or an instruction
+        return True
+    key = name[1].lower()
+    return key in _INLINE_TAGS | _BLOCK_TAGS and (key in _STAND_ALONE | ended or "=" in tag)
 
 
-def _html_text(content: str) -> str:
+def _ended_tags(content: str) -> set[str]:
+    return {name.lower() for name in re.findall(r"</([a-zA-Z][a-zA-Z0-9-]*)\s*>", content)}
+
+
+def _html_text(content: str, ended: set[str]) -> str:
     """The visible text of an HTML block, with the blanks of a template kept."""
-    kept = _TAG_NAME.sub(lambda tag: tag[0] if _is_markup(tag[0]) else f"&lt;{tag[0][1:]}", content)
+    kept = _TAG.sub(lambda tag: tag[0] if _is_markup(tag[0], ended) else f"&lt;{tag[0][1:]}", content)
     return extract_html_text(kept)
 
 
@@ -93,7 +106,7 @@ def _note_labels(tokens: list[Token]) -> set[str]:
     return {label[1] for token in starts if (label := _NOTE_LABEL.match(token.content))}
 
 
-def _inline_text(tokens: list[Token], notes: set[str]) -> str:
+def _inline_text(tokens: list[Token], notes: set[str], ended: set[str]) -> str:
     """The text without footnote marks. A mark with no note stays, as Markdown shows it."""
     parts: list[str] = []
     for token in tokens:
@@ -107,12 +120,12 @@ def _inline_text(tokens: list[Token], notes: set[str]) -> str:
         elif token.type in {"softbreak", "hardbreak"}:
             parts.append("\n")
         elif token.type == "html_inline":
-            if not _is_markup(token.content):
+            if not _is_markup(token.content, ended):
                 parts.append(token.content)
             elif re.match(r"<br\b", token.content, re.IGNORECASE):
                 parts.append("\n")
         elif token.type == "image":
-            parts.append(_inline_text(token.children or [], notes))
+            parts.append(_inline_text(token.children or [], notes, ended))
     return "".join(parts)
 
 
@@ -122,13 +135,14 @@ class MarkdownIngestor(IngestorBase):
         previous_end = 0
         tokens = _MARKDOWN.parse(doc.content)
         notes = set().union(*(_note_labels(token.children or []) for token in tokens if token.type == "inline"))
+        ended = _ended_tags(doc.content)
         for token in tokens:
             if token.type == "inline":
-                text = _inline_text(token.children or [], notes)
+                text = _inline_text(token.children or [], notes, ended)
             elif token.type in {"fence", "code_block"}:
                 text = token.content
             elif token.type == "html_block":
-                text = _html_text(token.content)
+                text = _html_text(token.content, ended)
             else:
                 continue
             if not text or token.map is None:
