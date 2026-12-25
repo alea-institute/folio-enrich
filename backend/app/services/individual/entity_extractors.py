@@ -50,6 +50,12 @@ class EntityExtractor(ABC):
         folio_label: str | None = None,
         source: str | None = None,
     ) -> Individual:
+        # Patterns may end in whitespace that callers strip from the mention;
+        # the span must cover the mention and nothing else.
+        raw = text[start:end]
+        if raw != matched and raw.strip() == matched:
+            start += len(raw) - len(raw.lstrip())
+            end = start + len(matched)
         conf = confidence or self.confidence
         return Individual(
             id=str(uuid4()),
@@ -395,13 +401,23 @@ class TrademarkExtractor(EntityExtractor):
     def confidence(self) -> float:
         return 0.93
 
-    _PATTERN = re.compile(r"[\w]+(?:\s+[\w]+)*\s*[®™]")
+    # The words before a mark, matched on reversed text. A forward pattern
+    # (words, then the mark) retries from every word of a run that has no mark,
+    # which is quadratic in the run's length.
+    _MARK = re.compile(r"[®™]")
+    _WORDS_REVERSED = re.compile(r"\s*\w+(?:\s+\w+)*")
 
     def extract_sync(self, text: str) -> list[Individual]:
         results: list[Individual] = []
-        for m in self._PATTERN.finditer(text):
-            matched = m.group().strip()
-            results.append(self._make_individual(text, matched, m.start(), m.end()))
+        previous_end = 0
+        for mark in self._MARK.finditer(text):
+            words = self._WORDS_REVERSED.match(text[previous_end:mark.start()][::-1])
+            previous_end = mark.end()
+            if words:
+                start = mark.start() - words.end()
+                results.append(
+                    self._make_individual(text, text[start:mark.end()], start, mark.end())
+                )
         return results
 
 
