@@ -267,6 +267,14 @@ async def load_job_or_404(job_id: UUID) -> Job:
     return job
 
 
+async def read_job_or_404(job_id: UUID) -> Job:
+    """Like :func:`load_job_or_404`, off the event loop, for a job nobody saves."""
+    job = await get_job_store().load_to_read(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return job
+
+
 async def load_job_for_write(job_id: UUID, request: Request) -> Job:
     job = await load_job_or_404(job_id)
     require_review_job_write(job, request)
@@ -281,14 +289,22 @@ class JobResponse(Job):
     )
 
 
-@router.get("/{job_id}")
-async def get_enrichment(job_id: UUID, request: Request, response: Response) -> JobResponse:
-    job = await load_job_or_404(job_id)
+def _job_response_json(job: Job, capability: ReviewCapability | None) -> str:
     payload = JobResponse.model_validate(job, from_attributes=True)
-    payload.review_capability = review_capability(job, request)
-    if payload.review_capability is not None:
-        response.headers["Cache-Control"] = "private, no-store"
-    return payload
+    payload.review_capability = capability
+    return payload.model_dump_json()
+
+
+@router.get("/{job_id}", response_model=JobResponse)
+async def get_enrichment(job_id: UUID, request: Request) -> Response:
+    job = await read_job_or_404(job_id)
+    capability = review_capability(job, request)
+    # A long document's job takes seconds to serialize, so keep it off the event loop.
+    return Response(
+        content=await asyncio.to_thread(_job_response_json, job, capability),
+        media_type="application/json",
+        headers={"Cache-Control": "private, no-store"} if capability is not None else None,
+    )
 
 
 @router.get("/{job_id}/propositions/{proposition_ref:path}")
@@ -298,7 +314,7 @@ async def get_proposition(job_id: UUID, proposition_ref: str) -> dict:
     A content IRI identifies a (source, span) pair, so several propositions of
     different types can share it; the response is always a list.
     """
-    job = await load_job_or_404(job_id)
+    job = await read_job_or_404(job_id)
     source_uri = job_source_uri(job)
     matches = [
         proposition
@@ -315,9 +331,7 @@ async def get_proposition(job_id: UUID, proposition_ref: str) -> dict:
 
 @router.get("/{job_id}/annotations/{annotation_id}/lineage")
 async def get_annotation_lineage(job_id: UUID, annotation_id: str) -> dict:
-    job = await _job_store.load(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Job not found")
+    job = await read_job_or_404(job_id)
     for ann in job.result.annotations:
         if ann.id == annotation_id:
             return {
@@ -646,8 +660,7 @@ async def bulk_reject_annotations(job_id: UUID, req: BulkRejectRequest, request:
 
 @router.get("/{job_id}/stream")
 async def stream_enrichment(job_id: UUID):
-    job = await _job_store.load(job_id)
-    if job is None:
+    if not _job_store.exists(job_id):
         raise HTTPException(status_code=404, detail="Job not found")
     return EventSourceResponse(job_event_stream(job_id, _job_store))
 

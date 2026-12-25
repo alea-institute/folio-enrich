@@ -128,9 +128,9 @@ def test_chunked_extraction_long_document():
     text = "\n\n".join(paragraphs)
     assert len(text) > 50_000
 
-    t0 = time.monotonic()
+    t0 = time.process_time()  # CPU time, which other programs do not stretch
     result = _citeurl_only(_normalize_with_citeurl(text, []))
-    elapsed = time.monotonic() - t0
+    elapsed = time.process_time() - t0
     assert elapsed < 10, f"citeurl extraction took {elapsed:.1f}s"
 
     _assert_spans_exact(text, result)
