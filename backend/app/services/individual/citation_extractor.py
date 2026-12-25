@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from functools import partial
 from uuid import uuid4
 
@@ -220,6 +221,32 @@ def _chunk_text(text: str, limit: int = _CITEURL_CHUNK_CHARS) -> list[tuple[int,
     return chunks
 
 
+_SECTION_WORD = re.compile(r"(?:§|sec)", re.IGNORECASE)
+_DECIMALS = re.compile(r"(?:\.\d+)*")
+_SERIES_GAP = re.compile(r"[\s,;]*(?:and|or|to|through|&|[-\u2013\u2014])?\s*", re.IGNORECASE)
+
+
+def _names_authority(cite, full_names: list[str], series_end: int | None, text: str) -> bool:
+    """Whether a CiteURL hit points to the statute or rule that CiteURL gives for it.
+
+    After "8 Del. C. § 251", CiteURL reads any later section number as Delaware
+    Code. In a contract, "Section 3.3" is the contract's own, so a short form
+    counts only with a sign that it continues the earlier citation.
+    """
+    short = cite.text.strip()
+    if cite.parent is None or short.lower().startswith(("id", "rule")):
+        return True
+    if any(re.match(re.escape(name) + r"(?![\w.-])", cite.name) for name in full_names):
+        return True  # "Section 1983" after "42 U.S.C. § 1983"
+    if series_end is not None and _SERIES_GAP.fullmatch(text[series_end:cite.span[0]]):
+        return True  # "§§ 504B.161, 504B.165 and 504B.171"
+    chapter = cite.tokens.get("chapter")
+    if chapter is not None and chapter == cite.parent.tokens.get("chapter"):
+        return True  # "Section 504B.165" after "Minn. Stat. § 504B.161"
+    # Contracts number sections "3.3", and statutes "1988".
+    return bool(_SECTION_WORD.match(short)) and bool(re.search(r"\d{3}", short)) and "." not in cite.text
+
+
 def _normalize_with_citeurl(text: str, individuals: list[Individual]) -> list[Individual]:
     """Run CiteURL normalization on existing individuals + find additional citations."""
     citator = _get_citator()
@@ -270,8 +297,14 @@ def _normalize_with_citeurl(text: str, individuals: list[Individual]) -> list[In
             logger.debug("CiteURL list_cites failed on chunk at %d", own_start, exc_info=True)
             continue
 
+        full_names = [cite.name for cite in citeurl_citations if cite.parent is None and cite.name]
+        series_end: int | None = None
         for cite in citeurl_citations:
             try:
+                named = _names_authority(cite, full_names, series_end, chunk)
+                series_end = cite.span[1] if named else None
+                if not named and not _SECTION_WORD.match(cite.text.strip()):
+                    continue  # A bare "4.3" is a heading's number.
                 start = own_start + cite.span[0]
                 end = own_start + cite.span[1]
                 # CiteURL sometimes includes surrounding whitespace (e.g. " 56.01")
@@ -279,6 +312,8 @@ def _normalize_with_citeurl(text: str, individuals: list[Individual]) -> list[In
                     start += 1
                 while end > start and text[end - 1].isspace():
                     end -= 1
+                if not named:  # CiteURL stops "Section 3.4" at "3" if no statute is numbered so.
+                    end = _DECIMALS.match(text, end).end()
                 # Lookahead text belongs to the next chunk; it reports its own cites
                 if start >= end or not (own_start <= start < own_end):
                     continue
@@ -298,8 +333,8 @@ def _normalize_with_citeurl(text: str, individuals: list[Individual]) -> list[In
                         superseded.add(ind.id)
 
                 matched = text[start:end]
-                url = cite.URL
-                normalized = cite.name if cite.name and cite.name != matched else None
+                url = cite.URL if named else None
+                normalized = cite.name if named and cite.name and cite.name != matched else None
 
                 individual = Individual(
                     id=str(uuid4()),
@@ -334,7 +369,8 @@ def _normalize_with_citeurl(text: str, individuals: list[Individual]) -> list[In
                 logger.debug("Skipping unparseable CiteURL citation", exc_info=True)
                 continue
 
-    kept = [ind for ind in individuals if ind.id not in superseded]
+    # A "§" that no longer citation replaced names nothing.
+    kept = [ind for ind in individuals if ind.id not in superseded and ind.mention_text.strip(" §")]
     return kept + extra
 
 
