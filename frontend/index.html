@@ -10565,8 +10565,9 @@ function saveReviewNote() {
 }
 
 async function submitFeedback(btn, rating) {
-  const feedbackDiv = btn.closest('.tooltip-feedback');
-  const annId = feedbackDiv.dataset.annId;
+  // Overlapping tags share one popover, so each of their buttons names its own tag.
+  const feedbackDiv = btn.closest('.tooltip-feedback, .multi-pill-actions');
+  const annId = btn.dataset.annId || feedbackDiv.dataset.annId;
   if (!annId || !currentJobId || !canWriteCurrentJob()) return;
 
   // Read any existing note from the tooltip slide field
