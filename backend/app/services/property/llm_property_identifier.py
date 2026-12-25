@@ -18,6 +18,7 @@ from app.services.llm.base import LLMProvider
 from app.services.llm.prompts.property_extraction import (
     build_property_extraction_prompt,
 )
+from app.services.matching.casefold import lower_same_length
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +146,7 @@ class LLMPropertyIdentifier:
             # Find span in chunk text
             pos = chunk.text.find(prop_text)
             if pos < 0:
-                pos = chunk.text.lower().find(prop_text.lower())
+                pos = lower_same_length(chunk.text).find(lower_same_length(prop_text))
             if pos < 0:
                 continue
 
