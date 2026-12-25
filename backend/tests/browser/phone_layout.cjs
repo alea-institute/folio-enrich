@@ -49,6 +49,26 @@ async function resultsComeIntoViewOnce(browser) {
   assert.ok(await resultsTop(page) > 300, 'a repeated render leaves the reader in place');
 }
 
+async function popoverFitsTheScreen(browser) {
+  const { page } = await openDemo(browser, { width: 320, height: 568 });
+  await page.evaluate(() => {
+    const span = document.querySelector('#annotatedText .annotation-span');
+    const second = structuredClone(_annotationDataById[span.dataset.annId]);
+    second.concepts[0].folio_iri += '-second';
+    _annotationDataById.second = second;
+    span.dataset.annIds = JSON.stringify([span.dataset.annId, 'second']);
+    span.dataset.multiCount = '2';
+  });
+  const tag = page.locator('#annotatedText .annotation-span').first();
+  await tag.click();
+  await page.locator('#tooltip.visible .multi-pill').nth(1).waitFor();
+  await page.waitForTimeout(100);  // the popover is placed in the next frame
+  const outside = await page.evaluate(() => [...document.querySelectorAll('#tooltip, #tooltip .multi-pill, #tooltip button')]
+    .filter(el => el.checkVisibility() && (el.getBoundingClientRect().right > innerWidth || el.getBoundingClientRect().left < 0))
+    .map(el => el.id || el.className));
+  assert.deepEqual(outside, []);
+}
+
 async function tappedTagStaysVisible(browser) {
   const { page } = await openDemo(browser, PHONE);
   const tag = page.locator('#annotatedText .annotation-span').nth(6);
@@ -81,4 +101,4 @@ async function desktopKeepsItsColumns(browser) {
   assert.equal(await page.locator('#uploadZone').isVisible(), true);
 }
 
-run({ nothingIsCutOff, resultsComeIntoViewOnce, tappedTagStaysVisible, inputCollapsesByTouch, desktopKeepsItsColumns });
+run({ nothingIsCutOff, resultsComeIntoViewOnce, popoverFitsTheScreen, tappedTagStaysVisible, inputCollapsesByTouch, desktopKeepsItsColumns });
