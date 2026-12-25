@@ -1,12 +1,43 @@
 from __future__ import annotations
 
+import re
+
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
 from app.models.document import DocumentInput
 from app.services.ingestion.base import IngestorBase
+from app.services.ingestion.html_ingestor import extract_html_text
 
-_MARKDOWN = MarkdownIt("commonmark", {"html": False}).enable("table")
+_MARKDOWN = MarkdownIt("commonmark").enable("table")
+
+# Tags that Markdown files hold for formatting. A template's blank, such as
+# "<Name of Party>" or "<Date>", has the same shape and is part of the text.
+_INLINE_TAGS = {
+    "a", "abbr", "b", "bdi", "bdo", "big", "br", "cite", "code", "del", "dfn", "em", "font", "i",
+    "img", "ins", "kbd", "mark", "q", "s", "small", "span", "strike", "strong", "sub", "sup",
+    "tt", "u", "var", "wbr",
+}
+_BLOCK_TAGS = {
+    "article", "aside", "blockquote", "body", "caption", "center", "col", "colgroup", "dd", "details",
+    "div", "dl", "dt", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6",
+    "head", "header", "hr", "html", "iframe", "li", "link", "main", "meta", "nav", "ol", "p",
+    "picture", "pre", "script", "section", "source", "style", "summary", "svg", "table", "tbody", "td",
+    "template", "tfoot", "th", "thead", "tr", "ul", "video",
+}
+_TAG_NAME = re.compile(r"</?([a-zA-Z][a-zA-Z0-9-]*)")
+
+
+def _is_markup(tag: str) -> bool:
+    name = _TAG_NAME.match(tag)
+    # Without a name it is a comment, a declaration, or an instruction.
+    return name is None or name[1].lower() in _INLINE_TAGS | _BLOCK_TAGS
+
+
+def _html_text(content: str) -> str:
+    """The visible text of an HTML block, with the blanks of a template kept."""
+    kept = _TAG_NAME.sub(lambda tag: tag[0] if _is_markup(tag[0]) else f"&lt;{tag[0][1:]}", content)
+    return extract_html_text(kept)
 
 
 def _inline_text(tokens: list[Token]) -> str:
@@ -16,6 +47,11 @@ def _inline_text(tokens: list[Token]) -> str:
             parts.append(token.content)
         elif token.type in {"softbreak", "hardbreak"}:
             parts.append("\n")
+        elif token.type == "html_inline":
+            if not _is_markup(token.content):
+                parts.append(token.content)
+            elif re.match(r"<br\b", token.content, re.IGNORECASE):
+                parts.append("\n")
         elif token.type == "image":
             parts.append(_inline_text(token.children or []))
     return "".join(parts)
@@ -30,6 +66,8 @@ class MarkdownIngestor(IngestorBase):
                 text = _inline_text(token.children or [])
             elif token.type in {"fence", "code_block"}:
                 text = token.content
+            elif token.type == "html_block":
+                text = _html_text(token.content)
             else:
                 continue
             if not text or token.map is None:
