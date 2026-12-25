@@ -3,8 +3,13 @@
 import json
 
 import pytest
-
-from app.models.annotation import Annotation, ConceptMatch, Individual, IndividualClassLink, Span
+from app.models.annotation import (
+    Annotation,
+    ConceptMatch,
+    Individual,
+    IndividualClassLink,
+    Span,
+)
 from app.models.document import DocumentInput
 from app.models.job import Job
 from app.services.export.registry import get_exporter
