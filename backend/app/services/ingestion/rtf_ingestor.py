@@ -78,6 +78,8 @@ def _drop_removed_text(rtf: str) -> str:
 
 # The number that a word processor writes before a list item or a heading.
 _LIST_TEXT = re.compile(r"\{\\(?:listtext|pntext)(?![a-zA-Z])((?:[^{}\\]|\\.)*)\}", re.DOTALL)
+# A symbol font draws a bullet from a plain letter, such as "o" or "q".
+_LETTER_BULLET = re.compile(r"[a-zA-Z]")
 _NUMBER_START, _NUMBER_END = "\x01", "\x02"
 _NUMBERED_LINE = re.compile(f"{_NUMBER_START}([^{_NUMBER_END}]*){_NUMBER_END}[ \\t]*(\n|$)?")
 
@@ -89,7 +91,7 @@ def _mark_list_numbers(rtf: str) -> str:
         if not any(char.isalnum() for token in tokens if token[0][0] != "\\" for char in token[0]):
             return ""
         number = "".join(token[0] for token in tokens if token["word"] in (None, "u")).strip()
-        return f"{_NUMBER_START}{number}{_NUMBER_END}"
+        return "" if _LETTER_BULLET.fullmatch(number) else f"{_NUMBER_START}{number}{_NUMBER_END}"
 
     return _LIST_TEXT.sub(mark, rtf.replace(_NUMBER_START, "").replace(_NUMBER_END, ""))
 

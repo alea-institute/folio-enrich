@@ -39,3 +39,8 @@ def test_a_number_in_a_table_cell_and_a_note():
 
 def test_plain_text_is_unchanged():
     assert _read(r"\pard Rent is due.\par\pard Now.\par").split() == ["Rent", "is", "due.", "Now."]
+
+
+@pytest.mark.parametrize("letter", ["o", "q", "v"])
+def test_a_bullet_drawn_from_a_letter_stays_out(letter):
+    assert _read(rf"{{\listtext\pard\plain\f2 {letter}\tab}}Rent is due.\par").strip() == "Rent is due."
