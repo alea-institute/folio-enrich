@@ -260,35 +260,36 @@ class TestHTMLOffsets:
         if order == "short_first":
             anns.reverse()
 
-        class _Links(HTMLParser):
+        class _Highlights(HTMLParser):
+            """The text of each highlight and link. HTML forbids a link inside a link."""
+
             def __init__(self):
                 super().__init__(convert_charrefs=True)
                 self.stack: list[tuple[str, str]] = []
                 self.found: dict[str, str] = {}
-                self.depth_ok = True
 
             def handle_starttag(self, tag, attrs):
                 if tag == "a":
-                    self.stack.append((dict(attrs)["href"], ""))
+                    assert not any(name == "a" for name, _ in self.stack)
+                    self.stack.append((tag, dict(attrs)["href"]))
+                elif tag == "span":
+                    self.stack.append((tag, dict(attrs)["data-iri"]))
 
             def handle_endtag(self, tag):
-                if tag == "a":
-                    href, txt = self.stack.pop()
-                    self.found[href] = txt
-                    if self.stack:  # the enclosing link contains this text too
-                        outer, otxt = self.stack[-1]
-                        self.stack[-1] = (outer, otxt + txt)
+                if self.stack:
+                    assert self.stack.pop()[0] == tag
 
             def handle_data(self, data):
-                if self.stack:
-                    href, txt = self.stack[-1]
-                    self.stack[-1] = (href, txt + data)
+                for _, key in self.stack:
+                    self.found[key] = self.found.get(key, "") + data
 
         out = HTMLExporter().export(make_job(text=text, annotations=anns))
-        links = _Links()
-        links.feed(out[out.index("<pre"):out.index("</pre>") + 6])
-        assert links.found == {
-            "https://x/BreachOfContract/html": "breach of contract",
+        highlights = _Highlights()
+        highlights.feed(out[out.index("<pre"):out.index("</pre>")])
+        assert highlights.found == {
+            "https://x/BreachOfContract": "breach of contract",
+            "https://x/BreachOfContract/html": " of contract",
+            "https://x/Breach": "breach",
             "https://x/Breach/html": "breach",
         }
         body = out[out.index("<pre"):out.index("</pre>")]
