@@ -908,6 +908,7 @@
     justify-content: center;
     transition: width 0.15s ease, background 0.15s ease;
   }
+  [data-key-click]:focus-visible, .status-chip.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .left-edge-handle:hover {
     width: 12px;
     background: var(--accent);
@@ -3882,7 +3883,7 @@
         <span class="system-status-annotation" id="sysRowSpacyAnnotation"></span>
       </div>
     </div>
-    <div class="status-chip clickable" id="chipLLM" data-tooltip="Click to configure LLM provider" onclick="onLLMChipClick()">
+    <div class="status-chip clickable" role="button" tabindex="0" id="chipLLM" data-tooltip="Click to configure LLM provider" onclick="onLLMChipClick()">
       <span class="chip-dot gray"></span>
       <span class="chip-label">LLM</span>
       <span class="chip-detail" id="chipLLMDetail">...</span>
@@ -3905,18 +3906,18 @@
            chipEl.classList.toggle('active') and _syncViewMode/_restoreViewPrefs sync. -->
       <div class="annotations-popover" id="annotationsPopover" role="region"
            aria-label="Annotation layers" tabindex="-1" hidden>
-        <span class="layer-chip active" data-layer="concepts" onclick="toggleLayer('concepts', this)" title="Classes">
+        <span class="layer-chip active" role="button" tabindex="0" data-key-click aria-pressed="true" data-layer="concepts" onclick="toggleLayer('concepts', this)" title="Classes">
           <span class="chip-dot"></span>Nouns
         </span>
-        <span class="layer-chip active" data-layer="properties" onclick="toggleLayer('properties', this)" title="Properties">
+        <span class="layer-chip active" role="button" tabindex="0" data-key-click aria-pressed="true" data-layer="properties" onclick="toggleLayer('properties', this)" title="Properties">
           <span class="chip-dot"></span>Verbs
         </span>
-        <span class="layer-chip active" data-layer="individuals" onclick="toggleLayer('individuals', this)">
+        <span class="layer-chip active" role="button" tabindex="0" data-key-click aria-pressed="true" data-layer="individuals" onclick="toggleLayer('individuals', this)">
           <span class="chip-dot"></span>Individuals
         </span>
       </div>
       <span class="layer-divider"></span>
-      <span class="layer-chip" data-layer="pos" onclick="toggleLayer('pos', this)" title="Nouns (blue) · Verbs (red) · Adjectives (green) · Adverbs (orange) · Proper nouns (teal)">
+      <span class="layer-chip" role="button" tabindex="0" data-key-click aria-pressed="false" data-layer="pos" onclick="toggleLayer('pos', this)" title="Nouns (blue) · Verbs (red) · Adjectives (green) · Adverbs (orange) · Proper nouns (teal)">
         <span class="chip-dot"></span>Parts of Speech
       </span>
       <span class="pos-legend" id="posLegend">
@@ -3973,11 +3974,11 @@
 <main class="detail-hidden" id="mainLayout">
   <!-- Left panel: Input -->
   <div class="panel panel-left">
-    <div class="left-collapse-strip" onclick="expandLeftPanel()" title="Show document input">
+    <div class="left-collapse-strip" role="button" tabindex="0" data-key-click aria-label="Show document input" onclick="expandLeftPanel()" title="Show document input">
       <span class="strip-chevron">&#9654;</span>
       <span class="strip-label">Input</span>
     </div>
-    <div class="left-edge-handle" onclick="collapseLeftPanel()" title="Collapse input panel">
+    <div class="left-edge-handle" role="button" tabindex="0" data-key-click aria-label="Collapse input panel" onclick="collapseLeftPanel()" title="Collapse input panel">
       <span class="edge-chevron">&#9664;</span>
     </div>
     <div class="panel-header">
@@ -9100,7 +9101,8 @@ function _buildPropertySpan(prop, innerHtml, covering = []) {
     `data-match-type="${escapeAttr(prop.match_type || '')}"`,
   ].join(' ');
   const ids = covering.length > 1 ? ` data-prop-ids="${escapeAttr(JSON.stringify(covering.map(tag => tag.id)))}"
-    role="button" aria-haspopup="dialog" aria-label="Property tag" tabindex="0"` : '';
+    role="button" aria-haspopup="dialog" aria-label="Property tag" tabindex="0"`
+    : ` role="button" tabindex="0" data-key-click aria-haspopup="dialog" aria-label="${escapeAttr(prop.folio_label || prop.property_text || 'Tag')}, property"`;
   return `<span class="property-span" ${dataAttrs}${ids}>${innerHtml}</span>`;
 }
 
@@ -9143,7 +9145,7 @@ function _buildIndividualSpan(ind, innerHtml, allCoveringInds) {
     confStyle += `--multi-ind-dots:${indColors.join(',')};`;
   }
   const extraCls = multiCount >= 2 ? ' multi-individual' : '';
-  return `<span class="individual-span${extraCls}" ${dataAttrs}${confStyle ? ` style="${confStyle}"` : ''}>${innerHtml}</span>`;
+  return `<span class="individual-span${extraCls}" role="button" tabindex="0" data-key-click aria-haspopup="dialog" aria-label="${escapeAttr(ind.name || 'Tag')}, individual" ${dataAttrs}${confStyle ? ` style="${confStyle}"` : ''}>${innerHtml}</span>`;
 }
 
 function showIndividualTooltip(event, el) {
@@ -10267,7 +10269,7 @@ function _showMultiBranchOverlay(tooltip, el, annIds) {
       ? `<span class="pill-sources-badge">${pillSrcCount} sources agree</span>` : '';
 
     pillsHtml += `
-      <div class="multi-pill" style="border-color:${aColor}" data-pill-idx="${i}">
+      <div class="multi-pill" role="button" tabindex="0" data-key-click style="border-color:${aColor}" data-pill-idx="${i}">
         ${pillLabelHtml}
         ${pillSrcBadge}
         <div class="multi-pill-action-row">
@@ -10452,7 +10454,7 @@ function _showIndividualMultiClassOverlay(tooltip, el, ind, uniqueLinks, name, c
       : `<div class="multi-pill-branch" style="color:${color};background:color-mix(in srgb, ${color} 9%, transparent)">${escapeHtml(label)}</div>`;
 
     pillsHtml += `
-      <div class="multi-pill" style="border-color:${color};cursor:pointer" ${navAction}>
+      <div class="multi-pill" role="button" tabindex="0" data-key-click style="border-color:${color};cursor:pointer" ${navAction}>
         ${pillLabelHtml}
         ${clConf ? `<div class="multi-pill-conf ${clConfTier}">${clConf}</div>` : ''}
       </div>`;
@@ -10525,7 +10527,7 @@ function _showIndividualMultiOverlay(tooltip, el, indIds) {
     const iConfTier = iConf >= 80 ? 'conf-high' : iConf >= 50 ? 'conf-mid' : 'conf-low';
 
     pillsHtml += `
-      <div class="multi-pill" style="border-color:${color};cursor:pointer" data-pill-idx="${i}">
+      <div class="multi-pill" role="button" tabindex="0" data-key-click style="border-color:${color};cursor:pointer" data-pill-idx="${i}">
         <div class="multi-pill-label">${escapeHtml(iName)}</div>
         <div class="multi-pill-branch" style="color:${color};background:color-mix(in srgb, ${color} 9%, transparent)">${typeBadge}</div>
         ${isReviewSet() ? `<div class="status-chip">${reviewVerdictLabel(iData)}</div>` : ''}
@@ -11141,6 +11143,7 @@ let _activeLayers = new Set(['concepts', 'individuals', 'properties']);
   document.querySelectorAll('.layer-chip[data-layer]').forEach(chip => {
     const layer = chip.dataset.layer;
     chip.classList.toggle('active', _activeLayers.has(layer));
+    chip.setAttribute('aria-pressed', _activeLayers.has(layer));
   });
 })();
 
@@ -11152,6 +11155,7 @@ function toggleLayer(layer, chipEl) {
     _activeLayers.add(layer);
     chipEl.classList.add('active');
   }
+  chipEl.setAttribute('aria-pressed', _activeLayers.has(layer));
   localStorage.setItem('activeLayers', JSON.stringify([..._activeLayers]));
   _applyLayerVisibility();
   // POS layer toggle requires re-rendering tags
@@ -11194,6 +11198,7 @@ function _syncViewMode() {
   document.querySelectorAll('.layer-chip').forEach(chip => {
     const layer = chip.dataset.layer;
     chip.classList.toggle('active', _activeLayers.has(layer));
+    chip.setAttribute('aria-pressed', _activeLayers.has(layer));
   });
   _applyAnnotationFilter();
 }
@@ -11594,12 +11599,19 @@ function collapseLeftPanel() {
   const main = document.getElementById('mainLayout');
   main.classList.add('left-collapsed');
   localStorage.setItem('leftPanelCollapsed', 'true');
+  // The pressed handle hides, so focus moves to the strip that takes its place. The strip
+  // fades in, and cannot take focus until it has begun to.
+  if (document.activeElement?.closest('.panel-left')) {
+    setTimeout(() => document.querySelector('.left-collapse-strip').focus({ preventScroll: true }), 50);
+  }
 }
 
 function expandLeftPanel() {
   const main = document.getElementById('mainLayout');
+  const handOver = document.activeElement?.matches('.left-collapse-strip');
   main.classList.remove('left-collapsed');
   localStorage.setItem('leftPanelCollapsed', 'false');
+  if (handOver) document.querySelector('.left-edge-handle').focus({ preventScroll: true });
 }
 
 function toggleLeftPanel() {
@@ -11911,7 +11923,7 @@ function renderSingleAncestryNodes(nodes, startIdx, detail, branchColor, confPct
     }
     html += '</div>';
   } else if (hasChildren) {
-    html += `<div class="ancestry-node clickable" data-concept-target="${escapeAttr(entry.iri || entry.iri_hash)}">`;
+    html += `<div class="ancestry-node clickable" role="button" tabindex="0" data-key-click data-concept-target="${escapeAttr(entry.iri || entry.iri_hash)}">`;
     html += `<button class="ancestry-toggle" data-ancestry-toggle="${escapeAttr(nodeKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
     html += `<span>${escapeHtml(entry.label)}</span>`;
     html += '</div>';
@@ -11919,7 +11931,7 @@ function renderSingleAncestryNodes(nodes, startIdx, detail, branchColor, confPct
       html += renderSingleAncestryNodes(nodes, startIdx + 1, detail, branchColor, confPct, nodeKey);
     }
   } else {
-    html += `<div class="ancestry-node clickable" data-concept-target="${escapeAttr(entry.iri || entry.iri_hash)}">`;
+    html += `<div class="ancestry-node clickable" role="button" tabindex="0" data-key-click data-concept-target="${escapeAttr(entry.iri || entry.iri_hash)}">`;
     html += `<span class="ancestry-toggle-spacer"></span>`;
     html += `<span>${escapeHtml(entry.label)}</span>`;
     html += '</div>';
@@ -12028,7 +12040,7 @@ function renderMultiParentNodes(children, parentKey, branchColor, confPct) {
       html += '</div>';
     } else if (hasChildren) {
       // Intermediate collapsible node
-      html += `<div class="ancestry-node clickable" data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
+      html += `<div class="ancestry-node clickable" role="button" tabindex="0" data-key-click data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
       html += `<button class="ancestry-toggle" data-ancestry-toggle="${escapeAttr(nodeKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
       html += `<span>${escapeHtml(node.label)}</span>`;
       html += '</div>';
@@ -12037,7 +12049,7 @@ function renderMultiParentNodes(children, parentKey, branchColor, confPct) {
       }
     } else {
       // Leaf non-target — clickable
-      html += `<div class="ancestry-node clickable" data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
+      html += `<div class="ancestry-node clickable" role="button" tabindex="0" data-key-click data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
       html += `<span class="ancestry-toggle-spacer"></span>`;
       html += `<span>${escapeHtml(node.label)}</span>`;
       html += '</div>';
@@ -12170,7 +12182,7 @@ function renderMergedTreeNodes(children, parentKey) {
       }
     } else {
       // Intermediate node — collapsible
-      html += `<div class="ancestry-node clickable" data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
+      html += `<div class="ancestry-node clickable" role="button" tabindex="0" data-key-click data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
       html += `<button class="ancestry-toggle" data-ancestry-toggle="${escapeAttr(nodeKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
       html += `<span>${escapeHtml(node.label)}</span>`;
       html += '</div>';
@@ -12508,7 +12520,7 @@ function renderConceptsTabNodes(children, parentKey) {
 
       const target = isReviewSet() ? `data-annotation-target="${escapeAttr(info.annotationId)}"`
         : `data-concept-target="${escapeAttr(node.iri || iriHash)}"`;
-      html += `<div class="ancestry-node current clickable" style="--current-node-accent:${branchColor};--current-node-bg:color-mix(in srgb, ${branchColor} 6%, transparent)" ${target}>`;
+      html += `<div class="ancestry-node current clickable" role="button" tabindex="0" data-key-click style="--current-node-accent:${branchColor};--current-node-bg:color-mix(in srgb, ${branchColor} 6%, transparent)" ${target}>`;
       if (hasChildren || hasIndividuals) {
         html += `<button class="ancestry-toggle" data-concepts-toggle="${escapeAttr(nodeKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
       } else {
@@ -12531,7 +12543,7 @@ function renderConceptsTabNodes(children, parentKey) {
       }
     } else if (isStub) {
       // Stub class node — dashed border, muted, for inferred individual classes
-      html += `<div class="ancestry-node current clickable ct-stub-node" style="--current-node-accent:var(--text-dim);--current-node-bg:var(--surface)" data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
+      html += `<div class="ancestry-node current clickable ct-stub-node" role="button" tabindex="0" data-key-click style="--current-node-accent:var(--text-dim);--current-node-bg:var(--surface)" data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
       if (hasChildren || hasIndividuals) {
         html += `<button class="ancestry-toggle" data-concepts-toggle="${escapeAttr(nodeKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
       } else {
@@ -12547,7 +12559,7 @@ function renderConceptsTabNodes(children, parentKey) {
       }
     } else {
       // Intermediate node — collapsible, clickable
-      html += `<div class="ancestry-node clickable" data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
+      html += `<div class="ancestry-node clickable" role="button" tabindex="0" data-key-click data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
       html += `<button class="ancestry-toggle" data-concepts-toggle="${escapeAttr(nodeKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
       html += `<span>${escapeHtml(node.label)}</span>`;
       html += '</div>';
@@ -12750,7 +12762,7 @@ function renderDetailInfo(detail) {
   }
   if (detail.related && detail.related.length) {
     const pills = detail.related.map(r =>
-      `<span class="detail-trans-pill detail-seealso-pill" data-concept-target="${escapeAttr(r.iri || r.iri_hash)}">${escapeHtml(r.label)}</span>`
+      `<span class="detail-trans-pill detail-seealso-pill" role="button" tabindex="0" data-key-click data-concept-target="${escapeAttr(r.iri || r.iri_hash)}">${escapeHtml(r.label)}</span>`
     ).join('');
     html += `<div class="detail-translations">
       <div class="detail-trans-header"><strong>See Also</strong><span class="detail-trans-count">(${detail.related.length})</span></div>
@@ -13031,7 +13043,7 @@ function renderDetailIndividuals(annId) {
   for (const ind of linked) {
     const typeBadge = ind.individual_type === 'legal_citation' ? 'citation' : 'entity';
     const typeLabel = ind.individual_type === 'legal_citation' ? 'Citation' : 'Entity';
-    html += `<div class="ind-card" data-individual-target="${escapeAttr(ind.id)}" style="cursor:pointer">
+    html += `<div class="ind-card" role="button" tabindex="0" data-key-click data-individual-target="${escapeAttr(ind.id)}" style="cursor:pointer">
       <span class="ind-type-badge ${typeBadge}">${typeLabel}</span>
       <span class="ind-name">${escapeHtml(ind.name)}</span>
     </div>`;
@@ -14332,7 +14344,7 @@ function renderMetadata(metadata, job) {
     populated.forEach(k => grouped.add(k));
 
     html += `<div class="meta-group">`;
-    html += `<div class="meta-group-header" onclick="this.classList.toggle('collapsed');this.nextElementSibling.classList.toggle('hidden')">`;
+    html += `<div class="meta-group-header" role="button" tabindex="0" data-key-click aria-expanded="true" onclick="this.setAttribute('aria-expanded', !this.classList.toggle('collapsed'));this.nextElementSibling.classList.toggle('hidden')">`;
     html += `<span class="chevron">&#9660;</span> ${escapeHtml(groupName)} <span style="color:var(--text-dim);font-weight:400">(${populated.length})</span>`;
     html += `</div>`;
     html += `<div class="meta-group-body"><div class="meta-grid">`;
@@ -14346,7 +14358,7 @@ function renderMetadata(metadata, job) {
   const ungrouped = Object.entries(fields).filter(([k, v]) => !grouped.has(k) && !isEmpty(v) && !k.startsWith('_'));
   if (ungrouped.length > 0) {
     html += `<div class="meta-group">`;
-    html += `<div class="meta-group-header" onclick="this.classList.toggle('collapsed');this.nextElementSibling.classList.toggle('hidden')">`;
+    html += `<div class="meta-group-header" role="button" tabindex="0" data-key-click aria-expanded="true" onclick="this.setAttribute('aria-expanded', !this.classList.toggle('collapsed'));this.nextElementSibling.classList.toggle('hidden')">`;
     html += `<span class="chevron">&#9660;</span> Other <span style="color:var(--text-dim);font-weight:400">(${ungrouped.length})</span>`;
     html += `</div>`;
     html += `<div class="meta-group-body"><div class="meta-grid">`;
@@ -14412,7 +14424,7 @@ function _renderIndividualCard(ind) {
       ind.class_links.map(cl => {
         const label = cl.folio_label || '';
         const annId = cl.annotation_id || '';
-        const linkTarget = annId ? `data-annotation-target="${escapeAttr(annId)}"` : '';
+        const linkTarget = annId ? `role="button" tabindex="0" data-key-click data-annotation-target="${escapeAttr(annId)}"` : '';
         return `<span class="ind-class-chip" ${linkTarget}>${escapeHtml(label)}</span>`;
       }).join('') + '</div>';
   }
@@ -14422,7 +14434,7 @@ function _renderIndividualCard(ind) {
     extra += `<div style="font-size:10px;color:var(--text-dim)">${escapeHtml(ind.normalized_form)}</div>`;
   }
 
-  return `<div class="ind-card" data-ind-id="${escapeAttr(ind.id || '')}">
+  return `<div class="ind-card" role="button" tabindex="0" data-key-click data-ind-id="${escapeAttr(ind.id || '')}">
     <span class="ind-type-badge ${typeBadge}">${typeLabel}</span>
     <span class="ind-name">${escapeHtml(ind.name)}</span>
     <span class="ind-conf ${confTier}">${confPct}</span>
@@ -14467,7 +14479,7 @@ function renderPropertiesTab(properties) {
     const confPct = (first.confidence > 1 ? first.confidence : first.confidence * 100).toFixed(0);
     const confTier = confPct >= 80 ? 'conf-high' : confPct >= 50 ? 'conf-mid' : 'conf-low';
 
-    html += `<div class="prop-card" data-prop-id="${escapeAttr(first.id || '')}">
+    html += `<div class="prop-card" role="button" tabindex="0" data-key-click data-prop-id="${escapeAttr(first.id || '')}">
       <span class="prop-label-badge">${escapeHtml(first.source || 'match')}</span>
       <span class="prop-text">${escapeHtml(key)}</span>
       ${count > 1 ? `<span style="font-size:10px;color:var(--text-dim)">&times;${count}</span>` : ''}
@@ -16402,6 +16414,12 @@ async function loadDocTypes() {
     }
 
     tree.innerHTML = html;
+    for (const row of tree.querySelectorAll('[onclick]')) {
+      row.setAttribute('role', 'button');
+      row.tabIndex = 0;
+      row.dataset.keyClick = '';
+      row.setAttribute(row.matches('.doc-type-category') ? 'aria-expanded' : 'aria-pressed', 'false');
+    }
   } catch (e) {
     tree.innerHTML = '<p style="color:var(--text-dim)">Failed to load document types. Make sure the backend is running.</p>';
   }
@@ -16410,6 +16428,7 @@ async function loadDocTypes() {
 function toggleDocCategory(catId, category) {
   const subtypes = document.getElementById(`subtypes-${catId}`);
   const arrow = document.getElementById(`arrow-${catId}`);
+  subtypes.previousElementSibling.setAttribute('aria-expanded', !subtypes.classList.contains('open'));
 
   if (subtypes.classList.contains('open')) {
     subtypes.classList.remove('open');
@@ -16425,8 +16444,10 @@ function toggleDocCategory(catId, category) {
 }
 
 function selectDocType(el, type) {
-  document.querySelectorAll('.doc-type-subtype').forEach(s => s.classList.remove('selected'));
-  el.classList.add('selected');
+  document.querySelectorAll('.doc-type-subtype').forEach(s => {
+    s.classList.toggle('selected', s === el);
+    s.setAttribute('aria-pressed', s === el);
+  });
   selectedDocType = type;
 }
 
@@ -16904,6 +16925,13 @@ document.addEventListener('keydown', (e) => {
     showTooltip(e, e.target);
     document.querySelector('#tooltip button')?.focus();
   }
+});
+
+// Enter and Space press the controls that are not native buttons.
+document.addEventListener('keydown', event => {
+  if ((event.key !== 'Enter' && event.key !== ' ') || !event.target.matches('[data-key-click]')) return;
+  event.preventDefault();
+  event.target.click();
 });
 
 // Close modals on Escape
