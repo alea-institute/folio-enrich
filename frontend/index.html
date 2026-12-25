@@ -9027,6 +9027,8 @@ function _ensureSpanClickDelegation(container) {
     e.stopPropagation();
     kind.show(e, e.target.closest(kind.selector));
     addNestedTagSwitch(e.target, kind);
+    // A click made with the keyboard reports no detail. Take the reader to the switch.
+    if (e.detail === 0) document.querySelector('#tooltip .tooltip-kinds [aria-pressed="true"]')?.focus();
   });
   container.addEventListener('keydown', event => {
     if (event.key !== 'Enter' && event.key !== ' ') return;

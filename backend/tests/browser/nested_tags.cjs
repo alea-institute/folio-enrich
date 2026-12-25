@@ -58,4 +58,17 @@ async function singleTagHasNoSwitch(browser) {
   assert.equal(await tip(page).locator('.tooltip-kinds').count(), 0);
 }
 
-run({ conceptUnderAnIndividualCanBeRemoved, worksOnAPhone, conceptAroundAPropertyCanBeReached, singleTagHasNoSwitch });
+async function keyboardReachesTheSwitch(browser) {
+  const { page, errors } = await open(browser);
+  await page.locator('.individual-span').first().focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Individual');
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Enter');
+  assert.equal(await tip(page).locator('[data-remove-tag]').count(), 1);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.annId), 'c1');
+  assert.deepEqual(errors, []);
+}
+
+run({ conceptUnderAnIndividualCanBeRemoved, worksOnAPhone, conceptAroundAPropertyCanBeReached, singleTagHasNoSwitch, keyboardReachesTheSwitch });
