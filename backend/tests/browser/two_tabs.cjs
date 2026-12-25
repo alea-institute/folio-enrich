@@ -11,7 +11,7 @@ async function openTwo(browser) {
   const tag = id => job.result.annotations.find(item => item.id === id);
   const state = { job, tag, loads: 0 };
   const app = await openApp(browser, ({ path, method, body }) => {
-    if (path === `/enrich/${JOB_ID}`) { state.loads += 1; return { json: structuredClone(job) }; }
+    if (path === `/enrich/${JOB_ID}`) { state.loads += 1; if (state.down) return 'abort'; return { json: structuredClone(job) }; }
     if (path === '/feedback' && method === 'POST') {
       const saved = tag(body.annotation_id).feedback[0];
       tag(body.annotation_id).feedback = [{ rating: body.rating, comment: body.comment ?? saved?.comment ?? '' }];
@@ -103,4 +103,33 @@ async function openPopoverOutlastsTheOtherTab(browser) {
   await second.waitForFunction(() => _noteCache.rent === 'Not rent', null, { timeout: 4000 });
 }
 
-run({ ratingKeepsANoteThisTabNeverSaw, otherTabShowsTheEdit, openNoteOutlastsTheOtherTab, openPopoverOutlastsTheOtherTab, clearedNoteIsStillDeleted });
+// A long document's job is many megabytes, so a tab that has to wait must not keep asking.
+async function waitingTabDoesNotKeepAsking(browser) {
+  const { first, second, state } = await openTwo(browser);
+  await openTag(second, 'party');
+  await rate(second, 'up');
+  await second.keyboard.press('Escape');
+  await second.locator('#detailNotes textarea').first().focus();
+  await first.waitForFunction(() => _feedbackCache.party === 'up', null, { timeout: 4000 });
+  const loads = state.loads;
+  await rateWithNote(first, 'rent', 'down', 'Not rent');
+  await second.waitForTimeout(3000);
+  assert.equal(state.loads, loads, 'the tab asked for the job while its reader was in a note');
+  await second.evaluate(() => document.activeElement.blur());
+  await second.waitForFunction(() => _noteCache.rent === 'Not rent', null, { timeout: 4000 });
+  assert.equal(state.loads, loads + 1);
+}
+
+async function silentServerIsAskedLessOften(browser) {
+  const { first, second, state } = await openTwo(browser);
+  await openTag(first, 'rent');
+  state.down = true;
+  const loads = state.loads;
+  await rate(first, 'down');
+  await second.waitForTimeout(6000);
+  assert.ok(state.loads - loads <= 4, `asked ${state.loads - loads} times`);
+  state.down = false;
+  await second.waitForFunction(() => _feedbackCache.rent === 'down', null, { timeout: 8000 });
+}
+
+run({ waitingTabDoesNotKeepAsking, silentServerIsAskedLessOften, ratingKeepsANoteThisTabNeverSaw, otherTabShowsTheEdit, openNoteOutlastsTheOtherTab, openPopoverOutlastsTheOtherTab, clearedNoteIsStillDeleted });

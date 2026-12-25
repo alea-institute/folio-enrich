@@ -9,6 +9,7 @@ from tests.browser_support import run_browser_scenario
 @pytest.mark.parametrize("scenario", [
     "ratingKeepsANoteThisTabNeverSaw", "otherTabShowsTheEdit", "openNoteOutlastsTheOtherTab",
     "openPopoverOutlastsTheOtherTab", "clearedNoteIsStillDeleted",
+    "waitingTabDoesNotKeepAsking", "silentServerIsAskedLessOften",
 ])
 def test_two_tabs_browser(scenario):
     run_browser_scenario("two_tabs.cjs", scenario)

@@ -5222,9 +5222,11 @@ async function refreshRestoredJob(job, busy = () => false) {
 const _otherTabs = 'BroadcastChannel' in window ? new BroadcastChannel('folio-enrich-edits') : null;
 let _editedElsewhere = null;
 let _otherTabsTimer = 0;
+let _otherTabsWait = 1000;
 _otherTabs?.addEventListener('message', ({ data }) => {
   if (!data || data !== currentJobId) return;
   _editedElsewhere = data;
+  _otherTabsWait = 1000;
   followOtherTabs();
 });
 document.addEventListener('visibilitychange', followOtherTabs);
@@ -5237,15 +5239,21 @@ function followOtherTabs() {
 async function showOtherTabsEdits() {
   const jobId = _editedElsewhere;
   if (jobId !== currentJobId || currentJob?.status !== 'completed' || isReviewSet() || isDemoMode) return;
-  // The redraw closes an open popover, so wait until the reader is done with it.
-  const reading = () => document.getElementById('tooltip').classList.contains('visible');
-  if (!reading()) {
+  // The redraw closes an open popover and erases an unsaved note. Wait for the reader
+  // before asking, because a long document's job is many megabytes.
+  const busy = () => _unsavedNotes.size > 0 || document.getElementById('tooltip').classList.contains('visible')
+    || !!document.activeElement?.matches('#detailNotes textarea');
+  let wait = 1000;
+  if (!busy()) {
     _editedElsewhere = null;
-    if (await refreshRestoredJob(currentJob, reading) || jobId !== currentJobId) return;
+    if (await refreshRestoredJob(currentJob, busy) || jobId !== currentJobId) return;
     _editedElsewhere = jobId;
+    // No answer, or the reader started something else. Ask less and less often.
+    wait = _otherTabsWait;
+    _otherTabsWait = Math.min(wait * 2, 60000);
   }
   clearTimeout(_otherTabsTimer);
-  if (!document.hidden) _otherTabsTimer = setTimeout(showOtherTabsEdits, 1000);
+  if (!document.hidden) _otherTabsTimer = setTimeout(showOtherTabsEdits, wait);
 }
 
 // Keep a saved edit for a reload of this tab, and let the job's other tabs show it.
