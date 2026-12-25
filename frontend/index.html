@@ -5756,9 +5756,20 @@ async function settleReviewOnLoad(params, pending) {
   try {
     await window.__annotationAccessBootstrap;
     outcome = await cancelReviewOperation(jobId, operationId);
-  } catch {
-    reviewConnectionLost();
-    return true;
+  } catch (error) {
+    if (!error.refused) {
+      reviewConnectionLost();
+      return true;
+    }
+    // Asking again cannot change this answer, so open the job without it.
+    forgetReviewOperation();
+    closeReviewSave();
+    const loaded = await loadJobForTransition(params);
+    if (loaded && isReviewSet()) {
+      if (currentJob.review_capability.enabled) setReviewQueueNotice(REVIEW_CHANGE_UNKNOWN, !canWriteCurrentJob());
+      else showDemoToast(REVIEW_CHANGE_UNKNOWN);
+    }
+    return loaded;
   }
   forgetReviewOperation();
   if (new URL(location.href).searchParams.get('job') !== jobId) {
@@ -9118,6 +9129,7 @@ for (const dialog of [reviewSaveDialog, reviewNoteDialog]) {
 for (const type of ['click', 'change', 'input', 'keydown', 'submit']) {
   document.addEventListener(type, event => {
     if (reviewBusy() && (isReviewSet() || reviewSaveDialog.open || reviewSnapshotRecovery)
+        && event.key !== 'Tab'  // moving focus changes nothing, and it reaches Cancel export
         && event.target.id !== 'reviewRefresh'
         && !(reviewExports && event.target.id === 'reviewExportCancel')
         && !reviewSaveDialog.contains(event.target) && !reviewNoteDialog.contains(event.target)) {
@@ -9370,10 +9382,13 @@ function exportReviewVerdicts() {
 
 document.getElementById('reviewExportButton').addEventListener('click', exportReviewVerdicts);
 document.getElementById('reviewExportCancel').addEventListener('click', () => {
+  const opener = reviewExports?.opener;
   reviewExports?.abort('Export cancelled');
+  opener?.focus();  // this button is now hidden
 });
 
 const REVIEW_ACCESS_REQUIRED = 'Annotation access is required to save review changes.';
+const REVIEW_CHANGE_UNKNOWN = 'Your last change may not be saved. Check that tag again.';
 const REVIEW_SETS_OFF = 'Review sets are turned off';
 const REVIEW_REQUEST_TIMEOUT_MS = 10000;
 
@@ -9462,7 +9477,10 @@ async function cancelReviewOperation(jobId, operationId) {
     `${API}/enrich/${encodeURIComponent(jobId)}/review-operations/${encodeURIComponent(operationId)}/cancel`,
     reviewRequest({ method: 'POST' }),
   );
-  if (!response.ok) throw new Error();
+  if (!response.ok) {
+    const refused = response.status >= 400 && response.status < 500 && ![408, 429].includes(response.status);
+    throw Object.assign(new Error(), { refused });
+  }
   const settlement = await response.json();
   if (settlement.outcome !== 'cancelled' && settlement.outcome !== 'committed') throw new Error();
   return settlement;
@@ -15626,6 +15644,7 @@ async function downloadExport(path, filename, verdict = false) {
     const url = new URL(path, location.href);
     url.searchParams.set('revision', job.review_export_revision ?? 0);
     path = url.href;
+    controller.opener = document.activeElement;
     reviewExports = controller;
     deadline = setTimeout(() => controller.abort('Export timed out'), REVIEW_EXPORT_TIMEOUT_MS);
     signal.addEventListener('abort', () => {
