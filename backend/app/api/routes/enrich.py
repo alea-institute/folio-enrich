@@ -223,7 +223,8 @@ async def extract_text(req: ExtractRequest) -> dict:
     fmt = req.format or detect_format(req.filename, req.content).value
     doc = DocumentInput(content=req.content, format=fmt, filename=req.filename)
     try:
-        text = ingest(doc)
+        # Reading a large PDF takes seconds of CPU, so keep it off the event loop.
+        text = await asyncio.to_thread(ingest, doc)
     except Exception as exc:  # noqa: BLE001 — surface a clean error to the UI
         logger.warning("Text extraction failed for %s", req.filename, exc_info=True)
         raise HTTPException(status_code=422, detail=f"Could not extract text: {exc}") from exc
