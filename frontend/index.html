@@ -4077,7 +4077,7 @@
       <div class="input-notice" id="inputNotice" role="status"></div>
 
       <!-- Text input -->
-      <textarea id="docInput" placeholder="Paste your legal document text here..."></textarea>
+      <textarea id="docInput" aria-label="Document text" placeholder="Paste your legal document text here..."></textarea>
 
       <!-- Sample documents -->
       <div class="demo-toggle-bar">
@@ -4644,7 +4644,7 @@
           <input type="checkbox" id="folioModalAutoCheck" onchange="saveFolioAutoSettings()">
           Auto-check every
         </label>
-        <input type="number" id="folioModalInterval" min="1" max="168" value="24" onchange="saveFolioAutoSettings()">
+        <input type="number" id="folioModalInterval" aria-label="Hours between checks" min="1" max="168" value="24" onchange="saveFolioAutoSettings()">
         <span>hours</span>
       </div>
 
@@ -4696,7 +4696,7 @@
     </div>
     <div class="form-group" style="margin-top:12px">
       <label>Jurisdiction (optional)</label>
-      <select id="synJurisdiction">
+      <select id="synJurisdiction" aria-label="Jurisdiction">
         <option value="Federal">US Federal</option>
         <option value="New York">New York</option>
         <option value="California">California</option>
@@ -5278,11 +5278,13 @@ function updateThemeToggle(theme) {
   const nextIdx = (THEME_CYCLE.indexOf(theme) + 1) % THEME_CYCLE.length;
   btn.textContent = THEME_ICONS[theme];
   btn.title = `Theme: ${THEME_LABELS[theme]} (click for ${THEME_LABELS[THEME_CYCLE[nextIdx]]})`;
+  btn.setAttribute('aria-label', btn.title);
 }
 
 function updateThemeSwatches(theme) {
   document.querySelectorAll('.theme-swatch').forEach(s => {
     s.classList.toggle('active', s.dataset.themeValue === theme);
+    s.setAttribute('aria-pressed', s.dataset.themeValue === theme);
   });
 }
 
@@ -6764,19 +6766,19 @@ function populateSettingsCards() {
     const escapedName = escapeAttr(name);
     html += `<div class="provider-card${isActive ? ' active' : ''}" id="providerCard_${escapedName}">
       <div class="provider-card-header">
-        <input type="radio" name="settingsActiveProvider" value="${escapedName}"${isActive ? ' checked' : ''}>
+        <input type="radio" name="settingsActiveProvider" aria-label="Use ${displayName}" value="${escapedName}"${isActive ? ' checked' : ''}>
         <span class="provider-name">${displayName}</span>
         <button type="button" class="btn-test-card" onclick="testSettingsProvider('${escapedName}')">Test</button>
         <span class="test-status" id="settingsTestStatus_${escapedName}"></span>
       </div>
       <div class="provider-card-field">
         <span class="field-label">Key</span>
-        <input type="password" id="settingsKey_${escapedName}" placeholder="${meta.api_key_set ? 'Key saved — enter new to replace' : 'API key for ' + displayName}"${meta.api_key_set ? ' data-key-saved="true"' : ''}>
+        <input type="password" id="settingsKey_${escapedName}" aria-label="${displayName} key" placeholder="${meta.api_key_set ? 'Key saved — enter new to replace' : 'API key for ' + displayName}"${meta.api_key_set ? ' data-key-saved="true"' : ''}>
       </div>
       <div class="provider-card-field">
         <span class="field-label">Model</span>
-        <select id="settingsModel_${escapedName}" onchange="updateSettingsCost('${escapedName}')"></select>
-        <button type="button" class="btn-refresh" onclick="refreshSettingsModels('${escapedName}')" title="Refresh model list from API">&#8635;</button>
+        <select id="settingsModel_${escapedName}" aria-label="${displayName} model" onchange="updateSettingsCost('${escapedName}')"></select>
+        <button type="button" class="btn-refresh" onclick="refreshSettingsModels('${escapedName}')" title="Refresh model list from API" aria-label="Refresh ${displayName} models">&#8635;</button>
       </div>
       <div class="provider-card-cost" id="settingsCost_${escapedName}"></div>
     </div>`;
@@ -7488,17 +7490,17 @@ async function populateOllamaSettings() {
       tierHtml = `
         <div class="ollama-tier-row">
           <span class="ollama-tier-label">Simple</span>
-          <input class="ollama-tier-model" id="ollamaTierSimple" value="${escapeAttr(settingsData.ollama_model_simple || 'qwen3:4b')}"${tierLock}>
+          <input class="ollama-tier-model" id="ollamaTierSimple" aria-label="Simple tasks model" value="${escapeAttr(settingsData.ollama_model_simple || 'qwen3:4b')}"${tierLock}>
           <span class="ollama-tier-tasks">${tiers.simple.join(', ')}</span>
         </div>
         <div class="ollama-tier-row">
           <span class="ollama-tier-label">Medium</span>
-          <input class="ollama-tier-model" id="ollamaTierMedium" value="${escapeAttr(settingsData.ollama_model_medium || 'qwen3:8b')}"${tierLock}>
+          <input class="ollama-tier-model" id="ollamaTierMedium" aria-label="Medium tasks model" value="${escapeAttr(settingsData.ollama_model_medium || 'qwen3:8b')}"${tierLock}>
           <span class="ollama-tier-tasks">${tiers.medium.join(', ')}</span>
         </div>
         <div class="ollama-tier-row">
           <span class="ollama-tier-label">Complex</span>
-          <input class="ollama-tier-model" id="ollamaTierComplex" value="${escapeAttr(settingsData.ollama_model_complex || 'qwen3:14b')}"${tierLock}>
+          <input class="ollama-tier-model" id="ollamaTierComplex" aria-label="Complex tasks model" value="${escapeAttr(settingsData.ollama_model_complex || 'qwen3:14b')}"${tierLock}>
           <span class="ollama-tier-tasks">${tiers.complex.join(', ')}</span>
         </div>`;
     }
@@ -10122,8 +10124,8 @@ function showTooltip(event, el) {
       <span class="tooltip-conf-num ${confTier}">${confPct.toFixed(0)}%</span>
       <div class="tooltip-feedback" data-ann-id="${escapeAttr(annId)}">
         <div class="tooltip-feedback-row">
-          <button class="tooltip-feedback-btn${existingRating === 'up' ? ' active-up' : ''}" data-rating="up" onclick="submitFeedback(this, 'up')">${_thumbUpIcon}</button>
-          <button class="tooltip-feedback-btn${existingRating === 'down' ? ' active-down' : ''}" data-rating="down" onclick="submitFeedback(this, 'down')">${_thumbDownIcon}</button>
+          <button class="tooltip-feedback-btn${existingRating === 'up' ? ' active-up' : ''}" aria-label="Thumbs up" title="Thumbs up" aria-pressed="${existingRating === 'up'}" data-rating="up" onclick="submitFeedback(this, 'up')">${_thumbUpIcon}</button>
+          <button class="tooltip-feedback-btn${existingRating === 'down' ? ' active-down' : ''}" aria-label="Thumbs down" title="Thumbs down" aria-pressed="${existingRating === 'down'}" data-rating="down" onclick="submitFeedback(this, 'down')">${_thumbDownIcon}</button>
         </div>
       </div>
       <button class="tooltip-dismiss-icon" onclick="closeTagPopover()" title="Close" aria-label="Close">&times;</button>
@@ -10135,7 +10137,7 @@ function showTooltip(event, el) {
       ${bulkRemoveBtn}
     </div>
     <div class="tooltip-note-slide${noteOpen}" id="tooltipNoteSlide">
-      <div><textarea id="tooltipNoteInput" data-ann-id="${escapeAttr(annId)}" rows="1" placeholder="Add a note\u2026" onblur="syncTooltipNote(this)">${escapeHtml(existingNote)}</textarea></div>
+      <div><textarea id="tooltipNoteInput" aria-label="Note" data-ann-id="${escapeAttr(annId)}" rows="1" placeholder="Add a note\u2026" onblur="syncTooltipNote(this)">${escapeHtml(existingNote)}</textarea></div>
     </div>
   `;
 
@@ -10288,8 +10290,8 @@ function _showMultiBranchOverlay(tooltip, el, annIds) {
         <div class="multi-pill-action-row">
           <span class="multi-pill-conf ${aConfTier}">${aConf.toFixed(0)}%</span>
           <div class="multi-pill-actions">
-            <button class="tooltip-feedback-btn${existingRating === 'up' ? ' active-up' : ''}" onclick="submitFeedback(this, 'up')" data-rating="up" data-ann-id="${escapeAttr(aid)}">${_thumbUpIcon}</button>
-            <button class="tooltip-feedback-btn${existingRating === 'down' ? ' active-down' : ''}" onclick="submitFeedback(this, 'down')" data-rating="down" data-ann-id="${escapeAttr(aid)}">${_thumbDownIcon}</button>
+            <button class="tooltip-feedback-btn${existingRating === 'up' ? ' active-up' : ''}" aria-label="Thumbs up" title="Thumbs up" aria-pressed="${existingRating === 'up'}" onclick="submitFeedback(this, 'up')" data-rating="up" data-ann-id="${escapeAttr(aid)}">${_thumbUpIcon}</button>
+            <button class="tooltip-feedback-btn${existingRating === 'down' ? ' active-down' : ''}" aria-label="Thumbs down" title="Thumbs down" aria-pressed="${existingRating === 'down'}" onclick="submitFeedback(this, 'down')" data-rating="down" data-ann-id="${escapeAttr(aid)}">${_thumbDownIcon}</button>
             ${aData.state === 'rejected' || _dismissedCache[aid]
               ? `<button class="multi-pill-dismiss" data-restore-tag="${escapeAttr(aid)}">Restore tag</button>`
               : `<button class="multi-pill-dismiss" data-remove-tag="${escapeAttr(aid)}" title="Remove this branch">Remove tag</button>`}
@@ -10670,6 +10672,7 @@ async function submitFeedback(btn, rating) {
   const showRating = value => feedbackDiv.querySelectorAll('.tooltip-feedback-btn').forEach(b => {
     b.classList.toggle('active-up', value === 'up' && b.dataset.rating === 'up');
     b.classList.toggle('active-down', value === 'down' && b.dataset.rating === 'down');
+    b.setAttribute('aria-pressed', value === b.dataset.rating);
   });
   showRating(rating);
   _feedbackCache[annId] = rating;
@@ -13097,7 +13100,7 @@ function renderDetailNotes(iriHash, annId) {
 
   let html = '<div class="detail-section-title">Notes</div>';
   html += '<div class="detail-notes-label">Concept notes (persisted locally)</div>';
-  html += `<textarea class="detail-notes-textarea" id="detailConceptNote" placeholder="Add notes about this concept..."${review && job.reimport_required ? ' readonly' : ''}>${escapeHtml(existingNote)}</textarea>`;
+  html += `<textarea class="detail-notes-textarea" id="detailConceptNote" aria-label="Concept notes" placeholder="Add notes about this concept..."${review && job.reimport_required ? ' readonly' : ''}>${escapeHtml(existingNote)}</textarea>`;
 
   if (annId && (!review || expected)) {
     html += '<div class="detail-notes-label" style="margin-top:8px">Annotation feedback note</div>';
@@ -13108,7 +13111,7 @@ function renderDetailNotes(iriHash, annId) {
         <button type="button" class="secondary small" data-feedback-rating="down" aria-pressed="${rating === 'down'}">Thumbs down</button>
       </div>`;
     }
-    html += `<textarea class="detail-notes-textarea" id="detailFeedbackNote" placeholder="Annotation feedback note..."
+    html += `<textarea class="detail-notes-textarea" id="detailFeedbackNote" aria-label="Annotation feedback note" placeholder="Annotation feedback note..."
       style="min-height:40px"${writable && (!draft || sameCandidate) ? '' : ' readonly'}>${escapeHtml(draft && sameCandidate ? draft.value : feedbackNote)}</textarea>`;
     if (expected && writable) {
       if (sameCandidate && draft && draft.noteVersion !== (reviewFeedback?.note_version ?? 0)) {
