@@ -14,6 +14,12 @@ NO_POSIX_LOCKS = """
 import os, sys
 sys.modules["fcntl"] = None
 del os.O_DIRECTORY
+posix_rename = os.rename
+def rename(source, target, **kwargs):  # Windows refuses to overwrite; replace() does not.
+    if os.path.exists(target):
+        raise FileExistsError(17, "Cannot create a file when that file already exists", target)
+    posix_rename(source, target, **kwargs)
+os.rename = rename
 """
 STORE_A_JOB = """
 import asyncio, sys
@@ -36,6 +42,10 @@ assert asyncio.run(store.load(job.id)).input.content == text
 notes = FeedbackStore(folder / "notes")
 notes.save_entry(FeedbackEntry(id="n", job_id="j", annotation_id="a", rating="up", comment=text, created_at="2026"))
 assert notes.find_entry("j", "a").comment == text
+
+notes.save_entry(FeedbackEntry(id="n", job_id="j", annotation_id="a", rating="down", comment="", created_at="2026"))
+assert (notes.find_entry("j", "a").rating, notes.find_entry("j", "a").comment) == ("down", "")
+assert [path.name for path in (folder / "notes").iterdir()] == ["n.json"]
 """
 
 

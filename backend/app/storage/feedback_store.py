@@ -30,7 +30,7 @@ class FeedbackStore:
         try:
             with open(fd, "w", encoding="utf-8") as f:
                 f.write(data)
-            Path(tmp_path).rename(path)
+            Path(tmp_path).replace(path)  # rename() fails on Windows if the file exists
         except BaseException:
             Path(tmp_path).unlink(missing_ok=True)
             raise
