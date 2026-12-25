@@ -422,6 +422,7 @@ def _document_read_error(stage_name: str, err: Exception) -> RuntimeError:
     """A job error a user can act on, for a failed ingestion/normalization stage."""
     detail = str(err) or type(err).__name__
     if stage_name == "ingestion":
+        detail = detail.removeprefix("Could not read the Word document: ").rstrip(".")
         return RuntimeError(
             f"Could not read the document: {detail}. Check that the file "
             "matches its extension, or paste the text as plain text."
