@@ -14,6 +14,10 @@ from app.services.ingestion.html_ingestor import extract_html_text
 # Headers carried into the document text, in reading order.
 KEPT_HEADERS = ("From", "To", "Cc", "Bcc", "Subject", "Date")
 
+# A part's opening line: the boundary that the message's own header got wrong.
+_PART_START = re.compile(rb'^--([^\r\n"\\]{1,70}?)[ \t]*\r?\n(?=Content-)', re.MULTILINE | re.IGNORECASE)
+_HTML_START = re.compile(r"\s*<(?:!doctype|html|body|div|p|table)\b", re.IGNORECASE)
+
 
 class EmailIngestor(IngestorBase):
     """Extract plain text from EML and MSG email files."""
@@ -56,6 +60,25 @@ class EmailIngestor(IngestorBase):
             if body.get_content_type() == "text/html":
                 body_content = extract_html_text(body_content)
             parts.append(body_content)
+        elif msg.get_content_maintype() == "multipart" and isinstance(msg.get_payload(), str):
+            # A multipart message whose boundary is missing or wrong has no
+            # parts. Take everything after the headers, from the source, because
+            # the parser has already replaced any accented bytes.
+            source = content.encode("utf-8", "replace") if raw_eml is None else raw_eml
+            rest = re.split(rb"\r?\n\r?\n", source, maxsplit=1)[-1]
+            opening = _PART_START.search(rest)
+            if opening:
+                # Read the parts, or their headers and encoded files would be text.
+                header = b'Content-Type: multipart/mixed; boundary="' + opening[1] + b'"\n\n'
+                inner = email.message_from_bytes(header + rest, policy=email.policy.default)
+                part = inner.get_body(preferencelist=("plain", "html"))
+                text = "" if part is None else _body_text(part)
+                is_html = part is not None and part.get_content_type() == "text/html"
+            else:
+                text = _decode_unlabeled(rest)
+                is_html = _HTML_START.match(text)
+            if text.strip():
+                parts.append(extract_html_text(text) if is_html else text)
 
         return "\n".join(parts)
 
