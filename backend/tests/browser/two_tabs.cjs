@@ -93,4 +93,14 @@ async function clearedNoteIsStillDeleted(browser) {
   assert.equal(state.tag('party').feedback[0].comment, '');
 }
 
-run({ ratingKeepsANoteThisTabNeverSaw, otherTabShowsTheEdit, openNoteOutlastsTheOtherTab, clearedNoteIsStillDeleted });
+async function openPopoverOutlastsTheOtherTab(browser) {
+  const { first, second } = await openTwo(browser);
+  await openTag(second, 'party');
+  await rateWithNote(first, 'rent', 'down', 'Not rent');
+  await second.waitForTimeout(700);
+  assert.ok(await second.locator('#tooltip.visible').count(), 'the other tab closed the popover');
+  await second.keyboard.press('Escape');
+  await second.waitForFunction(() => _noteCache.rent === 'Not rent', null, { timeout: 4000 });
+}
+
+run({ ratingKeepsANoteThisTabNeverSaw, otherTabShowsTheEdit, openNoteOutlastsTheOtherTab, openPopoverOutlastsTheOtherTab, clearedNoteIsStillDeleted });

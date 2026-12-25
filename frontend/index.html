@@ -5203,7 +5203,7 @@ function reviewedState(result) {
 }
 
 // This tab's copy shows at once, but another tab may have changed the job since.
-async function refreshRestoredJob(job) {
+async function refreshRestoredJob(job, busy = () => false) {
   const restored = reviewedState(job.result);
   const latest = await fetchJob(job.id);
   if (currentJob !== job || latest?.status !== 'completed' || latest.review_set) return false;
@@ -5211,7 +5211,7 @@ async function refreshRestoredJob(job) {
   if (reviewedState(job.result) !== restored) return false;
   if (reviewedState(latest.result) === restored) return true;
   // So is a note the server has not saved. The redraw would erase it, so the next reload asks again.
-  if (_unsavedNotes.size || document.activeElement?.matches('#tooltip textarea, #detailNotes textarea')) return false;
+  if (_unsavedNotes.size || document.activeElement?.matches('#tooltip textarea, #detailNotes textarea') || busy()) return false;
   updateReviewedTag(job, null, null, false, latest.result);
   cacheState();
   return true;
@@ -5231,14 +5231,21 @@ document.addEventListener('visibilitychange', followOtherTabs);
 
 function followOtherTabs() {
   clearTimeout(_otherTabsTimer);
-  if (!_editedElsewhere || document.hidden) return;
-  _otherTabsTimer = setTimeout(async () => {
-    const jobId = _editedElsewhere;
-    if (jobId !== currentJobId || currentJob?.status !== 'completed' || isReviewSet() || isDemoMode) return;
+  if (_editedElsewhere && !document.hidden) _otherTabsTimer = setTimeout(showOtherTabsEdits, 200);
+}
+
+async function showOtherTabsEdits() {
+  const jobId = _editedElsewhere;
+  if (jobId !== currentJobId || currentJob?.status !== 'completed' || isReviewSet() || isDemoMode) return;
+  // The redraw closes an open popover, so wait until the reader is done with it.
+  const reading = () => document.getElementById('tooltip').classList.contains('visible');
+  if (!reading()) {
     _editedElsewhere = null;
-    // An edit or an open note here comes first. Ask again after it is saved.
-    if (!await refreshRestoredJob(currentJob) && jobId === currentJobId) _editedElsewhere = jobId;
-  }, 200);
+    if (await refreshRestoredJob(currentJob, reading) || jobId !== currentJobId) return;
+    _editedElsewhere = jobId;
+  }
+  clearTimeout(_otherTabsTimer);
+  if (!document.hidden) _otherTabsTimer = setTimeout(showOtherTabsEdits, 1000);
 }
 
 // Keep a saved edit for a reload of this tab, and let the job's other tabs show it.
