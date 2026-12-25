@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -203,3 +204,19 @@ async def test_a_choice_made_mid_run_does_not_undo_the_pipelines_last_save(store
     assert finished
     assert saved.status == JobStatus.COMPLETED
     assert saved.post_job.review == "skipped"
+
+
+async def test_busy_stages_do_not_delay_an_edit(client, store, job):
+    """Stages run in asyncio's pool, which holds few threads on a small server."""
+    pool = ThreadPoolExecutor(max_workers=1)
+    asyncio.get_running_loop().set_default_executor(pool)
+    release = threading.Event()
+    stage = asyncio.create_task(asyncio.to_thread(release.wait, 20))
+    try:
+        await asyncio.sleep(0.05)
+        reply = await asyncio.wait_for(client.post(f"/enrich/{job.id}/annotations/a/reject"), 5)
+        assert reply.json()["status"] == "rejected"
+        assert not stage.done()
+    finally:
+        release.set()
+        await stage

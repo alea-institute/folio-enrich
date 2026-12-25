@@ -8,6 +8,7 @@ import re
 import tempfile
 from _thread import LockType
 from collections.abc import AsyncIterator, Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -94,12 +95,21 @@ def _thread_lock(path: Path, locks: WeakValueDictionary[Path, LockType] = _JOB_L
         return lock
 
 
+# Pipeline stages can fill asyncio's own pool for seconds, and a click must not wait
+# for one of them to end.
+_JOB_THREADS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="job-file")
+
+
+def _in_job_thread(work: Callable[..., T], *args) -> asyncio.Future[T]:
+    return asyncio.get_running_loop().run_in_executor(_JOB_THREADS, work, *args)
+
+
 async def _finish_in_thread(work: Callable[..., T], *args) -> T:
     """Run *work* in a worker thread, and wait for its end even when cancelled.
 
     Otherwise the next writer could start while this one still writes.
     """
-    running = asyncio.ensure_future(asyncio.to_thread(work, *args))
+    running = _in_job_thread(work, *args)
     try:
         return await asyncio.shield(running)
     except asyncio.CancelledError:
@@ -324,7 +334,7 @@ class JobStore:
 
         Do not save it: another request can change the job in the meantime.
         """
-        return await asyncio.to_thread(self._read_job, self._job_path(job_id))
+        return await _in_job_thread(self._read_job, self._job_path(job_id))
 
     def exists(self, job_id: UUID) -> bool:
         return self._job_path(job_id).exists()
@@ -341,7 +351,7 @@ class JobStore:
             return None
         snapshot = _SNAPSHOTS.get(path)
         if snapshot is None or snapshot.stamp != stamp:
-            snapshot = await asyncio.to_thread(self._parse_snapshot, path)
+            snapshot = await _in_job_thread(self._parse_snapshot, path)
         return snapshot
 
     def _parse_snapshot(self, path: Path) -> JobSnapshot | None:
