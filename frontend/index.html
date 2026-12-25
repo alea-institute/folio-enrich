@@ -6208,7 +6208,13 @@ async function init() {
   // to genuine user typing.
   const docInputEl = document.getElementById('docInput');
   if (docInputEl) {
+    // Text that replaces the whole document did not come from the uploaded file.
+    docInputEl.addEventListener('beforeinput', () => {
+      const { value, selectionStart, selectionEnd } = docInputEl;
+      if (value && !value.slice(0, selectionStart).trim() && !value.slice(selectionEnd).trim()) uploadedFilename = null;
+    });
     docInputEl.addEventListener('input', () => {
+      if (!docInputEl.value.trim()) uploadedFilename = null;
       if (!_upload) setInputNotice('');
       if (isDemoMode) {
         exitDemoMode({ clearResults: true });
