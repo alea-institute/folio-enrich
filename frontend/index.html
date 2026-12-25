@@ -2062,6 +2062,8 @@
     animation: toast-in 0.25s ease-out;
   }
   .undo-toast.toast-out { animation: toast-out 0.2s ease-in forwards; }
+  /* Badges follow one another without spaces, so each must be able to start a line. */
+  .triple-item span[title] { display: inline-block; }
   .undo-toast button {
     background: none; border: 1px solid color-mix(in srgb, currentColor 50%, transparent); color: inherit;
     padding: 3px 10px; border-radius: 4px; cursor: pointer; font-size: 12px;
