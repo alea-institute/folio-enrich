@@ -769,6 +769,8 @@ with **no paid API calls** and is fully reproducible.
 ```bash
 cd backend
 .venv/bin/python -m eval.runner            # flag OFF vs ON, precision/recall/F1 + flip recommendation
+.venv/bin/python -m eval.runner --check    # exit 2 if any gold entry does worse than the committed baseline
+.venv/bin/python -m eval.runner --update-baseline   # accept the current outcomes as the baseline
 .venv/bin/python -m eval.curate            # seed/refresh the gold set from demos (FOLIO-label oracle)
 .venv/bin/python -m eval.estimate_spend --queue   # queue the full-mode (LLM) cost estimate to QA
 .venv/bin/python -m pytest tests/test_ner_eval_harness.py -m eval -v   # CI-invokable eval tier
@@ -778,11 +780,13 @@ cd backend
   format and how to extend it). Human-verifiable span→concept labels; `deterministic`
   and `human` entries are scored, `needs_review` borderline cases await verification.
 - **CI:** the separate [NER eval workflow](.github/workflows/eval.yml) runs on
-  pushes and pull requests touching `backend/eval/**` or
-  `backend/tests/test_ner_eval_harness.py`, pushes changing the workflow itself,
-  manual dispatch, and Mondays at 06:00 UTC. Every triggered run executes both
-  the fast unit tier and deterministic eval tier, generates the comparison
-  report, and uploads it. The fast unit tier also belongs to the default backend
+  pushes and pull requests touching `backend/eval/**`,
+  `backend/tests/test_ner_eval_harness.py`, or the workflow itself; on pull
+  requests touching `backend/app/pipeline/**`, `backend/app/services/**`, or
+  `backend/uv.lock`; on manual dispatch; and on Mondays at 06:00 UTC. Every
+  triggered run executes both the fast unit tier and deterministic eval tier,
+  fails if any gold entry does worse than `eval/baselines/ner_deterministic.json`,
+  and uploads the comparison report. The fast unit tier also belongs to the default backend
   suite above; the `eval` tier does not.
 - **Design:** `docs/plans/2026-07-07-001-ner-eval-harness-plan.md`; latest run + borderline
   cases in the evidence pack `docs/evidence/ner-eval/pack.html` (indexed in `EVIDENCE.md`).
