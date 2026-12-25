@@ -15,6 +15,7 @@ from app.services.folio.branch_config import (
 from app.config import settings
 from app.services.folio.resolver import ConceptResolver
 from app.services.matching.casefold import lower_same_length
+from app.services.matching.linewrap import join_wrapped_lines
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +144,7 @@ class ResolutionStage(PipelineStage):
         Falls back to the concept text itself when the mention isn't found in the
         document (e.g. normalization altered casing/whitespace).
         """
-        idx = lower_same_length(full_text).find(lower_same_length(concept_text))
+        idx = lower_same_length(join_wrapped_lines(full_text)).find(lower_same_length(concept_text))
         if idx < 0:
             return concept_text
         start = max(0, full_text.rfind(".", 0, idx) + 1)

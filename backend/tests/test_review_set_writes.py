@@ -686,7 +686,7 @@ def _concurrent_review_process(base_dir, action, payload, entering, read_started
         reads += 1
         if reads == 2:  # First read authorizes, the second is inside the transaction.
             read_started.set()
-            if release is not None and not release.wait(30):
+            if release is not None and not release.wait(90):
                 raise AssertionError("Timed out holding the transaction")
         return job
 
@@ -707,6 +707,9 @@ def _concurrent_review_process(base_dir, action, payload, entering, read_started
     asyncio.run(submit())
 
 
+# Each process imports the whole app first, which takes long on a busy machine. The
+# waits below only bound a failure; they end as soon as the event is set.
+@pytest.mark.timeout(150)
 async def test_overlapping_verdict_writes_are_atomic_across_processes(seeded_reviews, client):
     from multiprocessing import get_context
 
@@ -726,9 +729,9 @@ async def test_overlapping_verdict_writes_are_atomic_across_processes(seeded_rev
     ]
     workers[0].start()
     try:
-        assert first_read.wait(10)
+        assert first_read.wait(60)
         workers[1].start()
-        assert second_entering.wait(15)
+        assert second_entering.wait(60)
         blocked = not second_read.wait(0.5)
     finally:
         release.set()
@@ -1296,6 +1299,7 @@ async def test_review_brat_download_is_plain_text_standoff(seeded_reviews, clien
 
 
 async def test_ordinary_excel_bytes_match_legacy_inference(seeded_reviews, client, monkeypatch):
+    from openpyxl.packaging import core as workbook_properties
     from openpyxl.writer import excel as workbook_writer
 
     class FixedDatetime(datetime):
@@ -1303,10 +1307,12 @@ async def test_ordinary_excel_bytes_match_legacy_inference(seeded_reviews, clien
         def now(cls, tz=None):
             return cls(2026, 1, 1, tzinfo=tz)
 
-    # Fix the workbook modification time and the ZIP entry timestamps for both writes.
-    monkeypatch.setattr(workbook_writer, "datetime", SimpleNamespace(
-        datetime=FixedDatetime, timezone=workbook_writer.datetime.timezone,
-    ))
+    # Fix every timestamp in the file for both writes: the workbook's creation
+    # and modification times, and the ZIP entries' times.
+    for module in (workbook_properties, workbook_writer):
+        monkeypatch.setattr(module, "datetime", SimpleNamespace(
+            datetime=FixedDatetime, timezone=module.datetime.timezone,
+        ))
     monkeypatch.setattr(zipfile, "time", SimpleNamespace(
         time=time.time, localtime=lambda *_: time.struct_time((2026, 1, 1, 0, 0, 0, 3, 1, 0)),
     ))
