@@ -53,7 +53,7 @@ def test_domain_and_range():
     prop = PropertyAnnotation(id="p1", property_text="sued", folio_label="sued", span=SPAN,
                               domain_iris=["https://x/Party"], range_iris=["https://x/Party", "https://x/Court"])
     job = make_job(text="Smith sued.", properties=[prop])
-    job.result.triples = [SPOTriple(subject="Smith", predicate="sued", object="Jones", object_links=[
+    job.result.triples = [SPOTriple(subject="Smith", predicate="sued", object="Jones", sentence="Smith sued.", object_links=[
         TripleLink(entity_type="concept", folio_iri="https://x/Party", folio_label="Party")])]
     nodes, links = _read(job)
     assert {("prop_p1", "https://x/Party", "HAS_DOMAIN"), ("prop_p1", "https://x/Party", "HAS_RANGE"),
