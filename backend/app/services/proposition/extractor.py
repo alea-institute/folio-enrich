@@ -7,6 +7,7 @@ import re
 from folio_propositions import ActorRef, AdjudicatorRef, CitationEdge, Proposition
 
 from app.models.job import Job
+from app.services.matching.phrase import contains_phrase
 from app.services.nlp.spacy_singleton import get_spacy_nlp
 from app.services.proposition.lexicon import (
     ASSERTION_FRAMES,
@@ -324,7 +325,7 @@ class PropositionExtractor:
         sentence_lower = sentence.text.lower()
         for individual in job.result.individuals:
             mention = individual.mention_text.strip()
-            if mention and mention.lower() in sentence_lower:
+            if contains_phrase(sentence_lower, mention.lower()):
                 edges.append(CitationEdge(
                     edge_type="cites",
                     authority_individual_id=individual.id,

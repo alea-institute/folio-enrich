@@ -7,11 +7,65 @@ and Properties. Also writes backward-compatible metadata["spo_triples"].
 
 from __future__ import annotations
 
+import re
+from collections import defaultdict
+from collections.abc import Iterable
 from datetime import datetime, timezone
 
-from app.models.annotation import TripleLink
+from app.models.annotation import (
+    Individual,
+    PropertyAnnotation,
+    Span,
+    SPOTriple,
+    TripleLink,
+)
 from app.models.job import Job
 from app.pipeline.stages.base import PipelineStage
+from app.services.matching.phrase import contains_phrase
+
+_WORD = re.compile(r"\w+")
+_BUCKET_CHARS = 256
+
+
+class _SpanIndex:
+    """Finds the items whose spans overlap a query span, in their input order."""
+
+    def __init__(self, items: Iterable) -> None:
+        self._items = list(items)
+        self._buckets: dict[int, list[int]] = defaultdict(list)
+        for i, item in enumerate(self._items):
+            for bucket in self._range(item.span):
+                self._buckets[bucket].append(i)
+
+    @staticmethod
+    def _range(span: Span) -> range:
+        return range(span.start // _BUCKET_CHARS, span.end // _BUCKET_CHARS + 1)
+
+    def overlapping(self, span: Span) -> list:
+        near = {i for bucket in self._range(span) for i in self._buckets.get(bucket, ())}
+        return [
+            item for item in (self._items[i] for i in sorted(near))
+            if item.span.start < span.end and span.start < item.span.end
+        ]
+
+
+class _MentionIndex:
+    """Finds the individuals whose mention appears in a phrase as whole words."""
+
+    def __init__(self, individuals: list[Individual]) -> None:
+        self._mentions = [(ind, ind.mention_text.strip().lower()) for ind in individuals]
+        self._by_first_word: dict[str, list[int]] = defaultdict(list)
+        for i, (_, mention) in enumerate(self._mentions):
+            if word := _WORD.search(mention):
+                self._by_first_word[word[0]].append(i)
+
+    def named_in(self, phrase: str) -> list[Individual]:
+        text = phrase.lower()
+        near = {i for word in set(_WORD.findall(text)) for i in self._by_first_word.get(word, ())}
+        return [
+            ind for ind, mention in (self._mentions[i] for i in sorted(near))
+            if contains_phrase(text, mention)
+        ]
 
 
 class TripleEnrichmentStage(PipelineStage):
@@ -23,13 +77,16 @@ class TripleEnrichmentStage(PipelineStage):
         if not job.result.triples:
             return job
 
+        mentions = _MentionIndex(job.result.individuals)
+        concepts = _SpanIndex(
+            ann for ann in job.result.annotations if ann.state != "rejected" and ann.concepts
+        )
+        properties = _SpanIndex(job.result.properties)
+
         for triple in job.result.triples:
-            # Link subject/object to Individuals
-            self._link_individuals(triple, job)
-            # Link subject/object to Concept annotations
-            self._link_concepts(triple, job)
-            # Link predicate to Properties
-            self._link_properties(triple, job)
+            self._link_individuals(triple, mentions)
+            self._link_concepts(triple, concepts)
+            self._link_properties(triple, properties, job.result.properties)
 
         # Backward-compatible metadata
         job.result.metadata["spo_triples"] = []
@@ -93,43 +150,36 @@ class TripleEnrichmentStage(PipelineStage):
 
         return job
 
-    def _link_individuals(self, triple, job: Job) -> None:
-        """Match subject/object text to Individual mention_text."""
-        for ind in job.result.individuals:
-            mention = ind.mention_text.lower()
-            if not mention:
-                continue
-            if mention in triple.subject.lower():
-                triple.subject_links.append(TripleLink(
+    @staticmethod
+    def _link_individuals(triple: SPOTriple, mentions: _MentionIndex) -> None:
+        """Link the individuals that the subject or object names."""
+        for phrase, links in (
+            (triple.subject, triple.subject_links),
+            (triple.object, triple.object_links),
+        ):
+            links.extend(
+                TripleLink(
                     entity_type="individual",
                     entity_id=ind.id,
                     folio_label=ind.name,
                     confidence=0.8,
-                ))
-            if mention in triple.object.lower():
-                triple.object_links.append(TripleLink(
-                    entity_type="individual",
-                    entity_id=ind.id,
-                    folio_label=ind.name,
-                    confidence=0.8,
-                ))
+                )
+                for ind in mentions.named_in(phrase)
+            )
 
-    def _link_concepts(self, triple, job: Job) -> None:
-        """Match subject/object spans to Annotation spans."""
+    @staticmethod
+    def _link_concepts(triple: SPOTriple, concepts: _SpanIndex) -> None:
+        """Link the concept annotations that overlap the subject or object."""
         if not triple.subject_span or not triple.object_span:
             return
 
-        for ann in job.result.annotations:
-            if ann.state == "rejected" or not ann.concepts:
-                continue
-            concept = ann.concepts[0]
-            ann_start = ann.span.start
-            ann_end = ann.span.end
-
-            # Check subject overlap
-            if (triple.subject_span.start <= ann_end and
-                    triple.subject_span.end >= ann_start):
-                triple.subject_links.append(TripleLink(
+        for span, links in (
+            (triple.subject_span, triple.subject_links),
+            (triple.object_span, triple.object_links),
+        ):
+            for ann in concepts.overlapping(span):
+                concept = ann.concepts[0]
+                links.append(TripleLink(
                     entity_type="concept",
                     entity_id=ann.id,
                     folio_iri=concept.folio_iri,
@@ -137,30 +187,35 @@ class TripleEnrichmentStage(PipelineStage):
                     confidence=concept.confidence,
                 ))
 
-            # Check object overlap
-            if (triple.object_span.start <= ann_end and
-                    triple.object_span.end >= ann_start):
-                triple.object_links.append(TripleLink(
-                    entity_type="concept",
-                    entity_id=ann.id,
-                    folio_iri=concept.folio_iri,
-                    folio_label=concept.folio_label,
-                    confidence=concept.confidence,
-                ))
+    @staticmethod
+    def _link_properties(
+        triple: SPOTriple, by_span: _SpanIndex, properties: list[PropertyAnnotation]
+    ) -> None:
+        """Link the properties annotated on the verb itself.
 
-    def _link_properties(self, triple, job: Job) -> None:
-        """Match predicate text to PropertyAnnotation labels."""
-        pred_lower = triple.predicate.lower()
-        for prop in job.result.properties:
-            prop_text = prop.property_text.lower()
-            if prop_text and prop_text in pred_lower:
-                triple.predicate_links.append(TripleLink(
-                    entity_type="property",
-                    entity_id=prop.id,
-                    folio_iri=prop.folio_iri,
-                    folio_label=prop.folio_label,
-                    confidence=prop.confidence,
-                ))
+        The predicate holds a lemma ("grant") while a property holds the text
+        as written ("granted"), so the span decides. Without an annotation on
+        the verb, fall back to the wording and link each property once, not
+        once per mention elsewhere in the document.
+        """
+        matched = by_span.overlapping(triple.predicate_span) if triple.predicate_span else []
+        if not matched:
+            predicate = triple.predicate.lower()
+            matched = {
+                prop.folio_iri or prop.folio_label or prop.property_text.lower(): prop
+                for prop in reversed(properties)
+                if contains_phrase(predicate, prop.property_text.lower())
+            }.values()
+        triple.predicate_links.extend(
+            TripleLink(
+                entity_type="property",
+                entity_id=prop.id,
+                folio_iri=prop.folio_iri,
+                folio_label=prop.folio_label,
+                confidence=prop.confidence,
+            )
+            for prop in matched
+        )
 
 
 # Backward-compatible alias
