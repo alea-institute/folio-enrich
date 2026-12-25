@@ -24,6 +24,12 @@ from app.services.proposition.extractor import PropositionExtractor
             "Plaintiff alleges that the brakes failed and that the seller knew.",
             "the brakes failed and that the seller knew",
         ),
+        ("The court held that the agency may do so.", "the agency may do so"),
+        ("Plaintiff argues that the rent was not paid yet.", "the rent was not paid yet"),
+        (
+            "Defendant contends that the deadline has not passed yet, but plaintiff disagrees.",
+            "the deadline has not passed yet",
+        ),
     ],
 )
 def test_span_ends_with_its_own_clause(text, first):
