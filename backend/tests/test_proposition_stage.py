@@ -268,8 +268,9 @@ async def test_llm_assist_provider_failure_preserves_lexicon_candidates(
 
 
 @pytest.mark.asyncio
-async def test_sse_emits_each_proposition_id_once() -> None:
+async def test_sse_emits_each_proposition_id_once(tmp_path) -> None:
     from app.services.streaming.sse import job_event_stream
+    from app.storage.job_store import JobStore
     from folio_propositions import ActorRef, Disposition, Proposition
 
     proposition = Proposition(
@@ -288,11 +289,9 @@ async def test_sse_emits_each_proposition_id_once() -> None:
         result=JobResult(propositions=[proposition, deepcopy(proposition)]),
     )
 
-    class Store:
-        async def load(self, job_id):
-            return job
-
-    events = [event async for event in job_event_stream(job.id, Store(), poll_interval=0)]
+    store = JobStore(base_dir=tmp_path)
+    await store.save(job)
+    events = [event async for event in job_event_stream(job.id, store, poll_interval=0)]
     additions = [event for event in events if event["event"] == "proposition_added"]
     assert len(additions) == 1
     assert json.loads(additions[0]["data"])["id"] == "prop-1"

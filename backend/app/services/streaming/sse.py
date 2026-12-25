@@ -26,11 +26,17 @@ async def job_event_stream(
     doc_type_sent: bool = False
     pos_sent: bool = False
 
+    snapshot = None
+
     while True:
-        job = await job_store.load(job_id)
-        if job is None:
+        previous, snapshot = snapshot, await job_store.load_snapshot(job_id)
+        if snapshot is None:
             yield {"event": "error", "data": json.dumps({"error": "Job not found"})}
             return
+        if snapshot is previous:
+            await asyncio.sleep(poll_interval)
+            continue
+        job = snapshot.job
 
         # Emit status changes
         if job.status != last_status:
