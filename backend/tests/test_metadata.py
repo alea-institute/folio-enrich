@@ -373,9 +373,9 @@ class TestMetadataStageReuse:
                     full_text=text,
                     chunks=[TextChunk(text=text, start_offset=0, end_offset=len(text), chunk_index=0)],
                     elements=[
-                        TextElement(text="Page 1", page=0),
-                        TextElement(text="Page 2", page=1),
-                        TextElement(text="Page 3", page=2),
+                        TextElement(text="Page 1", page=1),
+                        TextElement(text="Page 2", page=2),
+                        TextElement(text="Page 3", page=3),
                     ],
                     source_format=DocumentFormat.PDF,
                 ),

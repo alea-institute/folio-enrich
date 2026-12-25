@@ -161,7 +161,22 @@ class JSONLDExporter(ExporterBase):
                 "rdfs": "http://www.w3.org/2000/01/rdf-schema#",
                 "rdf": "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
                 "dc": "http://purl.org/dc/elements/1.1/",
+                # A JSON-LD processor discards keys with no IRI, so the four record
+                # lists need mappings. They match the RDF export's predicates.
+                "annotations": "oa:hasAnnotation",
+                "individuals": f"{p}:hasIndividual",
+                "properties": f"{p}:hasProperty",
+                "triples": f"{p}:hasTriple",
+                # Without a type, these values are read as text instead of links.
+                **{
+                    term: {"@id": term, "@type": "@id"}
+                    for term in (
+                        "oa:motivatedBy", "rdfs:domain", "rdfs:range",
+                        f"{p}:subjectIRI", f"{p}:predicateIRI", f"{p}:objectIRI",
+                    )
+                },
             },
+            "@id": f"urn:folio-enrich:job:{job.id}",
             "@type": "oa:AnnotationCollection",
             "schema:name": f"FOLIO Enrich annotations for job {job.id}",
             "oa:annotatedAt": job.created_at.isoformat(),
@@ -173,6 +188,12 @@ class JSONLDExporter(ExporterBase):
         if job.result.ontology_id == "both":
             output["@context"].update({"folio": job.result.base_iri,
                                        "canon": job.result.peer_base_iri,
-                                       "enrich": "urn:folio-enrich:"})
+                                       "enrich": "urn:folio-enrich:",
+                                       "enrich:peer_iri": {"@id": "enrich:peer_iri", "@type": "@id"},
+                                       # Bridge records use bare keys.
+                                       "enrich:bridges": {
+                                           "@id": "enrich:bridges",
+                                           "@context": {"@vocab": "urn:folio-enrich:"},
+                                       }})
             output["enrich:bridges"] = job.result.bridges or []
         return json.dumps(output, indent=2)

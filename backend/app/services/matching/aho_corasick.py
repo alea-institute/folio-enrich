@@ -5,6 +5,8 @@ from dataclasses import dataclass
 
 import ahocorasick
 
+from app.services.matching.casefold import lower_same_length
+
 logger = logging.getLogger(__name__)
 
 
@@ -33,7 +35,7 @@ class AhoCorasickMatcher:
 
     def add_pattern(self, pattern: str, value: dict | None = None) -> None:
         """Add a pattern to match. Value is metadata attached to matches."""
-        key = pattern.lower()
+        key = lower_same_length(pattern)
         self._automaton.add_word(key, (pattern, value or {}))
         self._built = False
 
@@ -61,7 +63,7 @@ class AhoCorasickMatcher:
         if not self._built:
             self.build()
 
-        search_text = text.lower()
+        search_text = lower_same_length(text)
         raw_matches: list[MatchResult] = []
 
         for end_idx, (pattern, value) in self._automaton.iter(search_text):

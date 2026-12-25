@@ -7,6 +7,8 @@ import re
 from folio_propositions import ActorRef, AdjudicatorRef, CitationEdge, Proposition
 
 from app.models.job import Job
+from app.services.dependency.parser import iter_spacy_chunks
+from app.services.matching.phrase import contains_phrase
 from app.services.nlp.spacy_singleton import get_spacy_nlp
 from app.services.proposition.lexicon import (
     ASSERTION_FRAMES,
@@ -32,22 +34,48 @@ _OPINION_HEADING = re.compile(
 )
 
 
+def _own_words(root):
+    """Yield *root* and its modifiers, without its relative and participial clauses."""
+    yield root
+    for child in root.children:
+        if child.dep_ not in {"relcl", "acl"}:
+            yield from _own_words(child)
+
+
 class PropositionExtractor:
     def extract(self, job: Job) -> list[Proposition]:
         canonical = job.result.canonical_text
         if canonical is None or not canonical.full_text:
             return []
-        text = canonical.full_text
         # Resolved once per extraction; every proposition's content IRI shares it.
         source_uri = job_source_uri(job)
-        doc = get_spacy_nlp()(text)
+        nlp = get_spacy_nlp()
+        unique: dict[tuple[int | None, int | None, str], Proposition] = {}
+        # Long texts are parsed chunk by chunk: spaCy refuses 1,000,000 characters
+        # and needs about 1 GB per 100,000. A shorter text is one chunk.
+        for offset, chunk in iter_spacy_chunks(canonical.full_text):
+            for proposition in self._extract_chunk(job, nlp(chunk), chunk, offset, source_uri):
+                key = (proposition.start_char, proposition.end_char, proposition.proposition_type)
+                unique[key] = proposition
+        return sorted(unique.values(), key=lambda p: (p.start_char or 0, p.end_char or 0))
+
+    def _extract_chunk(
+        self, job: Job, doc, text: str, offset: int, source_uri: str
+    ) -> list[Proposition]:
+        """Extract from one parsed chunk, which begins at *offset* in the document."""
         results: list[Proposition] = []
+
+        def build(sentence, start, end, *args) -> Proposition:
+            return self._build(job, sentence, start + offset, end + offset, *args)
 
         quote_ranges = self._quote_ranges(text, doc)
         attributed_quotes = set()
         for sentence in doc.sents:
             sentence_lower = sentence.text.lower()
-            arguendo = next((m for m in ARGUENDO_MARKERS if m in sentence_lower), None)
+            arguendo = next(
+                (m for m in ARGUENDO_MARKERS if re.search(rf"\b{re.escape(m)}\b", sentence_lower)),
+                None,
+            )
             emitted_arguendo = False
             emitted_reporting = False
             for token in sentence:
@@ -80,7 +108,7 @@ class PropositionExtractor:
                     continue
                 role = self._subject_role(token, active_frame.asserter_role)
                 results.append(
-                    self._build(job, sentence, start, end, content, active_frame, role, source_uri)
+                    build(sentence, start, end, content, active_frame, role, source_uri)
                 )
                 emitted_reporting = True
                 attributed_quotes.update(
@@ -90,13 +118,21 @@ class PropositionExtractor:
             # "Even if" often has no reporting verb; treat its subordinate clause
             # as the assumed content while staying conservative to that exact marker.
             if arguendo and not emitted_arguendo and arguendo == "even if":
-                marker_at = sentence_lower.find(arguendo)
-                start = sentence.start_char + marker_at + len(arguendo)
-                end = sentence.end_char
-                start, end, content = self._trim_span(text, start, end)
+                # The parse bounds that clause, so the ruling beside it stays out.
+                marker = next(
+                    (t for t in sentence if t.lower_ == "if" and t.dep_ == "mark"
+                     and t.i > sentence.start and t.nbor(-1).lower_ == "even"),
+                    None,
+                )
+                if marker is None:
+                    continue
+                last = marker.head.right_edge
+                start, end, content = self._trim_span(
+                    text, marker.idx + len(marker), last.idx + len(last)
+                )
                 if content:
                     results.append(
-                        self._build(job, sentence, start, end, content, ARGUENDO_FRAME, "court", source_uri)
+                        build(sentence, start, end, content, ARGUENDO_FRAME, "court", source_uri)
                     )
 
             # Do not promote attributed complements, questions, or quoted
@@ -110,7 +146,7 @@ class PropositionExtractor:
                         span = self._trim_span(text, sentence.start_char, sentence.end_char)
                         span = self._negation_safe_span(root, span, text)
                         if span and span[2]:
-                            results.append(self._build(job, sentence, *span, frame, "court", source_uri))
+                            results.append(build(sentence, *span, frame, "court", source_uri))
 
         for start, end in quote_ranges:
             if (start, end) in attributed_quotes:
@@ -130,12 +166,9 @@ class PropositionExtractor:
             if span is None or not span[2]:
                 continue
             frame = QUOTED_AUTHORITY_FRAME if self._authority_anchor(doc, start, end, text) else QUOTED_COURT_FRAME
-            results.append(self._build(job, governor.sent, *span, frame, frame.asserter_role, source_uri))
+            results.append(build(governor.sent, *span, frame, frame.asserter_role, source_uri))
 
-        unique: dict[tuple[int | None, int | None, str], Proposition] = {}
-        for proposition in results:
-            unique[(proposition.start_char, proposition.end_char, proposition.proposition_type)] = proposition
-        return sorted(unique.values(), key=lambda p: (p.start_char or 0, p.end_char or 0))
+        return results
 
     @staticmethod
     def _quote_ranges(text, doc):
@@ -299,10 +332,17 @@ class PropositionExtractor:
     @staticmethod
     def _subject_role(verb, fallback: str) -> str:
         subjects = [child for child in verb.children if child.dep_ in {"nsubj", "nsubjpass"}]
+        # The subject's own noun names the speaker. Failing that, a modifier can
+        # ("the defendant's expert"), but not a clause about someone else ("the
+        # doctor who treated the plaintiff").
+        for subject in subjects:
+            word = subject.lemma_.lower()
+            if word in _PARTY_ROLES:
+                return word
+            if word in _COURT_SUBJECTS:
+                return "court"
         subject_words = {
-            token.lemma_.lower()
-            for subject in subjects
-            for token in subject.subtree
+            token.lemma_.lower() for subject in subjects for token in _own_words(subject)
         }
         for role in _PARTY_ROLES:
             if role in subject_words:
@@ -324,7 +364,7 @@ class PropositionExtractor:
         sentence_lower = sentence.text.lower()
         for individual in job.result.individuals:
             mention = individual.mention_text.strip()
-            if mention and mention.lower() in sentence_lower:
+            if contains_phrase(sentence_lower, mention.lower()):
                 edges.append(CitationEdge(
                     edge_type="cites",
                     authority_individual_id=individual.id,

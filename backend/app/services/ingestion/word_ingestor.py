@@ -53,18 +53,57 @@ class WordIngestor(IngestorBase):
         excluded by ``document.paragraphs``). This is deliberate — legal
         documents carry substantive text in tables.
         """
-        w = self._W_NS
         body = document.element.body  # lxml element for <w:body>
+        paragraphs = self._paragraphs(body)
+        for kind in ("footnote", "endnote"):
+            paragraphs.extend(self._note_paragraphs(document, body, kind))
+        return "\n\n".join(paragraphs)
 
+    def _paragraphs(self, root) -> list[str]:
+        """The text of every non-empty paragraph under *root*."""
         paragraphs: list[str] = []
-        for para in body.iter(f"{{{w}}}p"):
+        for para in root.iter(f"{{{self._W_NS}}}p"):
             if self._skip_fallback_paragraph(para):
                 continue
             text = self._para_text(para)
             if text:
                 paragraphs.append(text)
+        return paragraphs
 
-        return "\n\n".join(paragraphs)
+    def _note_paragraphs(self, document: DocxDocument, body, kind: str) -> list[str]:
+        """The document's footnotes or endnotes, in the order the body cites them.
+
+        Notes live in their own package part. Following the body's references
+        leaves out Word's separator notes and any note whose reference is gone.
+        """
+        from docx.oxml import parse_xml
+
+        w = self._W_NS
+        part = next(
+            (
+                rel.target_part
+                for rel in document.part.rels.values()
+                if not rel.is_external and rel.reltype.endswith(f"/{kind}s")
+            ),
+            None,
+        )
+        if part is None:
+            return []
+        notes = {
+            note.get(f"{{{w}}}id"): note
+            for note in parse_xml(part.blob).iter(f"{{{w}}}{kind}")
+        }
+        cited = dict.fromkeys(
+            ref.get(f"{{{w}}}id")
+            for ref in body.iter(f"{{{w}}}{kind}Reference")
+            if next(ref.iterancestors(f"{{{w}}}moveFrom", f"{{{w}}}del"), None) is None
+        )
+        return [
+            text
+            for note_id in cited
+            if note_id in notes
+            for text in self._paragraphs(notes[note_id])
+        ]
 
     def _skip_fallback_paragraph(self, para) -> bool:
         """Skip fallback paragraphs unless they supply an otherwise missing text box."""
@@ -97,6 +136,8 @@ class WordIngestor(IngestorBase):
                 tag = child.tag
                 if tag == f"{{{w}}}p":
                     continue  # nested paragraph handled by its own visit
+                if tag == f"{{{w}}}moveFrom":
+                    continue  # tracked move: the text now sits in w:moveTo
                 if tag == f"{{{w}}}t":
                     if child.text:
                         parts.append(child.text)

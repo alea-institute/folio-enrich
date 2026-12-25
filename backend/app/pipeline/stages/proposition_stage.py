@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
 
 from folio_propositions import WORKING_TAXONOMY, ActorRef, AdjudicatorRef, Proposition
 
 from app.models.job import Job
+from app.pipeline.failures import record_failure
 from app.pipeline.stages.base import PipelineStage
 from app.services.llm.base import LLMProvider
 from app.services.proposition.extractor import PropositionExtractor
@@ -19,6 +22,27 @@ from app.services.proposition.source import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _locate(quote: str, text: str, hint: int) -> tuple[int, int] | None:
+    """Find *quote* in *text*, taking the occurrence nearest to *hint*.
+
+    Models copy words well and count characters badly. They also drop line
+    breaks and straighten curly quotes, so those differences do not count.
+    Whole words come first: "it was valid" also sits inside "permit was valid".
+    """
+    words = [
+        re.sub("[\"“”]", "[\"“”]", re.sub("['‘’]", "['‘’]", re.escape(word)))
+        for word in quote.split()
+    ]
+    if not words:
+        return None
+    spans = [m.span() for m in re.finditer(r"\s+".join(words), text)]
+
+    def cuts_a_word(span: tuple[int, int]) -> bool:
+        return any(0 < at < len(text) and text[at - 1 : at + 1].isalnum() for at in span)
+
+    return min(spans, key=lambda span: (cuts_a_word(span), abs(span[0] - hint)), default=None)
 
 
 class EarlyPropositionStage(PipelineStage):
@@ -36,14 +60,16 @@ class EarlyPropositionStage(PipelineStage):
             return job
 
         source_uri = job_source_uri(job)
-        candidates = self._extractor.extract(job)
+        # The full spaCy parse is CPU-bound, so run it off the event loop.
+        candidates = await asyncio.to_thread(self._extractor.extract, job)
         job.result.metadata["proposition_lexicon_version"] = LEXICON_VERSION
         job.result.metadata[SOURCE_URI_METADATA_KEY] = source_uri
         if self.llm is not None and job.result.canonical_text is not None:
             try:
                 candidates.extend(await self._assist(job))
-            except Exception:
+            except Exception as err:
                 logger.warning("Proposition LLM assist failed", exc_info=True)
+                record_failure(job, self.name, "LLM proposition pass failed", err)
 
         deduplicated: dict[tuple[int | None, int | None, str], Proposition] = {}
         for candidate in candidates:
@@ -61,7 +87,8 @@ class EarlyPropositionStage(PipelineStage):
             "Identify explicit proposition content spans in this judicial text. "
             "Return only spans supported verbatim by the text. Respond with a "
             'JSON object whose top-level key "propositions" holds an array; each '
-            "item has start_char, end_char, proposition_type, asserter_role, "
+            "item has text (the exact words, copied from the document), start_char, "
+            "end_char, proposition_type, asserter_role, "
             "validator_mode (or null), and disposition. Return "
             '{"propositions": []} when there are none. Allowed proposition types: '
             + ", ".join(WORKING_TAXONOMY)
@@ -76,6 +103,7 @@ class EarlyPropositionStage(PipelineStage):
                     "items": {
                         "type": "object",
                         "properties": {
+                            "text": {"type": "string"},
                             "start_char": {"type": "integer"},
                             "end_char": {"type": "integer"},
                             "proposition_type": {
@@ -86,7 +114,7 @@ class EarlyPropositionStage(PipelineStage):
                             "validator_mode": {"type": ["string", "null"]},
                             "disposition": {"type": "string"},
                         },
-                        "required": ["start_char", "end_char", "proposition_type"],
+                        "required": ["text", "start_char", "end_char", "proposition_type"],
                     },
                 }
             },
@@ -96,6 +124,11 @@ class EarlyPropositionStage(PipelineStage):
             try:
                 start = int(item["start_char"])
                 end = int(item["end_char"])
+                if "text" in item:
+                    span = _locate(item["text"], text, start)
+                    if span is None:
+                        continue
+                    start, end = span
                 if not (0 <= start < end <= len(text)):
                     continue
                 role = item.get("asserter_role", "party")
@@ -116,6 +149,6 @@ class EarlyPropositionStage(PipelineStage):
                     disposition=item.get("disposition", "unresolved"),
                     content_iri=proposition_content_iri(source_uri, text[start:end]),
                 ))
-            except (KeyError, TypeError, ValueError):
+            except (AttributeError, KeyError, TypeError, ValueError):
                 continue
         return candidates
