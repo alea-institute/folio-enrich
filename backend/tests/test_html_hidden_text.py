@@ -35,5 +35,10 @@ def test_visible_text_stays(style):
     assert _read(f'<p style="{style}">The tenant pays.</p>')[0] == "The tenant pays."
 
 
+@pytest.mark.parametrize("attribute", ["hidden", 'style="visibility:hidden"', 'style="display:none"'])
+def test_a_page_that_shows_its_body_by_script_keeps_its_text(attribute):
+    assert _read(f"<html><body {attribute}><p>The tenant pays.</p></body></html>")[0] == "The tenant pays."
+
+
 def test_a_noscript_block_does_not_join_its_neighbor():
     assert _read("<div>Rent<noscript>Enable scripts</noscript>Due</div>")[0] == "Rent\nEnable scripts\nDue"

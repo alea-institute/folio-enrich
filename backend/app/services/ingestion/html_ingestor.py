@@ -39,7 +39,13 @@ def _parse_html(content: str) -> BeautifulSoup:
 
 
 def _is_hidden(tag: Tag) -> bool:
-    """True if the page itself hides *tag*, as filings do with their data block."""
+    """True if the page itself hides *tag*, as filings do with their data block.
+
+    A page that hides its whole body shows it again by script, so that counts as
+    visible.
+    """
+    if tag.name in {"html", "body"}:
+        return False
     return tag.has_attr("hidden") or bool(_HIDDEN_STYLE.search(tag.get("style") or ""))
 
 
