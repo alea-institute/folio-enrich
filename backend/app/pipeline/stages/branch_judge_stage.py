@@ -8,6 +8,7 @@ from app.pipeline.stages.base import PipelineStage
 from app.services.concept.branch_judge import BranchJudge
 from app.services.llm.base import LLMProvider
 from app.services.llm.batch import row_confidence
+from app.services.matching.casefold import lower_same_length
 
 
 class BranchJudgeStage(PipelineStage):
@@ -34,7 +35,7 @@ class BranchJudgeStage(PipelineStage):
         for concept in ambiguous:
             # Find sentence containing this concept
             concept_text = concept.get("concept_text", "")
-            idx = full_text.lower().find(concept_text.lower())
+            idx = lower_same_length(full_text).find(lower_same_length(concept_text))
             if idx >= 0:
                 # Extract surrounding sentence (rough heuristic)
                 start = max(0, full_text.rfind(".", 0, idx) + 1)
@@ -173,7 +174,7 @@ class BranchJudgeStage(PipelineStage):
                 continue
 
             concept_text = concept.get("concept_text", "")
-            idx = full_text.lower().find(concept_text.lower())
+            idx = lower_same_length(full_text).find(lower_same_length(concept_text))
             if idx < 0:
                 continue
 

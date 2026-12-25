@@ -18,6 +18,8 @@ Usage
     .venv/bin/python -m eval.runner                       # deterministic, default gold
     .venv/bin/python -m eval.runner --out report.json     # write JSON report
     .venv/bin/python -m eval.runner --gold path/to.jsonl  # custom gold
+    .venv/bin/python -m eval.runner --check               # exit 2 on a regression
+    .venv/bin/python -m eval.runner --update-baseline     # accept the current outcomes
 """
 
 from __future__ import annotations
@@ -29,12 +31,14 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
+from .baseline import compare, load_baseline, print_comparison, save_baseline
 from .demo_source import load_demo_content
 from .gold_schema import GoldEntry, load_gold
 from .metrics import PRF, EntryOutcome, PredSpan, score_set
 
 _HERE = Path(__file__).resolve().parent
 DEFAULT_GOLD = _HERE / "gold" / "folio_ner_gold.jsonl"
+DEFAULT_BASELINE = _HERE / "baselines" / "ner_deterministic.json"
 
 
 # ── pipeline invocation ──────────────────────────────────────────────────── #
@@ -78,6 +82,12 @@ async def annotate(text: str, ner_flag: bool) -> tuple[list[PredSpan], str]:
 
 # ── evaluation ───────────────────────────────────────────────────────────── #
 async def run_eval(gold: list[GoldEntry]) -> dict:
+    # Load the ontology up front and let a failure raise. Each pipeline stage
+    # tolerates a missing ontology, which would score as a mass regression.
+    from app.services.folio.folio_service import FolioService
+
+    FolioService.get_instance().get_all_labels()
+
     by_doc: dict[str, list[GoldEntry]] = defaultdict(list)
     for e in gold:
         by_doc[e.doc_id].append(e)
@@ -142,6 +152,10 @@ async def run_eval(gold: list[GoldEntry]) -> dict:
         "f1_improved": f1_improved,
         "recommendation": recommendation,
         "changed_outcomes": changed,
+        "outcomes": {
+            o.gold_id: {"off": off_by_id[o.gold_id].outcome, "on": o.outcome}
+            for o in outcomes[True]
+        },
         "per_doc": results,
     }
 
@@ -176,7 +190,15 @@ def main() -> int:
                     choices=["deterministic", "full"], help="eval mode")
     ap.add_argument("--out", default="", help="write JSON report to this path")
     ap.add_argument("--json", action="store_true", help="print JSON report to stdout")
+    ap.add_argument("--baseline", default=str(DEFAULT_BASELINE), help="path to baseline JSON")
+    action = ap.add_mutually_exclusive_group()
+    action.add_argument("--check", action="store_true",
+                        help="exit 2 if any entry does worse than the baseline")
+    action.add_argument("--update-baseline", action="store_true",
+                        help="record this run's outcomes as the baseline")
     args = ap.parse_args()
+    if args.mode == "full" and (args.check or args.update_baseline):
+        ap.error("the baseline covers deterministic mode only")
 
     gold = load_gold(args.gold)
     if not gold:
@@ -196,6 +218,12 @@ def main() -> int:
         print(json.dumps(rep, indent=2))
     else:
         _print_report(rep)
+    if args.update_baseline:
+        save_baseline(args.baseline, rep)
+    if args.check:
+        diff = compare(load_baseline(args.baseline), rep["outcomes"])
+        print_comparison(diff)
+        return 2 if diff["regressed"] else 0
     return 0
 
 

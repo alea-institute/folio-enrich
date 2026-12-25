@@ -1,8 +1,18 @@
 from __future__ import annotations
 
+import re
+
 from app.models.annotation import UNION_CONCEPT_FIELDS
 from app.models.job import Job
 from app.services.export.base import ExporterBase
+
+# Characters that Turtle forbids inside <...>.
+_NOT_IN_IRI = re.compile(r'[\x00-\x20<>"{}|\\^`]')
+
+
+def _iri(value: str) -> str:
+    """Percent-encode forbidden characters: rdflib rejects the whole graph for one."""
+    return _NOT_IN_IRI.sub(lambda match: f"%{ord(match[0]):02X}", value)
 
 
 class RDFExporter(ExporterBase):
@@ -22,7 +32,7 @@ class RDFExporter(ExporterBase):
 
         def add_value(subject, key, value, as_iri=False):
             for v in value if isinstance(value, list) else [value]:
-                g.add((subject, NS[key], URIRef(v) if as_iri else Literal(v)))
+                g.add((subject, NS[key], URIRef(_iri(v)) if as_iri else Literal(v)))
 
         # Derive the ontology namespace + prefix from the job result so exports are
         # ontology-neutral (FOLIO for FOLIO jobs, Canon for Canon jobs, etc.) rather
@@ -57,7 +67,7 @@ class RDFExporter(ExporterBase):
             # Body (concepts)
             for concept in ann.concepts:
                 if concept.folio_iri:
-                    concept_uri = URIRef(concept.folio_iri)
+                    concept_uri = URIRef(_iri(concept.folio_iri))
                     g.add((ann_uri, OA.hasBody, concept_uri))
                     g.add((concept_uri, RDF.type, SKOS.Concept))
                     if job.result.ontology_id == "both":
@@ -67,6 +77,12 @@ class RDFExporter(ExporterBase):
                                 add_value(concept_uri, key, value, as_iri=key == "peer_iri")
                     if concept.folio_label:
                         g.add((concept_uri, SKOS.prefLabel, Literal(concept.folio_label)))
+                else:
+                    # Without an IRI, a label is all that says what was tagged.
+                    unlinked = BNode()
+                    g.add((ann_uri, OA.hasBody, unlinked))
+                    g.add((unlinked, RDF.type, SKOS.Concept))
+                    g.add((unlinked, SKOS.prefLabel, Literal(concept.folio_label or concept.concept_text)))
 
         # OWL Named Individuals
         for i, ind in enumerate(job.result.individuals):
@@ -85,11 +101,11 @@ class RDFExporter(ExporterBase):
             # Class links (rdf:type)
             for cl in ind.class_links:
                 if cl.folio_iri:
-                    g.add((ind_uri, RDF.type, URIRef(cl.folio_iri)))
+                    g.add((ind_uri, RDF.type, URIRef(_iri(cl.folio_iri))))
 
         # OWL ObjectProperties
         for i, prop in enumerate(job.result.properties):
-            prop_uri = URIRef(prop.folio_iri) if prop.folio_iri else URIRef(f"urn:folio-enrich:job:{job.id}:prop:{i}")
+            prop_uri = URIRef(_iri(prop.folio_iri)) if prop.folio_iri else URIRef(f"urn:folio-enrich:job:{job.id}:prop:{i}")
             g.add((prop_uri, RDF.type, OWL.ObjectProperty))
             g.add((doc_uri, NS.hasProperty, prop_uri))
             if prop.folio_label:
@@ -104,11 +120,11 @@ class RDFExporter(ExporterBase):
 
             # Domain and range
             for d_iri in prop.domain_iris:
-                g.add((prop_uri, RDFS.domain, URIRef(d_iri)))
+                g.add((prop_uri, RDFS.domain, URIRef(_iri(d_iri))))
             for r_iri in prop.range_iris:
-                g.add((prop_uri, RDFS.range, URIRef(r_iri)))
+                g.add((prop_uri, RDFS.range, URIRef(_iri(r_iri))))
             if prop.inverse_of_iri:
-                g.add((prop_uri, OWL.inverseOf, URIRef(prop.inverse_of_iri)))
+                g.add((prop_uri, OWL.inverseOf, URIRef(_iri(prop.inverse_of_iri))))
 
         # SVO Triples as reified RDF statements
         for i, t in enumerate(job.result.triples):
@@ -122,13 +138,13 @@ class RDFExporter(ExporterBase):
             # Link to FOLIO IRIs where available
             for link in t.subject_links:
                 if link.folio_iri:
-                    g.add((stmt_uri, NS.subjectRef, URIRef(link.folio_iri)))
+                    g.add((stmt_uri, NS.subjectRef, URIRef(_iri(link.folio_iri))))
             for link in t.object_links:
                 if link.folio_iri:
-                    g.add((stmt_uri, NS.objectRef, URIRef(link.folio_iri)))
+                    g.add((stmt_uri, NS.objectRef, URIRef(_iri(link.folio_iri))))
             for link in t.predicate_links:
                 if link.folio_iri:
-                    g.add((stmt_uri, NS.predicateRef, URIRef(link.folio_iri)))
+                    g.add((stmt_uri, NS.predicateRef, URIRef(_iri(link.folio_iri))))
 
         if job.result.ontology_id == "both":
             for bridge in job.result.bridges or []:
