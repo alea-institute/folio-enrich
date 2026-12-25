@@ -7950,8 +7950,12 @@ function stopPolling() {
   setOntologySwitcherDisabled(false);
 }
 
+// Disabling the button drops its focus, so a keyboard reader gets it back after the run.
+let _runButtonHadFocus = false;
+
 function showRunningButton() {
   const btn = document.getElementById('enrichBtn');
+  _runButtonHadFocus = document.activeElement === btn;
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner"></span> Processing...';
 }
@@ -7960,6 +7964,8 @@ function resetButton() {
   const btn = document.getElementById('enrichBtn');
   btn.disabled = false;
   btn.textContent = 'Enrich Document';
+  if (_runButtonHadFocus && document.activeElement === document.body) btn.focus({ preventScroll: true });
+  _runButtonHadFocus = false;
 }
 
 // ==============================================
