@@ -1,6 +1,15 @@
 from __future__ import annotations
 
+import os
+import tempfile
 from pathlib import Path
+
+# The app creates its stores when it is imported, and tests that start it seed,
+# fail, and delete jobs. Point it at throwaway folders first, or a test run does
+# all that to the developer's own ~/.folio-enrich while a server may be using it.
+_DATA_DIR = tempfile.TemporaryDirectory(prefix="folio-enrich-tests-")
+os.environ["FOLIO_ENRICH_JOBS_DIR"] = str(Path(_DATA_DIR.name) / "jobs")
+os.environ["FOLIO_ENRICH_FEEDBACK_DIR"] = str(Path(_DATA_DIR.name) / "feedback")
 
 import pytest
 from httpx import ASGITransport, AsyncClient

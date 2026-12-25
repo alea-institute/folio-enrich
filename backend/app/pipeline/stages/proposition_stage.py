@@ -71,10 +71,11 @@ class EarlyPropositionStage(PipelineStage):
                 logger.warning("Proposition LLM assist failed", exc_info=True)
                 record_failure(job, self.name, "LLM proposition pass failed", err)
 
-        deduplicated: dict[tuple[int | None, int | None, str], Proposition] = {}
+        # An id stands for a span and type, and for the speaker when two speakers
+        # share both.
+        deduplicated: dict[str, Proposition] = {}
         for candidate in candidates:
-            key = (candidate.start_char, candidate.end_char, candidate.proposition_type)
-            deduplicated.setdefault(key, candidate)
+            deduplicated.setdefault(candidate.id, candidate)
         job.result.propositions = sorted(
             deduplicated.values(), key=lambda p: (p.start_char or 0, p.end_char or 0)
         )

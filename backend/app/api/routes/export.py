@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
@@ -23,15 +22,15 @@ async def export_job(
     revision: str | None = None,
     include_dismissed: bool = Query(False, description="Include rejected/dismissed annotations"),
 ) -> Response:
-    job = await _job_store.load(job_id)
+    job = await _job_store.load_to_read(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
     require_review_candidates(job)
     require_displayed_review_revision(job, revision)
 
-    # Filter out dismissed annotations unless explicitly requested
+    # Filter out dismissed annotations unless explicitly requested. This job is
+    # the request's own copy, so change it in place: copying it takes seconds.
     if not include_dismissed:
-        job = copy.deepcopy(job)
         job.result.annotations = [a for a in job.result.annotations if a.state != "rejected"]
         if job.review_set:
             job.result.properties = [p for p in job.result.properties if p.state != "rejected"]
