@@ -10274,10 +10274,12 @@ async function submitFeedback(btn, rating) {
   if (isReviewSet()) return;
 
   // Optimistic UI: show selection immediately
-  feedbackDiv.querySelectorAll('.tooltip-feedback-btn').forEach(b => {
-    b.classList.remove('active-up', 'active-down');
+  const previousRating = _feedbackCache[annId];
+  const showRating = value => feedbackDiv.querySelectorAll('.tooltip-feedback-btn').forEach(b => {
+    b.classList.toggle('active-up', value === 'up' && b.dataset.rating === 'up');
+    b.classList.toggle('active-down', value === 'down' && b.dataset.rating === 'down');
   });
-  btn.classList.add(rating === 'up' ? 'active-up' : 'active-down');
+  showRating(rating);
   _feedbackCache[annId] = rating;
 
   // Slide open the note field
@@ -10292,26 +10294,53 @@ async function submitFeedback(btn, rating) {
     setTimeout(() => { if (tooltipNote) tooltipNote.focus(); }, 220);
   }
 
+  const jobId = currentJobId;
+  if (await saveFeedback(annId, rating, comment) || jobId !== currentJobId) return;
+  if (previousRating) _feedbackCache[annId] = previousRating;
+  else delete _feedbackCache[annId];
+  showRating(previousRating);
+  _showInfoToast('Your rating was not saved. Try again.', 'alert');
+}
+
+// Notes typed but not yet accepted by the server. The text stays in _noteCache so
+// the note fields keep showing it; the next blur or rating sends it again.
+const _unsavedNotes = new Set();
+
+// Save a rating and its note on an ordinary job, and keep both for a page reload.
+async function saveFeedback(annId, rating, comment) {
+  const jobId = currentJobId;
   try {
     const resp = await fetch(`${API}/feedback`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        job_id: currentJobId,
-        annotation_id: annId,
-        rating: rating,
-        comment: comment,
-      }),
+      body: JSON.stringify({ job_id: jobId, annotation_id: annId, rating, comment }),
     });
-
-    if (!resp.ok) {
-      btn.classList.remove('active-up', 'active-down');
-      delete _feedbackCache[annId];
-    }
-  } catch (e) {
-    btn.classList.remove('active-up', 'active-down');
-    delete _feedbackCache[annId];
+    if (!resp.ok) return false;
+  } catch {
+    return false;
   }
+  if (currentJobId !== jobId) return true;
+  if (comment === (_noteCache[annId] || '')) _unsavedNotes.delete(annId);
+  _editTags([annId], tag => { tag.feedback = [{ rating, comment }]; });
+  cacheState();
+  return true;
+}
+
+async function saveNote(annId, comment) {
+  _noteCache[annId] = comment;
+  _unsavedNotes.add(annId);
+  const rating = _feedbackCache[annId];
+  if (!rating) {
+    if (comment) _showInfoToast('Choose thumbs up or thumbs down to save this note.');
+    return;
+  }
+  const jobId = currentJobId;
+  if (await saveFeedback(annId, rating, comment) || jobId !== currentJobId) return;
+  _showInfoToast('Your note was not saved. Select the note and click away to try again.', 'alert');
+}
+
+function noteNeedsSaving(annId, comment) {
+  return comment !== (_noteCache[annId] || '') || _unsavedNotes.has(annId);
 }
 
 // Auto-grow textarea height on input (fallback for field-sizing: content)
@@ -10328,32 +10357,13 @@ async function syncTooltipNote(inputEl) {
   const annId = inputEl.dataset.annId;
   if (!annId) return;
   const comment = inputEl.value.trim();
-  if (comment === (_noteCache[annId] || '')) return;
-
-  if (isReviewSet()) return;
-  _noteCache[annId] = comment;
+  if (isReviewSet() || !currentJobId || !noteNeedsSaving(annId, comment)) return;
 
   // Sync to detail panel feedback note textarea if visible
   const detailNote = document.getElementById('detailFeedbackNote');
   if (detailNote) detailNote.value = comment;
 
-  const rating = _feedbackCache[annId];
-  if (!rating || !currentJobId) return;
-
-  try {
-    await fetch(`${API}/feedback`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        job_id: currentJobId,
-        annotation_id: annId,
-        rating: rating,
-        comment: comment,
-      }),
-    });
-  } catch (e) {
-    // silent
-  }
+  await saveNote(annId, comment);
 }
 
 // Track last-submitted note per annotation to avoid duplicate submissions
@@ -10376,11 +10386,7 @@ async function submitNote(annId) {
   const noteEl = document.getElementById('detailFeedbackNote');
   if (!noteEl) return;
   const comment = noteEl.value.trim();
-  if (comment === (_noteCache[annId] || '')) return;
-
-  const jobId = currentJobId;
-  if (isReviewSet()) return;
-  _noteCache[annId] = comment;
+  if (isReviewSet() || !noteNeedsSaving(annId, comment)) return;
 
   // Sync to tooltip note if open
   const tooltipNote = document.getElementById('tooltipNoteInput');
@@ -10388,27 +10394,7 @@ async function submitNote(annId) {
     tooltipNote.value = comment;
   }
 
-  const rating = _feedbackCache[annId];
-  if (!rating) return; // No rating yet — note will be sent with the next thumb click
-
-  try {
-    const resp = await fetch(`${API}/feedback`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        job_id: jobId,
-        annotation_id: annId,
-        rating: rating,
-        comment: comment,
-      }),
-    });
-    if (jobId !== currentJobId) return;
-    if (resp.ok) {
-      _noteCache[annId] = comment;
-    }
-  } catch (e) {
-    // silent
-  }
+  await saveNote(annId, comment);
 }
 
 // ========== Dismiss / Restore annotations ==========
@@ -10432,66 +10418,69 @@ async function dismissAnnotation(annId) {
   if (!annId || !currentJobId || isReviewSet()) return;
   const job = currentJob;
   const jobId = currentJobId;
+  const previousState = _annotationDataById[annId]?.state || 'confirmed';
 
   // Optimistic UI: mark as rejected immediately
-  _dismissedCache[annId] = true;
-  _updateAnnotationSpanState(annId, 'rejected');
+  _updateAnnotationSpanState([annId], 'rejected');
   _hideTooltip();
 
+  let data;
   try {
     const resp = await fetch(`${API}/enrich/${jobId}/annotations/${encodeURIComponent(annId)}/reject`, { method: 'POST' });
-    if (currentJob !== job) return;
-    if (!resp.ok) {
-      // Revert on failure
-      delete _dismissedCache[annId];
-      _updateAnnotationSpanState(annId, 'confirmed');
-      return;
-    }
-    const data = await resp.json();
-    if (currentJob !== job) return;
-
-    // Update detail panel dismiss button if visible
-    _updateDetailDismissBtn(annId);
-
-    // Show undo toast — offer bulk removal if other instances exist
-    const bulkMsg = data.same_concept_count > 0
-      ? ` (${data.same_concept_count} more instance${data.same_concept_count > 1 ? 's' : ''})`
-      : '';
-    _showUndoToast(
-      `Tag removed${bulkMsg}`,
-      () => restoreAnnotation(annId),
-      data.same_concept_count > 0 ? () => bulkDismiss(data.folio_iri, job) : null,
-      data.same_concept_count
-    );
-  } catch (e) {
-    if (currentJob !== job) return;
-    delete _dismissedCache[annId];
-    _updateAnnotationSpanState(annId, 'confirmed');
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    data = await resp.json();
+  } catch {
+    if (currentJobId !== jobId) return;
+    _updateAnnotationSpanState([annId], previousState);
+    _showInfoToast('The tag was not removed. Try again.', 'alert');
+    return;
   }
+  if (currentJobId !== jobId) return;
+  // The page may have re-fetched this job, from before the save, while it was in flight.
+  if (currentJob !== job) _updateAnnotationSpanState([annId], 'rejected');
+  cacheState();
+
+  // Update detail panel dismiss button if visible
+  _updateDetailDismissBtn(annId);
+
+  // Show undo toast — offer bulk removal if other instances exist
+  const bulkMsg = data.same_concept_count > 0
+    ? ` (${data.same_concept_count} more instance${data.same_concept_count > 1 ? 's' : ''})`
+    : '';
+  _showUndoToast(
+    `Tag removed${bulkMsg}`,
+    () => restoreAnnotation(annId),
+    data.same_concept_count > 0 ? () => bulkDismiss(data.folio_iri) : null,
+    data.same_concept_count
+  );
 }
 
 async function restoreAnnotation(annId) {
   if (!annId || !currentJobId) return;
   if (isReviewSet()) return;
+  const job = currentJob;
+  const jobId = currentJobId;
 
   // Optimistic UI
-  delete _dismissedCache[annId];
-  _updateAnnotationSpanState(annId, 'confirmed');
+  _updateAnnotationSpanState([annId], 'confirmed');
   _hideTooltip();
   _dismissUndoToast();
 
   try {
-    const resp = await fetch(`${API}/enrich/${currentJobId}/annotations/${encodeURIComponent(annId)}/restore`, { method: 'POST' });
-    if (!resp.ok) {
-      _dismissedCache[annId] = true;
-      _updateAnnotationSpanState(annId, 'rejected');
-      return;
-    }
-    _updateDetailDismissBtn(annId);
-  } catch (e) {
-    _dismissedCache[annId] = true;
-    _updateAnnotationSpanState(annId, 'rejected');
+    const resp = await fetch(`${API}/enrich/${jobId}/annotations/${encodeURIComponent(annId)}/restore`, { method: 'POST' });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  } catch {
+    if (currentJobId !== jobId) return;
+    _updateAnnotationSpanState([annId], 'rejected');
+    _showInfoToast('The tag was not restored. Try again.', 'alert');
+    return;
   }
+  if (currentJobId !== jobId) return;
+  if (currentJob !== job) _updateAnnotationSpanState([annId], 'confirmed');
+  cacheState();
+  _updateDetailDismissBtn(annId);
+  // Restoring a tag clears its feedback on the server. Save the rating and note again.
+  if (['up', 'down'].includes(_feedbackCache[annId])) await saveNote(annId, _noteCache[annId] || '');
 }
 
 async function bulkDismiss(folioIri, job = currentJob) {
@@ -10500,39 +10489,67 @@ async function bulkDismiss(folioIri, job = currentJob) {
   _hideTooltip();
   _dismissUndoToast();
 
+  let data;
   try {
     const resp = await fetch(`${API}/enrich/${jobId}/annotations/bulk-reject`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ folio_iri: folioIri }),
     });
-    if (!resp.ok) return;
-    const data = await resp.json();
-    if (currentJob !== job) return;
-
-    // Update UI for all rejected annotations
-    (data.rejected_ids || []).forEach(id => {
-      _dismissedCache[id] = true;
-      _updateAnnotationSpanState(id, 'rejected');
-    });
-
-    _showUndoToast(`${data.updated_count} tag${data.updated_count > 1 ? 's' : ''} removed`, null, null, 0);
-  } catch (e) {
-    // silent
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    data = await resp.json();
+  } catch {
+    if (currentJobId === jobId) _showInfoToast('The tags were not removed. Try again.', 'alert');
+    return;
   }
+  if (currentJobId !== jobId) return;
+
+  _updateAnnotationSpanState(data.rejected_ids || [], 'rejected');
+  cacheState();
+  _showUndoToast(`${data.updated_count} tag${data.updated_count > 1 ? 's' : ''} removed`, null, null, 0);
 }
 
-function _updateAnnotationSpanState(annId, newState) {
+// The rendered tags, the job and the reload cache can hold separate copies of a tag.
+// Edit every copy, so the next redraw or reload cannot bring the old value back.
+function _editTags(annIds, edit) {
+  const ids = new Set(annIds);
+  const copies = new Set([...(currentJob?.result?.annotations || []), ...accumulatedAnnotations,
+    ...annIds.map(id => _annotationDataById[id])]);
+  for (const tag of copies) if (tag && ids.has(tag.id)) edit(tag);
+}
+
+function _updateAnnotationSpanState(annIds, newState) {
   // Refresh counts and the rendered spans from the updated annotation state.
-  const annData = _annotationDataById[annId];
-  if (annData) annData.state = newState;
-  if (currentJob) {
-    const result = currentJob.result || {};
-    _renderAnnotatedTextWithPOS(result.canonical_text?.full_text || '', result.annotations || [], result.individuals || [], result.properties || []);
-    renderConceptsList(result.annotations || [], result.individuals || []);
-    renderMetadata(result.metadata || {}, currentJob);
+  for (const id of annIds) {
+    if (newState === 'rejected') _dismissedCache[id] = true;
+    else delete _dismissedCache[id];
   }
+  _editTags(annIds, tag => { tag.state = newState; });
+  _renderEditedTags();
   _applyAnnotationFilter();
+}
+
+function _renderEditedTags() {
+  if (!currentJob) return;
+  const result = currentJob.result || {};
+  _renderAnnotatedTextWithPOS(result.canonical_text?.full_text || '', result.annotations || [], result.individuals || [], result.properties || []);
+  renderConceptsList(result.annotations || [], result.individuals || []);
+  renderMetadata(result.metadata || {}, currentJob);
+}
+
+// Repeat a saved concept change on the page, as the server made it. Copies of a tag can
+// share one concepts array, so each copy gets a new array.
+function _showSwappedConcept(annIds, iri) {
+  _editTags(annIds, tag => {
+    const index = tag.concepts.findIndex((concept, i) => i > 0 && concept.folio_iri === iri);
+    if (index < 1) return;
+    const concepts = [...tag.concepts];
+    concepts[0] = { ...tag.concepts[index], state: 'confirmed' };
+    concepts[index] = { ...tag.concepts[0], state: 'backup' };
+    tag.concepts = concepts;
+  });
+  _renderEditedTags();
+  cacheState();
 }
 
 function _updateDetailDismissBtn(annId) {
@@ -10578,12 +10595,13 @@ function _dismissUndoToast(immediate = false) {
   }
 }
 
-function _showInfoToast(message) {
+function _showInfoToast(message, role = 'status') {
   const existing = document.getElementById('infoToast');
   if (existing) existing.remove();
   const toast = document.createElement('div');
   toast.className = 'undo-toast';
   toast.id = 'infoToast';
+  toast.setAttribute('role', role);
   toast.innerHTML = `<span>${escapeHtml(message)}</span>`;
   document.body.appendChild(toast);
   setTimeout(() => {
@@ -10849,7 +10867,6 @@ function toggleAlternatives(annId) {
 
 async function promoteConcept(annId, conceptIndex) {
   if (!annId || !currentJobId || isReviewSet()) return;
-  const originJob = currentJob;
   const jobId = currentJobId;
   const annData = _annotationDataById[annId];
   if (!annData) return;
@@ -10863,22 +10880,12 @@ async function promoteConcept(annId, conceptIndex) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ concept_index: conceptIndex }),
     });
-    if (!resp.ok) return;
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const result = await resp.json();
-    if (currentJob !== originJob) return;
+    if (currentJobId !== jobId) return;
 
-    // Refresh job data to pick up the promotion
-    const jobResp = await fetch(`${API}/enrich/${jobId}`);
-    if (!jobResp.ok) return;
-    const job = await jobResp.json();
-    if (currentJob !== originJob) return;
-
-    // Update accumulated annotations and re-render
-    accumulatedAnnotations = job.result.annotations || [];
-    normalizedText = job.result.canonical_text ? job.result.canonical_text.full_text : normalizedText;
-    document.getElementById('tooltip').classList.remove('visible');
-    rerenderAnnotatedText();
-    renderConceptsList(accumulatedAnnotations, accumulatedIndividuals);
+    _hideTooltip();
+    _showSwappedConcept([annId], result.promoted_iri);
 
     // Refresh the detail panel to show the new primary in the hierarchy
     const newAnn = _annotationDataById[annId];
@@ -10907,6 +10914,7 @@ async function promoteConcept(annId, conceptIndex) {
     }
   } catch (e) {
     console.error('Promotion failed:', e);
+    if (currentJobId === jobId) _showInfoToast('The concept was not changed. Try again.', 'alert');
   }
 }
 
@@ -10921,18 +10929,12 @@ async function cascadePromote(oldIri, newIri, annotationIds, originJob) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    if (!resp.ok || currentJob !== originJob) return;
-
-    // Refresh job data
-    const jobResp = await fetch(`${API}/enrich/${jobId}`);
-    if (!jobResp.ok) return;
-    const job = await jobResp.json();
-    if (currentJob !== originJob) return;
-    accumulatedAnnotations = job.result.annotations || [];
-    rerenderAnnotatedText();
-    renderConceptsList(accumulatedAnnotations, accumulatedIndividuals);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    if (currentJobId !== jobId) return;
+    _showSwappedConcept(annotationIds, newIri);
   } catch (e) {
     console.error('Cascade promotion failed:', e);
+    if (currentJobId === jobId) _showInfoToast('The related tags were not updated. Try again.', 'alert');
   }
 }
 
