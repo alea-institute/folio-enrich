@@ -1816,11 +1816,16 @@
     color: var(--tooltip-text);
     white-space: nowrap;
     width: max-content;
-    max-width: 420px;
+    max-width: min(420px, calc(100vw - 16px));
     text-align: center;
   }
 
   .concept-tooltip.visible { display: block; }
+  /* The popover's width is capped, so a long name must wrap inside it. */
+  .concept-tooltip :is(.tooltip-label, .tooltip-matched-as, .multi-pill-label) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .concept-tooltip:has([data-review-tag]) {
     max-width: min(420px, calc(100vw - 16px));
     max-height: min(60vh, 420px);
