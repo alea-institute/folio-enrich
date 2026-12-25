@@ -19,6 +19,7 @@ _BLOCK_TAGS = _ELEMENT_TAGS | {
     "section", "summary", "table", "tbody", "tfoot", "thead", "tr", "ul",
 }
 _HIDDEN_STYLE = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", re.IGNORECASE)
+_NOTE_MARK = re.compile(r"[(\[]?(?:\d{1,3}|[*\u2020\u2021]{1,3}|[a-z])[)\]]?")
 _LISTS = ["ol", "ul", "menu"]
 _LIST_STYLE = re.compile(r"(?:^|;)\s*list-style(?:-type)?\s*:([^;]*)", re.IGNORECASE)
 _CSS_NUMBERS = {
@@ -45,8 +46,37 @@ def _parse_html(content: str) -> BeautifulSoup:
         # Removing a parent removes its children, which this list may also hold.
         if not element.decomposed:
             element.decompose()
+    _drop_note_marks(soup)
     _number_lists(soup)
     return soup
+
+
+def _drop_note_marks(soup: BeautifulSoup) -> None:
+    """Take out the raised links to footnotes, as the Word ingestor does.
+
+    "on all claims.<sup>1</sup> For" would read "claims.1 For", which hides the
+    end of the sentence. The number that begins the note itself stays.
+    """
+    for link in soup.find_all("a", href=True):
+        if link.decomposed or not _NOTE_MARK.fullmatch(link.get_text().strip()):
+            continue
+        raised = link.find_parent("sup") or (link if link.find("sup") else None)
+        if raised is None or "#" not in link["href"]:
+            continue
+        marks = re.split(r"[,;\s]+", raised.get_text().strip())
+        if all(map(_NOTE_MARK.fullmatch, marks)) and _follows_text(raised):
+            raised.decompose()
+
+
+def _follows_text(tag: Tag) -> bool:
+    """Whether text comes before *tag* in its own block."""
+    for node in tag.previous_elements:
+        if isinstance(node, Tag):
+            if node.name in _BLOCK_TAGS or node.name == "br":
+                return False
+        elif type(node) in (NavigableString, CData) and node.strip():
+            return True
+    return False
 
 
 def _number_lists(soup: BeautifulSoup) -> None:
