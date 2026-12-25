@@ -19,6 +19,7 @@ class JSONLExporter(ExporterBase):
         lines = []
         for ann in job.result.annotations:
             record = {
+                "id": ann.id,
                 "span_start": ann.span.start,
                 "span_end": ann.span.end,
                 "span_text": ann.span.text,
@@ -49,6 +50,7 @@ class JSONLExporter(ExporterBase):
                 "span_end": ind.span.end,
                 "class_links": [
                     {
+                        **({"annotation_id": cl.annotation_id} if cl.annotation_id else {}),
                         "folio_iri": cl.folio_iri,
                         "folio_label": cl.folio_label,
                         "confidence": cl.confidence,

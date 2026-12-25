@@ -8,6 +8,7 @@ from folio_propositions import ActorRef, AdjudicatorRef, CitationEdge, Propositi
 
 from app.models.job import Job
 from app.services.dependency.parser import iter_spacy_chunks
+from app.services.matching.phrase import contains_phrase
 from app.services.nlp.spacy_singleton import get_spacy_nlp
 from app.services.proposition.lexicon import (
     ASSERTION_FRAMES,
@@ -31,6 +32,14 @@ _COMPLEMENT_DEPS = {"ccomp", "xcomp", "acl"}
 _OPINION_HEADING = re.compile(
     r"^([A-Z][A-Z .'-]*),\s*(?:Ch\.\s*)?J\.\s*\(([^)\n]*)\):", re.MULTILINE
 )
+
+
+def _own_words(root):
+    """Yield *root* and its modifiers, without its relative and participial clauses."""
+    yield root
+    for child in root.children:
+        if child.dep_ not in {"relcl", "acl"}:
+            yield from _own_words(child)
 
 
 class PropositionExtractor:
@@ -323,10 +332,17 @@ class PropositionExtractor:
     @staticmethod
     def _subject_role(verb, fallback: str) -> str:
         subjects = [child for child in verb.children if child.dep_ in {"nsubj", "nsubjpass"}]
+        # The subject's own noun names the speaker. Failing that, a modifier can
+        # ("the defendant's expert"), but not a clause about someone else ("the
+        # doctor who treated the plaintiff").
+        for subject in subjects:
+            word = subject.lemma_.lower()
+            if word in _PARTY_ROLES:
+                return word
+            if word in _COURT_SUBJECTS:
+                return "court"
         subject_words = {
-            token.lemma_.lower()
-            for subject in subjects
-            for token in subject.subtree
+            token.lemma_.lower() for subject in subjects for token in _own_words(subject)
         }
         for role in _PARTY_ROLES:
             if role in subject_words:
@@ -348,7 +364,7 @@ class PropositionExtractor:
         sentence_lower = sentence.text.lower()
         for individual in job.result.individuals:
             mention = individual.mention_text.strip()
-            if mention and mention.lower() in sentence_lower:
+            if contains_phrase(sentence_lower, mention.lower()):
                 edges.append(CitationEdge(
                     edge_type="cites",
                     authority_individual_id=individual.id,

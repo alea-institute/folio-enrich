@@ -1,10 +1,6 @@
 from __future__ import annotations
 
-import logging
-
 from app.services.llm.base import LLMProvider
-
-logger = logging.getLogger(__name__)
 
 EXTRACT_PROMPT = """You are a legal metadata extractor. A pipeline has already extracted entities, relationships, and concepts from the entire document. Use this structured context plus the document bookends to extract metadata fields.
 
@@ -201,8 +197,4 @@ class MetadataExtractor:
             .replace("{doc_type}", doc_type)
             .replace("{context_block}", context_block)
         )
-        try:
-            return await self.llm.structured(prompt, schema=_FIELD_SCHEMA)
-        except Exception:
-            logger.exception("Metadata extraction failed")
-            return {}
+        return await self.llm.structured(prompt, schema=_FIELD_SCHEMA)
