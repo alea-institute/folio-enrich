@@ -8,7 +8,7 @@ import re
 from collections.abc import Iterator
 from email.message import EmailMessage
 
-from app.models.document import DocumentInput
+from app.models.document import DocumentInput, TextElement
 from app.services.ingestion.base import IngestorBase
 from app.services.ingestion.html_ingestor import extract_html_text
 
@@ -20,6 +20,10 @@ _PART_START = re.compile(rb'^--([^\r\n"\\]{1,70}?)[ \t]*\r?\n(?=Content-)', re.M
 # How much of a file's attached messages to parse again, in bytes: this many times the
 # file, and at least this much. What is left goes into the text as it stands.
 _PARSE_AGAIN_TIMES, _PARSE_AGAIN_LEAST = 4, 8_000_000
+# Attached files that hold a signature's code, and nothing to read.
+_SIGNATURES = {"application/pkcs7-signature", "application/x-pkcs7-signature", "application/pgp-signature"}
+# A notice names this many attachments, and counts the rest.
+_NAMED = 10
 _HTML_START = re.compile(r"\s*<(?:!doctype|html|body|div|p|table)\b", re.IGNORECASE)
 
 
@@ -27,16 +31,25 @@ class EmailIngestor(IngestorBase):
     """Extract plain text from EML and MSG email files."""
 
     def ingest(self, doc: DocumentInput) -> str:
+        return self.ingest_with_notices(doc)[0]
+
+    def ingest_with_notices(self, doc: DocumentInput) -> tuple[str, list[TextElement], list[str]]:
+        unread: list[str] = []
+        text = self._ingest(doc, unread)
+        return text, [], [_unread_notice(unread)] if unread else []
+
+    def _ingest(self, doc: DocumentInput, unread: list[str]) -> str:
+        """Return the text, and add the name of each attached file to *unread*."""
         content = doc.content
         filename = (doc.filename or "").lower()
 
         if filename.endswith(".msg"):
-            return self._ingest_msg(content)
+            return self._ingest_msg(content, unread)
         else:
             # Default: EML format (RFC 2822)
-            return self._ingest_eml(content)
+            return self._ingest_eml(content, unread)
 
-    def _ingest_eml(self, content: str) -> str:
+    def _ingest_eml(self, content: str, unread: list[str]) -> str:
         """Parse EML using stdlib email module."""
         # Content may be base64-encoded raw bytes or the EML text directly.
         # Lenient b64decode drops non-alphabet chars, so raw RFC 822 text often
@@ -56,14 +69,14 @@ class EmailIngestor(IngestorBase):
             if msg is None:
                 texts.append(source.decode("utf-8", "replace") if decoded else _decode_unlabeled(source))
                 continue
-            texts.append(self._message_text(msg, source, decoded=decoded))
+            texts.append(self._message_text(msg, source, unread, decoded=decoded))
             waiting.extend(reversed([
                 (attached, own_source, decoded and not encoded)
                 for attached, own_source, encoded in _attached_messages(msg)
             ]))
         return _join_messages(texts)
 
-    def _message_text(self, msg: EmailMessage, source: bytes, *, decoded: bool) -> str:
+    def _message_text(self, msg: EmailMessage, source: bytes, unread: list[str], *, decoded: bool) -> str:
         """The headers and body of one message. *source* is empty when it is part of another's."""
         parts = []
 
@@ -78,6 +91,7 @@ class EmailIngestor(IngestorBase):
 
         # Extract body text
         body = msg.get_body(preferencelist=("plain", "html"))
+        unread.extend(_unread_files(msg, body))
         if body is not None:
             body_content = _body_text(body, decoded=decoded)
             if body.get_content_type() == "text/html":
@@ -94,6 +108,7 @@ class EmailIngestor(IngestorBase):
                 header = b'Content-Type: multipart/mixed; boundary="' + opening[1] + b'"\n\n'
                 inner = _parse(header + rest)
                 part = None if inner is None else inner.get_body(preferencelist=("plain", "html"))
+                unread.extend([] if inner is None else _unread_files(inner, part))
                 text = "" if part is None else _body_text(part, decoded=decoded)
                 is_html = part is not None and part.get_content_type() == "text/html"
             else:
@@ -104,7 +119,7 @@ class EmailIngestor(IngestorBase):
 
         return "\n".join(parts)
 
-    def _ingest_msg(self, content: str) -> str:
+    def _ingest_msg(self, content: str, unread: list[str]) -> str:
         """Parse Outlook ``.msg`` files via ``olefile`` (BSD).
 
         A ``.msg`` file is an OLE2 compound document whose MAPI properties live
@@ -123,6 +138,7 @@ class EmailIngestor(IngestorBase):
         msg_bytes = base64.b64decode(content)
 
         with olefile.OleFileIO(io.BytesIO(msg_bytes)) as ole:
+            unread.extend(_msg_unread_files(ole))
             return _join_messages([self._msg_text(ole, folder) for folder in _msg_folders(ole)])
 
     def _msg_text(self, ole, folder: str) -> str:
@@ -233,6 +249,67 @@ def _attached_messages(msg: EmailMessage) -> Iterator[tuple[EmailMessage | None,
             yield None, part.get_payload(decode=True) or b"", encoded
         elif part.is_multipart():
             waiting.extend(reversed(part.get_payload()))
+
+
+def _unread_files(msg: EmailMessage, body: EmailMessage | None) -> Iterator[str]:
+    """Yield the name of each file attached to *msg*, other than the messages, which are read."""
+    waiting = [msg]
+    while waiting:
+        part = waiting.pop()
+        kind = part.get_content_type()
+        name = part.get_filename()
+        if part is body or kind == "message/rfc822" or kind in _SIGNATURES or (name or "").lower().endswith(".eml"):
+            continue
+        if part.is_multipart():
+            waiting.extend(reversed(part.get_payload()))
+        elif part.get_content_maintype() == "image" and part.get("Content-ID") and not part.is_attachment():
+            continue  # A picture in the message's own text, such as a logo.
+        elif name or part.is_attachment():
+            yield name or ""
+
+
+def _file_name(name: str) -> str:
+    """One line without control characters, and short enough to read."""
+    name = " ".join("".join(char if char.isprintable() else " " for char in name).split())
+    if not name:
+        return "one with no name"
+    return f"“{name if len(name) <= 80 else name[:60] + '…' + name[-19:]}”"
+
+
+def _unread_notice(files: list[str]) -> str:
+    names = [_file_name(name) for name in files]
+    if len(names) == 1:
+        what = f"attachment {names[0]} was" if files[0].strip() else "attachment, which has no name, was"
+        return f"The {what} not read. Upload it separately."
+    if len(names) > _NAMED:
+        names[_NAMED:] = [f"{len(names) - _NAMED} more"]
+    listed = f"{', '.join(names[:-1])}{',' if len(names) > 2 else ''} and {names[-1]}"
+    return f"{len(files)} attachments were not read: {listed}. Upload them separately."
+
+
+def _msg_unread_files(ole) -> Iterator[str]:
+    """Yield the name of each file attached to an Outlook message, or to one inside it."""
+    messages = _msg_folders(ole)
+    for folder in sorted(ole.listdir(streams=False, storages=True)):
+        path = "/".join(folder) + "/"
+        if not folder[-1].startswith("__attach_version1.0_") or f"{path}__substg1.0_3701000D/" in messages:
+            continue
+        if _msg_flag(ole, path, 0x7FFE000B) or _msg_flag(ole, path, 0x37140003) & 4:
+            continue  # PidTagAttachmentHidden, or a picture in the message's own text.
+        if (_msg_str(ole, "370E", path) or "").lower() in _SIGNATURES:  # PidTagAttachMimeTag
+            continue
+        # PidTagAttachLongFilename, PidTagAttachFilename, PidTagDisplayName
+        yield next(filter(None, (_msg_str(ole, name, path) for name in ("3707", "3704", "3001"))), "")
+
+
+def _msg_flag(ole, folder: str, tag: int) -> int:
+    """A number or yes-or-no property of an attachment, or 0. See :func:`_msg_date` for the layout."""
+    stream = f"{folder}__properties_version1.0"
+    data = ole.openstream(stream).read() if ole.exists(stream) else b""
+    for pos in range(8, len(data) - 15, 16):
+        if int.from_bytes(data[pos:pos + 4], "little") == tag:
+            return int.from_bytes(data[pos + 8:pos + 12], "little")
+    return 0
 
 
 def _msg_folders(ole) -> list[str]:
