@@ -7908,15 +7908,21 @@ function updateAnnotationInView(data) {
 // one triggers a full innerHTML rebuild of the annotated text, so a burst can
 // rebuild ~8×/250ms — wasteful, flickery, and it shifts spans under the user's
 // pointer. Coalesce bursts into one rebuild per animation frame; the final,
-// authoritative render still comes from renderResults() on `complete`.
+// authoritative render still comes from renderResults() on `complete`. A long document
+// takes longer than a frame to rebuild, so rest in proportion: the page must stay usable.
 let _rerenderScheduled = false;
+let _nextRerenderAt = 0;
 function rerenderAnnotatedText() {
   if (_rerenderScheduled) return;
   _rerenderScheduled = true;
-  requestAnimationFrame(() => {
+  setTimeout(() => requestAnimationFrame(() => {
     _rerenderScheduled = false;
+    const start = performance.now();
     _rerenderAnnotatedTextNow();
-  });
+    const end = performance.now();
+    const cost = end - start;
+    _nextRerenderAt = cost < 50 ? 0 : end + cost * 4;
+  }), Math.max(0, _nextRerenderAt - performance.now()));
 }
 
 // Preserve the POS layer whenever annotation state or streamed content rebuilds the text.
@@ -8509,6 +8515,17 @@ function renderResults(job) {
   _syncViewMode();
 }
 
+// For spans sorted by start, returns a function that gives the data of the spans covering a
+// position. Positions must only increase, so each span is visited once and not per segment.
+function spansCovering(spans) {
+  let next = 0, open = [];
+  return position => {
+    while (next < spans.length && spans[next].start <= position) open.push(spans[next++]);
+    open = open.filter(span => span.end > position);
+    return open.map(span => span.data);
+  };
+}
+
 function renderAnnotatedText(text, annotations, individuals, properties) {
   const container = document.getElementById('annotatedText');
   const empty = document.getElementById('emptyState');
@@ -8562,6 +8579,9 @@ function renderAnnotatedText(text, annotations, individuals, properties) {
   for (const s of spans) { points.add(s.start); points.add(s.end); }
   const sortedPoints = [...points].sort((a, b) => a - b);
 
+  const [annsAt, indsAt, propsAt] = ['annotation', 'individual', 'property']
+    .map(type => spansCovering(spans.filter(span => span.type === type)));
+
   let pieces = [];
   for (let i = 0; i < sortedPoints.length - 1; i++) {
     const segStart = sortedPoints[i];
@@ -8569,10 +8589,7 @@ function renderAnnotatedText(text, annotations, individuals, properties) {
     if (segStart >= segEnd) continue;
 
     // Find which annotations, individuals, and properties cover this segment
-    let coveringAnns = [];
-    for (const s of spans) {
-      if (s.type === 'annotation' && s.start <= segStart && s.end >= segEnd) coveringAnns.push(s.data);
-    }
+    let coveringAnns = annsAt(segStart);
     // Dedup by primary IRI — keep highest confidence per IRI
     if (!reviewSet && coveringAnns.length >= 2) {
       const iriMap = new Map();
@@ -8586,14 +8603,8 @@ function renderAnnotatedText(text, annotations, individuals, properties) {
       }
       coveringAnns = [...iriMap.values()];
     }
-    const coveringInds = [];
-    for (const s of spans) {
-      if (s.type === 'individual' && s.start <= segStart && s.end >= segEnd) coveringInds.push(s.data);
-    }
-    const coveringProps = [];
-    for (const s of spans) {
-      if (s.type === 'property' && s.start <= segStart && s.end >= segEnd) coveringProps.push(s.data);
-    }
+    const coveringInds = indsAt(segStart);
+    const coveringProps = propsAt(segStart);
 
     const segText = escapeHtml(text.slice(segStart, segEnd));
 
