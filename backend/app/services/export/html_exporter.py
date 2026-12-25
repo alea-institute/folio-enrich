@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import html
 import json
+from collections import defaultdict
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from app.models.annotation import UNION_CONCEPT_FIELDS
@@ -14,6 +16,57 @@ from app.services.web_formats import HEX_COLOR, http_url
 def _esc(value: str) -> str:
     """HTML-escape text after dropping control characters HTML disallows."""
     return html.escape(strip_xml_illegal(value))
+
+
+class _Mark(NamedTuple):
+    """One highlight: the characters it covers and the tags that show it."""
+
+    start: int
+    end: int
+    seq: int
+    open_tag: str
+    link: str
+
+
+def _weave(chars: list[str], marks: list[_Mark]) -> str:
+    """Put the tags of *marks* around the characters they cover.
+
+    Highlights can overlap in part, and one tag can sit inside another. HTML
+    allows neither crossed tags nor a link inside a link, and a browser "repairs"
+    both by moving a highlight to other words. So a highlight that would cross
+    another is split where the other ends, and text links to its innermost tag.
+    """
+    starts: dict[int, list[_Mark]] = defaultdict(list)
+    ends: set[int] = set()
+    for mark in marks:
+        if mark.start < mark.end:
+            starts[mark.start].append(mark)
+            ends.add(mark.end)
+
+    parts: list[str] = []
+    active: list[_Mark] = []  # from the outermost to the innermost
+    shown: list[tuple[int, str]] = []  # the open tags, each with its mark's number
+    done = 0
+    for offset in sorted({*starts, *ends}):
+        parts.extend(chars[done:offset])
+        done = offset
+        active = [mark for mark in active if mark.end > offset]
+        # The longest goes outermost. Of two equal spans, a later one wraps an earlier.
+        active += sorted(starts.get(offset, ()), key=lambda mark: (-mark.end, -mark.seq))
+
+        linked = next((mark for mark in reversed(active) if mark.link), None)
+        tags = [
+            (mark.seq, tag) for mark in active
+            for tag in (mark.open_tag, mark.link if mark is linked else "") if tag
+        ]
+        same = 0
+        while same < min(len(tags), len(shown)) and tags[same] == shown[same]:
+            same += 1
+        parts.extend("</a>" if tag.startswith("<a ") else "</span>" for _, tag in reversed(shown[same:]))
+        parts.extend(tag for _, tag in tags[same:])
+        shown = tags
+    parts.extend(chars[done:])
+    return "".join(parts)
 
 
 class HTMLExporter(ExporterBase):
@@ -33,23 +86,13 @@ class HTMLExporter(ExporterBase):
 
         # Escape and sanitize per character so list indices stay equal to the
         # document's character offsets (escaping the whole string first turns
-        # "&" into five list items and shifts every later tag). Tags are
-        # collected per offset and woven in once, so inserting one kind of span
-        # never shifts the offsets of another.
+        # "&" into five list items and shifts every later tag).
         n = len(full_text)
         chars = [_esc(c) for c in full_text]
-        # (start, end, seq, tag) per offset; ordered when woven in below.
-        opens: list[list[tuple[int, int, int, str]]] = [[] for _ in range(n + 1)]
-        closes: list[list[tuple[int, int, int, str]]] = [[] for _ in range(n + 1)]
-        seq = 0
+        marks: list[_Mark] = []
 
-        def add_tag(start: int, end: int, open_tag: str, close_tag: str) -> None:
-            nonlocal seq
-            start = max(0, min(start, n))
-            end = max(start, min(end, n))
-            opens[start].append((start, end, seq, open_tag))
-            closes[end].append((start, end, seq, close_tag))
-            seq += 1
+        def add_mark(start: int, end: int, open_tag: str, link: str = "") -> None:
+            marks.append(_Mark(max(0, start), min(end, n), len(marks), open_tag, link))
 
         for ann in job.result.annotations:
             if not ann.concepts:
@@ -84,7 +127,7 @@ class HTMLExporter(ExporterBase):
                 branch_color += "18"
             style = f"border-bottom-color: {border_color}; background-color: {branch_color};"
 
-            close_tag = "</span>"
+            link = ""
             open_tag = (
                 f'<span class="folio-annotation" '
                 f'style="{_esc(style)}" '
@@ -95,12 +138,12 @@ class HTMLExporter(ExporterBase):
             if url := http_url(concept.folio_iri):
                 target = urlsplit(url)
                 href = _esc(target._replace(path=f"{target.path}/html").geturl())
-                open_tag += f'><a href="{href}" title="{tooltip}" class="folio-link">'
-                close_tag = "</a>" + close_tag
+                open_tag += ">"
+                link = f'<a href="{href}" title="{tooltip}" class="folio-link">'
             else:
                 open_tag += f' title="{tooltip}">'
 
-            add_tag(ann.span.start, ann.span.end, open_tag, close_tag)
+            add_mark(ann.span.start, ann.span.end, open_tag, link)
 
         # Individual spans (top border style)
         for ind in job.result.individuals:
@@ -110,7 +153,6 @@ class HTMLExporter(ExporterBase):
             border_color = "#009688" if ind.individual_type == "legal_citation" else "#FF9800"
 
             style = f"border-top: 2px solid {border_color}; background-color: {border_color}12;"
-            close_tag = "</span>"
             open_tag = (
                 f'<span class="folio-individual" '
                 f'style="{_esc(style)}" '
@@ -118,14 +160,13 @@ class HTMLExporter(ExporterBase):
                 f'data-individual-type="{_esc(ind.individual_type)}" '
                 f'title="{tooltip}">'
             )
-            add_tag(ind.span.start, ind.span.end, open_tag, close_tag)
+            add_mark(ind.span.start, ind.span.end, open_tag)
 
         # Property spans (purple wavy underline)
         for prop in job.result.properties:
             label = prop.folio_label or prop.property_text
             tooltip = _esc(f"{label} — {prop.folio_definition or 'OWL ObjectProperty'}")
 
-            close_tag = "</span>"
             open_tag = (
                 f'<span class="folio-property" '
                 f'style="text-decoration: underline wavy #9C27B0; text-underline-offset: 3px;" '
@@ -133,18 +174,9 @@ class HTMLExporter(ExporterBase):
                 f'data-iri="{_esc(prop.folio_iri or "#")}" '
                 f'title="{tooltip}">'
             )
-            add_tag(prop.span.start, prop.span.end, open_tag, close_tag)
+            add_mark(prop.span.start, prop.span.end, open_tag)
 
-        # Nest properly: at an offset the longest span opens first (outermost)
-        # and the latest-starting span closes first (innermost). Identical spans
-        # keep the old order: one added later wraps the earlier one.
-        parts: list[str] = []
-        for i in range(n + 1):
-            parts.extend(t[3] for t in sorted(closes[i], key=lambda t: (-t[0], t[2])))
-            parts.extend(t[3] for t in sorted(opens[i], key=lambda t: (-t[1], -t[2])))
-            if i < n:
-                parts.append(chars[i])
-        body = "".join(parts)
+        body = _weave(chars, marks)
 
         # Build triples table HTML
         triples_html = ""
