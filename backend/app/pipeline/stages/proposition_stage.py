@@ -28,6 +28,7 @@ def _locate(quote: str, text: str, hint: int) -> tuple[int, int] | None:
 
     Models copy words well and count characters badly. They also drop line
     breaks and straighten curly quotes, so those differences do not count.
+    Whole words come first: "it was valid" also sits inside "permit was valid".
     """
     words = [
         re.sub("[\"“”]", "[\"“”]", re.sub("['‘’]", "['‘’]", re.escape(word)))
@@ -36,7 +37,11 @@ def _locate(quote: str, text: str, hint: int) -> tuple[int, int] | None:
     if not words:
         return None
     spans = [m.span() for m in re.finditer(r"\s+".join(words), text)]
-    return min(spans, key=lambda span: abs(span[0] - hint), default=None)
+
+    def cuts_a_word(span: tuple[int, int]) -> bool:
+        return any(0 < at < len(text) and text[at - 1 : at + 1].isalnum() for at in span)
+
+    return min(spans, key=lambda span: (cuts_a_word(span), abs(span[0] - hint)), default=None)
 
 
 class EarlyPropositionStage(PipelineStage):

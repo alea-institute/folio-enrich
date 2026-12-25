@@ -7,7 +7,7 @@ import pytest
 from app.config import settings
 from app.models.document import CanonicalText, DocumentInput
 from app.models.job import Job
-from app.pipeline.stages.proposition_stage import EarlyPropositionStage
+from app.pipeline.stages.proposition_stage import EarlyPropositionStage, _locate
 
 TEXT = "Costs follow. The café’s\nlease ended early. Costs follow. Rent was paid."
 TYPE = "Factual Statement"
@@ -53,6 +53,17 @@ async def test_repeated_quote_goes_to_the_nearest_place(monkeypatch) -> None:
     second = TEXT.rindex("Costs follow")
     item = {"start_char": second + 4, "end_char": second + 9, "text": "Costs follow"}
     assert await _found(monkeypatch, item) == [(second, "Costs follow")]
+
+
+@pytest.mark.parametrize(
+    "text, quote, hint, start",
+    [
+        ("The permit was valid. All agree it was valid.", "it was valid", 0, 32),
+        ("The act is void1 and the lease ended.", "The act is void", 9, 0),  # a footnote mark
+    ],
+)
+def test_whole_words_win_over_part_of_a_word(text, quote, hint, start) -> None:
+    assert _locate(quote, text, hint) == (start, start + len(quote))
 
 
 @pytest.mark.asyncio
