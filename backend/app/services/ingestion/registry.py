@@ -194,3 +194,8 @@ def ingest_with_elements(doc: DocumentInput) -> tuple[str, list[TextElement]]:
     """Ingest document returning both raw text and structural elements."""
     ingestor = get_ingestor(doc.format)
     return ingestor.ingest_with_elements(doc)
+
+
+def ingest_with_notices(doc: DocumentInput) -> tuple[str, list[TextElement], list[str]]:
+    """Return the text, its structure, and a sentence for each part left unread."""
+    return get_ingestor(doc.format).ingest_with_notices(doc)
