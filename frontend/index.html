@@ -13609,7 +13609,16 @@ async function loadInsights() {
   const jobId = currentJobId;
   const stillWanted = () => request === _insightsRequest && currentJobId === jobId;
 
-  const url = _insightsScope === 'job' && currentJobId
+  if (_insightsScope === 'job' && !currentJobId) {
+    panel.innerHTML = `
+      <div class="insights-header">
+        <h3>Feedback &amp; Insights</h3>
+        <div class="insights-actions">${renderScopeToggle()}</div>
+      </div>
+      <div class="insights-empty">Open a document to see its feedback.</div>`;
+    return;
+  }
+  const url = _insightsScope === 'job'
     ? `${API}/feedback/insights/${currentJobId}`
     : `${API}/feedback/insights`;
 
@@ -13849,8 +13858,8 @@ function renderInsightsPanel(data) {
 function renderScopeToggle() {
   const jobActive = _insightsScope === 'job';
   return `
-    <button class="small ${jobActive ? 'primary' : 'secondary'}" onclick="_insightsScope='job'; loadInsights()">This Job</button>
-    <button class="small ${!jobActive ? 'primary' : 'secondary'}" onclick="_insightsScope='all'; loadInsights()">All Jobs</button>
+    <button class="small ${jobActive ? 'primary' : 'secondary'}" aria-pressed="${jobActive}" onclick="_insightsScope='job'; loadInsights()">This Job</button>
+    <button class="small ${!jobActive ? 'primary' : 'secondary'}" aria-pressed="${!jobActive}" onclick="_insightsScope='all'; loadInsights()">All Jobs</button>
   `;
 }
 
@@ -13877,7 +13886,7 @@ async function exportFeedback(format) {
 
 async function clearAllFeedback() {
   if (reviewBusy()) return;
-  if (!confirm('Clear all feedback? This cannot be undone.')) return;
+  if (!confirm('Clear ratings and notes on every document? This cannot be undone.')) return;
   try {
     const resp = await fetch(`${API}/feedback`, { method: 'DELETE' });
     if (resp.status === 403) { _showInfoToast('Admin only on this server'); return; }
