@@ -31,9 +31,26 @@ class CandidateIdentity(BaseModel):
     annotation_id: str | None = None
 
 
-class FeedbackItem(BaseModel):
+# What a removal once wrote over the reader's note.
+_OLD_REMOVAL_NOTES = ("Removed as false positive", "Bulk removed as false positive")
+
+
+class RemovalRecord(BaseModel):
+    """Why a tag was removed and how it was rated before, apart from the reader's note."""
+
+    removal_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    rating_before_removal: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def _move_old_reason(self):
+        if self.rating == "dismissed" and self.removal_reason is None and self.comment in _OLD_REMOVAL_NOTES:
+            self.removal_reason, self.comment = self.comment, ""
+        return self
+
+
+class FeedbackItem(RemovalRecord):
     id: str = Field(default_factory=lambda: str(uuid4()))
-    rating: str  # "up" or "down"
+    rating: str  # "up", "down", "dismissed", or "" for a note alone
     stage: str | None = None  # target a specific stage event, or None for whole annotation
     comment: str = ""
     created_at: str = Field(

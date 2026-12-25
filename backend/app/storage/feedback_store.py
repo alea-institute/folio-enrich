@@ -96,6 +96,8 @@ class FeedbackStore:
         # Aggregate by stage
         by_stage: dict[str, dict[str, int]] = {}
         for e in entries:
+            if not e.rating:
+                continue  # A note alone.
             stage_key = e.stage or "overall"
             if stage_key not in by_stage:
                 by_stage[stage_key] = {"up": 0, "down": 0, "dismissed": 0}

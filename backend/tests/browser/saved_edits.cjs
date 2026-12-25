@@ -162,6 +162,31 @@ async function unratedNoteAsksForRating(browser) {
   assert.deepEqual(job.result.annotations[0].feedback[0], { id: 'fb', rating: 'down', comment: 'No rating yet' });
 }
 
+// A removal used to put its own words in the note box after a reload.
+async function removedTagKeepsItsNoteAfterReload(browser) {
+  const stub = server();
+  const [court] = stub.job.result.annotations;
+  const down = { id: 'fb', rating: 'down', comment: 'Wrong court' };
+  Object.assign(court, { state: 'rejected', feedback: [{ ...down, rating: 'dismissed', removal_reason: 'Removed as false positive' }] });
+  const posts = [];
+  const { page, settled, errors } = await openApp(browser, call => {
+    if (call.method === 'POST') posts.push(call.path);
+    if (!call.path.endsWith('/restore')) return stub.api(call);
+    Object.assign(court, { state: 'confirmed', feedback: [down] });
+    return { json: { status: 'restored', feedback: [down] } };
+  }, { query: `?job=${JOB}` });
+  await span(page, 'court').click();
+  await settled();
+  assert.equal(await page.locator('#detailFeedbackNote').inputValue(), 'Wrong court');
+  await page.evaluate(() => restoreAnnotation('court'));
+  await settled();
+  assert.deepEqual(posts.filter(path => path === '/feedback'), [], 'the note was saved a second time');
+  await span(page, 'court').click();
+  assert.equal(await page.locator('#tooltip [data-rating="down"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('#tooltipNoteInput').inputValue(), 'Wrong court');
+  assert.deepEqual(errors, []);
+}
+
 async function lateFailureLeavesNewJobAlone(browser) {
   let release;
   const gate = new Promise(resolve => { release = resolve; });
@@ -218,6 +243,7 @@ async function removalSurvivesRefetch(browser) {
 }
 
 run({
+  removedTagKeepsItsNoteAfterReload,
   undoKeepsRatingAndNote, removalSurvivesRefetch,
   removedTagSurvivesReload, swapSurvivesNextEditAndReload, ratingAndNoteSurviveReload,
   failedEditsSaySo, failedNoteIsRetried, unratedNoteAsksForRating, lateFailureLeavesNewJobAlone,

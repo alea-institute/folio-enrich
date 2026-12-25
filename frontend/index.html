@@ -10868,9 +10868,11 @@ async function restoreAnnotation(annId) {
   _hideTooltip();
   _dismissUndoToast();
 
+  let data;
   try {
     const resp = await fetch(`${API}/enrich/${jobId}/annotations/${encodeURIComponent(annId)}/restore`, { method: 'POST' });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    data = await resp.json();
   } catch {
     if (currentJobId !== jobId) return;
     _updateAnnotationSpanState([annId], 'rejected');
@@ -10879,9 +10881,23 @@ async function restoreAnnotation(annId) {
   }
   if (currentJobId !== jobId) return;
   if (currentJob !== job) _updateAnnotationSpanState([annId], 'confirmed');
+  _showRestoredRating(annId, data.feedback);
   cacheState();
   _updateDetailDismissBtn(annId);
-  // Restoring a tag clears its feedback on the server. Save the rating and note again.
+  await _saveRestoredNote(annId, data.feedback);
+}
+
+// After a reload this page knows only that the tag was removed. The server knows its rating.
+function _showRestoredRating(annId, feedback = []) {
+  if (_feedbackCache[annId] !== 'dismissed') return;
+  if (feedback.length) _feedbackCache[annId] = feedback[0].rating;
+  else delete _feedbackCache[annId];
+  _editTags([annId], tag => { tag.feedback = feedback; });
+}
+
+// Restoring a tag brings back its saved rating and note. Save again what the server lacks.
+async function _saveRestoredNote(annId, feedback = []) {
+  if (feedback.length && !_unsavedNotes.has(annId)) return;
   if (['up', 'down'].includes(_feedbackCache[annId])) await saveNote(annId, _noteCache[annId] || '');
 }
 
@@ -10922,24 +10938,28 @@ async function restoreAnnotations(annIds) {
   _hideTooltip();
   _dismissUndoToast();
 
-  let done = 0;
-  while (done < annIds.length && await fetch(
-    `${API}/enrich/${jobId}/annotations/${encodeURIComponent(annIds[done])}/restore`, { method: 'POST' },
-  ).then(resp => resp.ok, () => false)) done++;
+  const restored = [];
+  for (const annId of annIds) {
+    const data = await fetch(
+      `${API}/enrich/${jobId}/annotations/${encodeURIComponent(annId)}/restore`, { method: 'POST' },
+    ).then(resp => (resp.ok ? resp.json() : null)).catch(() => null);
+    if (!data) break;
+    restored.push([annId, data.feedback]);
+  }
   if (currentJobId !== jobId) return;
 
-  const left = annIds.slice(done);
+  const left = annIds.slice(restored.length);
   if (currentJob !== job) _updateAnnotationSpanState(annIds, 'confirmed');
   if (left.length) {
     _updateAnnotationSpanState(left, 'rejected');
     _showUndoToast(`${left.length} of ${annIds.length} tags were not restored`, () => restoreAnnotations(left), null, 0);
   }
+  for (const [annId, feedback] of restored) _showRestoredRating(annId, feedback);
   cacheState();
   annIds.forEach(_updateDetailDismissBtn);
-  // As in restoreAnnotation: save the ratings and notes that restoring cleared.
-  for (const annId of annIds.slice(0, done)) {
+  for (const [annId, feedback] of restored) {
     if (currentJobId !== jobId) return;
-    if (['up', 'down'].includes(_feedbackCache[annId])) await saveNote(annId, _noteCache[annId] || '');
+    await _saveRestoredNote(annId, feedback);
   }
 }
 
@@ -13972,11 +13992,12 @@ function renderInsightsPanel(data) {
                   </td>
                   <td style="text-align:center">
                     <span class="${fb.rating === 'up' ? 'insights-rating-up' : 'insights-rating-down'}">
-                      ${fb.rating === 'up' ? _thumbUpIcon : fb.rating === 'dismissed' ? '&#x1F6AB;' : _thumbDownIcon}
+                      ${!fb.rating ? '' : fb.rating === 'up' ? _thumbUpIcon : fb.rating === 'dismissed' ? '&#x1F6AB;' : _thumbDownIcon}
                     </span>
                   </td>
                   <td>
                     ${fb.comment ? `<div class="insights-comment">${escapeHtml(fb.comment)}</div>` : ''}
+                    ${fb.removal_reason ? `<div class="insights-comment">${escapeHtml(fb.removal_reason)}</div>` : ''}
                     ${fb.stage ? `<div style="font-size:11px;color:var(--text-dim);margin-top:4px">Stage: ${escapeHtml(fb.stage)}</div>` : ''}
                     ${lineageHtml}
                   </td>

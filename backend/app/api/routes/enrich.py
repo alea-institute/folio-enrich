@@ -403,11 +403,9 @@ def _dismiss_annotation(ann: Annotation, now: str, *, bulk: bool = False) -> Non
     ))
 
 
-def _restore_annotation(ann: Annotation, *, preserve_feedback: bool = False) -> None:
+def _restore_annotation(ann: Annotation) -> None:
     ann.state = "confirmed"
     ann.dismissed_at = None
-    if not preserve_feedback:
-        ann.feedback = []
     ann.lineage.append(StageEvent(stage="user", action="user_restored", detail="Restored from dismissed state"))
 
 
@@ -447,7 +445,7 @@ async def apply_class_review(
             if ann.state != "rejected":
                 result.update(status="not_rejected", current_state=ann.state)
                 return result
-            _restore_annotation(ann, preserve_feedback=True)
+            _restore_annotation(ann)
             if ann.reviewer_verdict == "rejected":
                 ann.reviewer_verdict = "unreviewed"
             result.update(status="restored", annotation_id=annotation_id)
@@ -564,7 +562,7 @@ async def reject_annotation(
             return False
         _dismiss_annotation(ann, datetime.now(timezone.utc).isoformat())
         upsert_feedback_for_annotation(
-            job_id=str(job_id), annotation=ann, rating="dismissed", comment="Removed as false positive",
+            job_id=str(job_id), annotation=ann, rating="dismissed", removal_reason="Removed as false positive",
         )
         primary_iri = ann.concepts[0].folio_iri if ann.concepts else None
         same_iri_count = 0
@@ -590,7 +588,7 @@ async def reject_annotation(
 @router.post("/{job_id}/annotations/{annotation_id}/restore")
 async def restore_annotation(job_id: UUID, annotation_id: str, request: Request) -> dict:
     """Restore a dismissed annotation (set state back to confirmed)."""
-    from app.api.routes.feedback import remove_feedback_for_annotation
+    from app.api.routes.feedback import undo_removal_feedback
 
     if (await load_job_for_write(job_id, request)).review_set:
         return await apply_class_review(
@@ -605,8 +603,11 @@ async def restore_annotation(job_id: UUID, annotation_id: str, request: Request)
             result.update(status="not_rejected", current_state=ann.state)
             return False
         _restore_annotation(ann)
-        remove_feedback_for_annotation(str(job_id), annotation_id)
-        result.update(status="restored", annotation_id=annotation_id)
+        undo_removal_feedback(str(job_id), ann)
+        result.update(
+            status="restored", annotation_id=annotation_id,
+            feedback=[item.model_dump(mode="json") for item in ann.feedback],
+        )
         return True
 
     if await _job_store.update(job_id, restore) is None:
@@ -645,7 +646,8 @@ async def bulk_reject_annotations(job_id: UUID, req: BulkRejectRequest, request:
                 revisions[ann.id] = ann.review_revision
             else:
                 upsert_feedback_for_annotation(
-                    job_id=str(job_id), annotation=ann, rating="dismissed", comment="Bulk removed as false positive",
+                    job_id=str(job_id), annotation=ann, rating="dismissed",
+                    removal_reason="Bulk removed as false positive",
                 )
             rejected_ids.append(ann.id)
         return bool(rejected_ids)
