@@ -69,6 +69,31 @@ async function popoverFitsTheScreen(browser) {
   assert.deepEqual(outside, []);
 }
 
+async function longNamesWrapInThePopover(browser) {
+  for (const viewport of [{ width: 320, height: 568 }, PHONE, { width: 1400, height: 900 }]) {
+    const { page } = await openDemo(browser, viewport, { query: '?demo=lease' });
+    const name = "Employer's Failure to Obtain Workers' Compensation Insurance Policy";
+    const id = await page.evaluate(label => currentJob.result.annotations.find(item => item.concepts[0]?.folio_label === label).id, name);
+    await page.locator(`#annotatedText [data-ann-id="${id}"]`).first().click();
+    await page.locator('#tooltip.visible').getByText(name).waitFor();
+    await page.waitForTimeout(100);  // the popover is placed in the next frame
+    const outside = await page.evaluate(() => {
+      const tooltip = document.getElementById('tooltip');
+      const { left, right } = tooltip.getBoundingClientRect();
+      const words = document.createTreeWalker(tooltip, NodeFilter.SHOW_TEXT);
+      const found = [];
+      while (words.nextNode()) {
+        const range = document.createRange();
+        range.selectNodeContents(words.currentNode);
+        const box = range.getBoundingClientRect();
+        if (box.width && (box.left < left || box.right > right)) found.push(words.currentNode.textContent);
+      }
+      return found;
+    });
+    assert.deepEqual(outside, [], `${viewport.width}px`);
+  }
+}
+
 async function tappedTagStaysVisible(browser) {
   const { page } = await openDemo(browser, PHONE);
   const tag = page.locator('#annotatedText .annotation-span').nth(6);
@@ -101,4 +126,4 @@ async function desktopKeepsItsColumns(browser) {
   assert.equal(await page.locator('#uploadZone').isVisible(), true);
 }
 
-run({ nothingIsCutOff, resultsComeIntoViewOnce, popoverFitsTheScreen, tappedTagStaysVisible, inputCollapsesByTouch, desktopKeepsItsColumns });
+run({ nothingIsCutOff, resultsComeIntoViewOnce, popoverFitsTheScreen, longNamesWrapInThePopover, tappedTagStaysVisible, inputCollapsesByTouch, desktopKeepsItsColumns });
