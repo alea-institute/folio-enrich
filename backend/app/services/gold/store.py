@@ -656,18 +656,24 @@ class GoldStore:
             ann = self.export_dir / f"{export_slug}.ann"
             manifest = self.export_dir / "manifest.json"
             readme = self.export_dir / "README.md"
+            # Read before the first write: the manifest lists every other record too.
+            manifest_data = {"manifest_schema_version": 1, "opinions": []}
+            if manifest.exists():
+                try:
+                    manifest_data = json.loads(manifest.read_text(encoding="utf-8"))
+                except (ValueError, OSError) as exc:
+                    raise GoldDataError(f"export refused: cannot read gold manifest: {exc}") from exc
+            if not session.validation_of and any(
+                item.get("slug") == export_slug and item.get("session_id") != session.session_id
+                for item in manifest_data.get("opinions", [])
+            ):
+                raise ValueError(f"export refused: another session already uses the slug {export_slug}")
             _atomic_write(jsonl, "".join(json.dumps(record, sort_keys=True) + "\n" for record in records))
             propositions = [c.proposition for c in session.candidates if c.outcome in ("accepted", "edited")]
             propositions.extend(item.proposition for item in session.hand_added)
             _atomic_write(ann, BratExporter.export_propositions(propositions))
             density = self._density(session, job.result.canonical_text)
             now = datetime.now(timezone.utc)
-            manifest_data = {"manifest_schema_version": 1, "opinions": []}
-            if manifest.exists():
-                try:
-                    manifest_data = json.loads(manifest.read_text(encoding="utf-8"))
-                except (ValueError, OSError):
-                    pass
             entry = {
             "slug": export_slug, "session_id": session.session_id, "job_id": session.job_id,
             "document_id": session.document_id, "annotator": session.annotator,
