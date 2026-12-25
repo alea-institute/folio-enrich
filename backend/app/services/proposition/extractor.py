@@ -311,6 +311,10 @@ class PropositionExtractor:
         tokens = sorted(root.subtree, key=lambda item: item.i)
         start = tokens[0].idx
         end = tokens[-1].idx + len(tokens[-1].text)
+        # The parser hangs the "and" before the sentence's next clause on this one.
+        joined = re.search(r"[\s,;]+(?:and|or|but|nor|yet|so)[\s,]*$", text[start:end], re.IGNORECASE)
+        if joined:
+            end = start + joined.start()
         return PropositionExtractor._trim_span(text, start, end)
 
     @staticmethod
