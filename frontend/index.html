@@ -13393,8 +13393,6 @@ function renderGraph(elkResult, data) {
       div.appendChild(countSpan);
     }
 
-    div.addEventListener('click', () => handleGraphNodeClick(elkNode.id));
-    div.addEventListener('dblclick', (e) => { e.stopPropagation(); handleGraphNodeDblClick(elkNode.id); });
     container.appendChild(div);
   });
 
@@ -13675,8 +13673,31 @@ async function handleGraphNodeClick(iriHash) {
   }
 }
 
+// The first click of two expands its concept, and the redraw can move another one, or
+// nothing, under the second. So listen on the viewport, and act on the concept clicked first.
+// A redraw during the second click also stops the dblclick event, so its press is enough.
+let _graphClickedId = null;
+function _moveToClickedConcept() {
+  const id = _graphClickedId;
+  _graphClickedId = null;
+  if (id) handleGraphNodeDblClick(id);
+}
+document.getElementById('graphViewport').addEventListener('mousedown', event => {
+  if (event.detail === 2) _moveToClickedConcept();
+});
+document.getElementById('graphViewport').addEventListener('click', event => {
+  if (event.detail > 1) return;  // part of a double-click
+  _graphClickedId = event.target.closest('.graph-node')?.dataset.iriHash ?? null;
+  if (_graphClickedId) void handleGraphNodeClick(_graphClickedId);
+});
+document.getElementById('graphViewport').addEventListener('dblclick', _moveToClickedConcept);
+
+// Its details load behind this dialog, so show the move here too. Opening the graph
+// drops the expansion that the first of the two clicks asked for.
 function handleGraphNodeDblClick(iriHash) {
-  loadConceptDetail(_graphNodeIri(iriHash));
+  const iri = _graphNodeIri(iriHash);
+  loadConceptDetail(iri);
+  void openGraphModal(iri);
 }
 
 function mergeGraphData(extra) {
