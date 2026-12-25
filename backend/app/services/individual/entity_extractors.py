@@ -454,13 +454,24 @@ class CopyrightExtractor(EntityExtractor):
     def confidence(self) -> float:
         return 0.93
 
+    _WORD = r"(?!All\s+[Rr]ights)[A-Z][\w&'’-]*"
+    _SPACE = r"[^\S\n]+"
+    _BREAK = r"[^\S\n]*\n[^\S\n]*"
+    _JOIN = r"(?:of|and|the|for|&)"
     _PATTERN = re.compile(
         r"(?:©|Copyright\s*(?:\(c\)|©)?)\s*\d{4}(?:\s*[-–]\s*\d{4})?"
         # The owner: capitalized words, ending at a sentence's or line's end.
-        r"(?:\s+(?-i:(?:by\s+)?(?!All\s+[Rr]ights)[A-Z][\w&'’-]*"
-        r"(?:(?:\.?,?[^\S\n]+(?:(?:Inc|LLC|LLP|LP|Ltd|Corp|Co|Company)\b)"
+        rf"(?:\s+(?-i:(?:by\s+)?{_WORD}"
+        rf"(?:(?:\.?,?{_SPACE}(?:(?:Inc|LLC|LLP|LP|Ltd|Corp|Co|Company)\b)"
         r"|(?<=\b[A-Z])\.[^\S\n]*[A-Z][\w'’-]*"
-        r"|[^\S\n]+(?:(?:of|and|the|for|&)[^\S\n]+)*(?!All\s+[Rr]ights)[A-Z][\w&'’-]*)"
+        rf"|{_SPACE}(?:{_JOIN}{_SPACE})*{_WORD}"
+        # The next line is often a heading, so the name goes on there only with a
+        # sign that it does: a joining word at the break, a company's suffix that
+        # starts the line, or "All rights reserved" after the name.
+        rf"|(?:{_SPACE}|{_BREAK})(?:{_JOIN}(?:{_SPACE}|{_BREAK}))+{_WORD}"
+        rf"|,?{_BREAK}(?:Inc|LLC|LLP|LP|Ltd|Limited|Corp|Corporation|Co|Company)\b"
+        r"(?=[^\S\n]*(?:[.,]|$|\n|All\s+[Rr]ights))"
+        rf"|{_BREAK}(?=(?:{_WORD}{_SPACE}){{0,4}}{_WORD}[.,]?{_SPACE}All\s+[Rr]ights){_WORD})"
         r")*(?:(?<=Inc)\.|(?<=Ltd)\.|(?<=Corp)\.|(?<=Co)\.)?))?",
         re.IGNORECASE,
     )
