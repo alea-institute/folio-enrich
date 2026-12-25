@@ -198,7 +198,7 @@
     --conf-high-bg: rgba(76,175,124,0.12);
     --conf-mid: #e8a54c;
     --conf-mid-bg: rgba(232,165,76,0.12);
-    --conf-low: #e05555;
+    --conf-low: #e87070;
     --conf-low-bg: rgba(224,85,85,0.12);
 
     /* Feedback */
@@ -241,20 +241,20 @@
     --branch-document-artifact: #e8a54c;
     --branch-document-metadata: #d4956a;
     --branch-engagement-terms: #4caf7c;
-    --branch-event: #e05555;
+    --branch-event: #e87070;
     --branch-financial-concepts: #f0c040;
     --branch-folio-type: #e8a54c;
     --branch-forums-venues: #e887a0;
     --branch-governmental-body: #6c8cff;
     --branch-industry: #4caf7c;
     --branch-language: #e8a54c;
-    --branch-legal-authorities: #e05555;
+    --branch-legal-authorities: #e87070;
     --branch-legal-entity: #7bed9f;
     --branch-legal-use-cases: #b07ee8;
     --branch-location: #5ec4d4;
     --branch-matter-narrative: #b07ee8;
     --branch-matter-narrative-format: #5ec4d4;
-    --branch-objectives: #e05555;
+    --branch-objectives: #e87070;
     --branch-service: #50c8ff;
     --branch-standards-compatibility: #8b8fa3;
     --branch-status: #e8a54c;
@@ -324,7 +324,7 @@
     --conf-high-bg: rgba(22,163,74,0.10);
     --conf-mid: #92400e;
     --conf-mid-bg: rgba(217,119,6,0.10);
-    --conf-low: #dc2626;
+    --conf-low: #c81e1e;
     --conf-low-bg: rgba(220,38,38,0.10);
 
     /* Feedback */
@@ -446,7 +446,7 @@
     --conf-high-bg: rgba(76,175,124,0.12);
     --conf-mid: #e8a54c;
     --conf-mid-bg: rgba(232,165,76,0.12);
-    --conf-low: #e05555;
+    --conf-low: #e87070;
     --conf-low-bg: rgba(224,85,85,0.12);
 
     /* Feedback */
@@ -489,20 +489,20 @@
     --branch-document-artifact: #e8a54c;
     --branch-document-metadata: #d4956a;
     --branch-engagement-terms: #4caf7c;
-    --branch-event: #e05555;
+    --branch-event: #e87070;
     --branch-financial-concepts: #f0c040;
     --branch-folio-type: #e8a54c;
     --branch-forums-venues: #e887a0;
     --branch-governmental-body: #6c8cff;
     --branch-industry: #4caf7c;
     --branch-language: #e8a54c;
-    --branch-legal-authorities: #e05555;
+    --branch-legal-authorities: #e87070;
     --branch-legal-entity: #7bed9f;
     --branch-legal-use-cases: #b07ee8;
     --branch-location: #5ec4d4;
     --branch-matter-narrative: #b07ee8;
     --branch-matter-narrative-format: #5ec4d4;
-    --branch-objectives: #e05555;
+    --branch-objectives: #e87070;
     --branch-service: #50c8ff;
     --branch-standards-compatibility: #8b8fa3;
     --branch-status: #e8a54c;
@@ -549,7 +549,7 @@
     --conf-high-bg: rgba(22,163,74,0.10);
     --conf-mid: #92400e;
     --conf-mid-bg: rgba(217,119,6,0.10);
-    --conf-low: #dc2626;
+    --conf-low: #c81e1e;
     --conf-low-bg: rgba(220,38,38,0.10);
     --feedback-positive: #16a34a;
     --feedback-positive-bg: rgba(22,163,74,0.10);
@@ -774,8 +774,7 @@
      toggle. The popover mirrors .system-popover's anchored, fixed, viewport-clamped
      styling; rows are role="menuitemradio". No animation on the palette swap. */
   .ontology-btn { gap: 5px; }
-  .ontology-btn .ont-caret { font-size: 9px; opacity: 0.9; }
-  .ontology-btn:hover .ont-caret { opacity: 1; }
+  .ontology-btn .ont-caret { font-size: 9px; }
   .ontology-btn[aria-expanded="true"] .ont-caret { transform: rotate(180deg); }
   .ontology-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .ontology-btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; pointer-events: none; }
@@ -1453,10 +1452,7 @@
   }
   .status-chip.clickable .chip-gear {
     font-size: 10px;
-    opacity: 0.85;
-    transition: opacity 0.2s;
   }
-  .status-chip.clickable:hover .chip-gear { opacity: 1; }
 
   /* ── Consolidated System status chip + anchored popover (Phase 03) ──
      Box metrics inherit .status-chip verbatim (padding:3px 10px; gap:5px;
@@ -1512,10 +1508,9 @@
      Mirrors the System chip disclosure: anchored fixed popover, viewport-clamped
      in JS. Box metrics inherit .status-chip; the caret reads as expandable. */
   .annotations-chip .chip-caret {
-    font-size: 9px; opacity: 0.9; margin-left: 1px;
-    transition: opacity 0.2s, transform 0.2s;
+    font-size: 9px; margin-left: 1px;
+    transition: transform 0.2s;
   }
-  .annotations-chip:hover .chip-caret { opacity: 1; }
   .annotations-chip[aria-expanded="true"] .chip-caret { transform: rotate(180deg); }
   /* Keyboard focus ring — never bare outline:none (WCAG 2.4.7) */
   .annotations-chip:focus-visible {
@@ -1561,16 +1556,16 @@
   /* 6px dot (svg 8px × r=6 in 16-unit viewBox), matching the amber LLM dot. */
   .system-status-icon svg { width: 8px; height: 8px; display: block; }
   .system-status-name { font-size: 13px; font-weight: 600; color: var(--text); }
-  .system-status-detail { font-size: 12px; font-weight: 400; color: var(--text-dim); }
+  .system-status-detail { font-size: 12px; font-weight: 400; color: color-mix(in srgb, var(--text-dim) 60%, var(--text)); }
   .system-status-annotation {
-    font-size: 11px; font-weight: 600; color: var(--text-dim);
+    font-size: 11px; font-weight: 600; color: color-mix(in srgb, var(--text-dim) 60%, var(--text));
   }
   .system-status-annotation:empty { display: none; }
   /* FOLIO Manage action (D-08) — accent text link, right-aligned in its row. */
   .system-status-action {
     margin-left: auto;
     background: none; border: none; padding: 2px 4px;
-    font-size: 11px; font-weight: 600; color: var(--accent);
+    font-size: 11px; font-weight: 600; color: color-mix(in srgb, var(--accent) 60%, var(--text));
     cursor: pointer; white-space: nowrap; border-radius: 3px;
   }
   .system-status-action:hover { text-decoration: underline; }
@@ -2203,7 +2198,7 @@
     width: 6px; height: 6px; border-radius: 50%; display: inline-block;
   }
   /* Concepts chip */
-  .layer-chip[data-layer="concepts"]          { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
+  .layer-chip[data-layer="concepts"]          { background: color-mix(in srgb, var(--accent) 15%, transparent); color: color-mix(in srgb, var(--accent) 60%, var(--text)); }
   .layer-chip[data-layer="concepts"] .chip-dot { background: var(--accent); }
   .layer-chip[data-layer="concepts"]:not(.active) { background: var(--surface2); color: var(--text-dim); border-color: transparent; }
   .layer-chip[data-layer="concepts"]:not(.active) .chip-dot { background: transparent; }
@@ -2213,12 +2208,12 @@
   .layer-chip[data-layer="individuals"]:not(.active) { background: var(--surface2); color: var(--text-dim); border-color: transparent; }
   .layer-chip[data-layer="individuals"]:not(.active) .chip-dot { background: transparent; }
   /* Properties chip */
-  .layer-chip[data-layer="properties"]          { background: color-mix(in srgb, var(--layer-properties) 15%, transparent); color: var(--purple); }
+  .layer-chip[data-layer="properties"]          { background: color-mix(in srgb, var(--layer-properties) 15%, transparent); color: color-mix(in srgb, var(--purple) 60%, var(--text)); }
   .layer-chip[data-layer="properties"] .chip-dot { background: var(--purple); }
   .layer-chip[data-layer="properties"]:not(.active) { background: var(--surface2); color: var(--text-dim); border-color: transparent; }
   .layer-chip[data-layer="properties"]:not(.active) .chip-dot { background: transparent; }
 
-  .layer-chip[data-layer="pos"]          { background: color-mix(in srgb, var(--layer-pos) 15%, transparent); color: var(--layer-pos); }
+  .layer-chip[data-layer="pos"]          { background: color-mix(in srgb, var(--layer-pos) 15%, transparent); color: color-mix(in srgb, var(--layer-pos) 60%, var(--text)); }
   .layer-chip[data-layer="pos"] .chip-dot { background: var(--layer-pos); }
   .layer-chip[data-layer="pos"]:not(.active) { background: var(--surface2); color: var(--text-dim); border-color: transparent; }
   .layer-chip[data-layer="pos"]:not(.active) .chip-dot { background: transparent; }
