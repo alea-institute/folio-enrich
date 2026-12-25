@@ -28,7 +28,7 @@ class FeedbackStore:
         data = entry.model_dump_json(indent=2)
         fd, tmp_path = tempfile.mkstemp(dir=self.base_dir, suffix=".tmp")
         try:
-            with open(fd, "w") as f:
+            with open(fd, "w", encoding="utf-8") as f:
                 f.write(data)
             Path(tmp_path).rename(path)
         except BaseException:
@@ -39,13 +39,13 @@ class FeedbackStore:
         path = self._feedback_path(feedback_id)
         if not path.exists():
             return None
-        return FeedbackEntry.model_validate_json(path.read_text())
+        return FeedbackEntry.model_validate_json(path.read_text(encoding="utf-8"))
 
     async def list_all(self) -> list[FeedbackEntry]:
         entries: list[FeedbackEntry] = []
         for path in sorted(self.base_dir.glob("*.json")):
             try:
-                entries.append(FeedbackEntry.model_validate_json(path.read_text()))
+                entries.append(FeedbackEntry.model_validate_json(path.read_text(encoding="utf-8")))
             except Exception:
                 continue
         return entries
@@ -71,7 +71,7 @@ class FeedbackStore:
         """Find existing feedback for an ordinary tag or a specific review candidate."""
         for path in self.base_dir.glob("*.json"):
             try:
-                entry = FeedbackEntry.model_validate_json(path.read_text())
+                entry = FeedbackEntry.model_validate_json(path.read_text(encoding="utf-8"))
                 if (entry.job_id == job_id and entry.annotation_id == annotation_id
                         and entry.candidate_id == candidate_id):
                     return entry

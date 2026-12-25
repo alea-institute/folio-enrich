@@ -43,7 +43,7 @@ async def seed_demo_jobs(store: JobStore | None = None) -> int:
 
     for path in sorted(DEMOS_DIR.rglob("*.json")):
         try:
-            payload = json.loads(path.read_text())
+            payload = json.loads(path.read_text(encoding="utf-8"))
         except Exception:
             logger.warning("Skipping unreadable json under demos/: %s", path.name, exc_info=True)
             continue

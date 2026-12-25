@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import json
 import logging
 import os
@@ -15,6 +14,11 @@ from pathlib import Path
 from threading import Lock
 from uuid import UUID
 from weakref import WeakValueDictionary
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
 
 from app.config import settings
 from app.models.job import Job, ReviewOperation
@@ -66,7 +70,11 @@ def _thread_lock(path: Path) -> LockType:
 def _job_lock(path: Path) -> Iterator[None]:
     # Lock the stable store directory because atomic saves replace job inodes.
     # This serializes file mutations across processes without leaving lock files.
+    # Windows has no such lock; the desktop app there runs one process.
     with _thread_lock(path):
+        if fcntl is None:
+            yield
+            return
         fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
@@ -79,7 +87,7 @@ def _write_job_atomically(path: Path, data: str, *, overwrite: bool = True) -> N
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     tmp_path = Path(tmp_name)
     try:
-        with open(fd, "w") as f:
+        with open(fd, "w", encoding="utf-8") as f:
             f.write(data)
         if overwrite:
             tmp_path.replace(path)
@@ -115,7 +123,7 @@ def _job_header(path: Path) -> tuple[str, str | None]:
         updated_m = _UPDATED_RE.search(scope) or _CREATED_RE.search(scope)
         status, updated = status_m.group(1), (updated_m.group(1) if updated_m else None)
     else:  # Unexpected layout: fall back to a full parse.
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         status = data.get("status", "")
         updated = data.get("updated_at") or data.get("created_at")
     _HEADER_CACHE[key] = (stamp, status, updated)
@@ -167,7 +175,7 @@ class JobStore:
     def _read_job(self, path: Path) -> Job | None:
         if not path.exists():
             return None
-        data = path.read_text()
+        data = path.read_text(encoding="utf-8")
         return Job.model_validate_json(data)
 
     async def load(self, job_id: UUID) -> Job | None:
@@ -238,7 +246,7 @@ class JobStore:
         jobs = []
         for path in sorted(self.base_dir.glob("*.json")):
             try:
-                jobs.append(Job.model_validate_json(path.read_text()))
+                jobs.append(Job.model_validate_json(path.read_text(encoding="utf-8")))
             except Exception:
                 continue
         return jobs
@@ -278,7 +286,7 @@ class JobStore:
                     # The header can predate a save or deletion. Recheck the
                     # current record while holding the lock through publication.
                     with _job_lock(path):
-                        data = json.loads(path.read_text())
+                        data = json.loads(path.read_text(encoding="utf-8"))
                         if data.get("status", "") in _INACTIVE_STATUSES:
                             continue
                         latest = data.get("updated_at") or data.get("created_at")
@@ -311,7 +319,7 @@ class JobStore:
         for path in self.base_dir.glob("*.json"):
             try:
                 with _job_lock(path):
-                    data = json.loads(path.read_text())
+                    data = json.loads(path.read_text(encoding="utf-8"))
                     if data.get("status", "") in _TERMINAL_STATUSES:
                         continue
                     _fail_job(path, data, "Job interrupted by server restart")
@@ -332,7 +340,7 @@ class JobStore:
 
         for session_path in (self.base_dir / "gold_sessions").glob("*.json"):
             try:
-                data = json.loads(session_path.read_text())
+                data = json.loads(session_path.read_text(encoding="utf-8"))
                 job_id = data.get("job_id")
                 if isinstance(job_id, str) and not data.get("exported_at"):
                     unexported_job_ids.add(job_id)
@@ -344,7 +352,7 @@ class JobStore:
                 continue
             try:
                 with _job_lock(path):
-                    data = json.loads(path.read_text())
+                    data = json.loads(path.read_text(encoding="utf-8"))
                     if data.get("review_set"):
                         continue
                     updated = data.get("updated_at") or data.get("created_at")
