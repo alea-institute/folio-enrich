@@ -68,7 +68,11 @@ SHARED_CLAUSE_VERBS_IF_PAUSED = frozenset({"agree", "disagree", "rule", "explain
 
 # The words between "assume" and "that" when a court declines to decide the point:
 # "arguendo", "without deciding", "but do not decide", "for the sake of argument",
-# "for purposes of this appeal". Any other word ends the phrase.
+# "for purposes of this appeal". Any other word ends the phrase. Only an opener
+# starts one: "assume the motion was timely" and "assumed the risk" are plain.
+ARGUENDO_OPENERS = frozenset({"arguendo", "without", "but", "only", "for"})
+# These need one of the other words after them: "assumed for himself" is plain too.
+ARGUENDO_LINKS = frozenset("without but only for the of this so do does did not".split())
 ARGUENDO_WORDS = frozenset(
     "arguendo without so deciding holding but do does did not decide only for the "
     "sake purpose purposes of this argument appeal analysis motion opinion".split()

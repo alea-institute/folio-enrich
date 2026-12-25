@@ -61,8 +61,17 @@ def test_a_long_aside_after_that_still_leaves_an_assumption():
     assert found.proposition_type == "arguendo assumption"
 
 
-def test_an_unqualified_assumption_is_not_arguendo():
-    [found] = _extract("We assume that the jury followed its instructions.")
+@pytest.mark.parametrize(
+    "text",
+    [
+        "We assume that the jury followed its instructions.",
+        "We assume the jury followed its instructions.",
+        "We assume the motion was timely.",
+        "The tenant assumed the lease and the landlord is bound.",
+    ],
+)
+def test_an_unqualified_assumption_is_not_arguendo(text):
+    [found] = _extract(text)
     assert found.proposition_type == "Judicial Legal Conclusion"
 
 

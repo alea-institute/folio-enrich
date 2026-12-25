@@ -16,6 +16,8 @@ from app.services.proposition.lexicon import (
     QUOTED_AUTHORITY_FRAME,
     QUOTED_COURT_FRAME,
     ARGUENDO_FRAME,
+    ARGUENDO_LINKS,
+    ARGUENDO_OPENERS,
     ARGUENDO_WORDS,
     COURT_LAW,
     PARTY_FACT,
@@ -282,11 +284,13 @@ class PropositionExtractor:
         words up to "that" instead. The clause is None if they do not lead to one.
         """
         qualified = sentence.start < verb.i and verb.nbor(-1).lower_ == "even"
+        phrase = False
         for token in sentence.doc[verb.i + 1 : sentence.end]:
             if token.lower_ == "that":
                 return qualified, token.head if token.dep_ == "mark" else None
-            if token.lower_ in ARGUENDO_WORDS:
-                qualified = True
+            if token.lower_ in ARGUENDO_OPENERS or (phrase and token.lower_ in ARGUENDO_WORDS):
+                phrase = True
+                qualified = qualified or token.lower_ not in ARGUENDO_LINKS
             elif not token.is_punct and not token.is_space:
                 break
         return qualified, None
