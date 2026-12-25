@@ -44,10 +44,13 @@ async def test_seed_demo_jobs_registers_and_loads(tmp_path: Path) -> None:
         pytest.skip("no demo files generated yet")
 
     store = JobStore(base_dir=tmp_path)
-    before = len(PROTECTED_JOB_IDS)
     seeded = await seed_demo_jobs(store)
     assert seeded > 0
-    assert len(PROTECTED_JOB_IDS) >= before + seeded
+    # PROTECTED_JOB_IDS is global, and starting the app in an earlier test fills it with
+    # the same ids, so check membership rather than growth.
+    demo_ids = {p.stem for p in tmp_path.glob("*.json")}
+    assert len(demo_ids) == seeded
+    assert demo_ids <= PROTECTED_JOB_IDS
     # every seeded file is a loadable completed job
     for p in tmp_path.glob("*.json"):
         job = await store.load(__import__("uuid").UUID(p.stem))
