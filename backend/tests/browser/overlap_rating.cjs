@@ -16,6 +16,8 @@ async function openOverlap(browser, { fail = false } = {}) {
     if (path !== '/feedback') return undefined;
     if (fail) return { status: 500, json: {} };
     saved.push([body.annotation_id, body.rating]);
+    // The server puts each rating on the job, so the next read returns it.
+    job.result.annotations.find(tag => tag.id === body.annotation_id).feedback = [{ rating: body.rating, comment: body.comment }];
     return { status: 201, json: { id: 'fb' } };
   }, { query: `?job=${JOB}` });
   const { page } = app;
