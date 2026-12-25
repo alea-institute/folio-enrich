@@ -76,6 +76,7 @@ async function aLargeGraphStaysReadable(browser) {
 async function aMouseClickLeavesTheView(browser) {
   const { page, errors } = await openGraph(browser);
   await page.waitForTimeout(450);
+  await page.evaluate(() => { _graphExpandedNodes.add('Deed'); });  // so the click does not redraw
   await page.evaluate(() => { _graphTransform.scale = 0.4; applyGraphTransform(); });
   await page.locator('.graph-node', { hasText: 'Deed' }).click();
   assert.equal(await page.evaluate(() => _graphTransform.scale), 0.4);
