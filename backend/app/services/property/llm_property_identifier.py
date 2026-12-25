@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
+from functools import partial
 from uuid import uuid4
 
 from app.models.annotation import (
@@ -15,9 +15,17 @@ from app.models.annotation import (
 from app.models.document import TextChunk
 from app.services.folio.folio_service import FolioService
 from app.services.llm.base import LLMProvider
+from app.services.llm.batch import (
+    gather_bounded,
+    result_rows,
+    row_confidence,
+    row_strings,
+    row_text,
+)
 from app.services.llm.prompts.property_extraction import (
     build_property_extraction_prompt,
 )
+from app.services.matching.casefold import lower_same_length
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +45,20 @@ class LLMPropertyIdentifier:
         *,
         document_type: str = "",
     ) -> list[PropertyAnnotation]:
-        """Extract properties from a single chunk using LLM."""
+        """Extract properties from a single chunk, or none if the request fails."""
+        return await self.identify_batch(
+            [chunk], annotations, existing_properties, document_type=document_type
+        )
+
+    async def _request(
+        self,
+        chunk: TextChunk,
+        annotations: list[Annotation],
+        existing_properties: list[PropertyAnnotation],
+        *,
+        document_type: str = "",
+    ) -> list[PropertyAnnotation]:
+        """Send one chunk to the LLM and read its reply."""
         chunk_start = chunk.start_offset
         chunk_end = chunk.end_offset
 
@@ -81,41 +102,34 @@ class LLMPropertyIdentifier:
             from app.services.llm.prompts.templates import get_branch_detail
             prompt += "\n\nUnion ontology branches:\n" + get_branch_detail("both")
 
-        try:
-            result = await self.llm.structured(
-                prompt,
-                schema={
-                    "type": "object",
+        result = await self.llm.structured(
+            prompt,
+            schema={
+                "type": "object",
+                "properties": {
                     "properties": {
-                        "properties": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "property_text": {"type": "string"},
-                                    "folio_label": {"type": "string"},
-                                    "domain_annotation_ids": {
-                                        "type": "array",
-                                        "items": {"type": "string"},
-                                    },
-                                    "range_annotation_ids": {
-                                        "type": "array",
-                                        "items": {"type": "string"},
-                                    },
-                                    "confidence": {"type": "number"},
-                                    "is_new": {"type": "boolean"},
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "property_text": {"type": "string"},
+                                "folio_label": {"type": "string"},
+                                "domain_annotation_ids": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
                                 },
+                                "range_annotation_ids": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
+                                },
+                                "confidence": {"type": "number"},
+                                "is_new": {"type": "boolean"},
                             },
-                        }
-                    },
+                        },
+                    }
                 },
-            )
-        except Exception:
-            logger.exception(
-                "LLM property identification failed for chunk %d",
-                chunk.chunk_index,
-            )
-            return []
+            },
+        )
 
         new_properties: list[PropertyAnnotation] = []
         ann_by_id = {a.id: a for a in annotations}
@@ -127,7 +141,7 @@ class LLMPropertyIdentifier:
         except Exception:
             all_prop_labels = {}
 
-        for item in result.get("properties", []):
+        for item in result_rows(result, "properties"):
             is_new = item.get("is_new", True)
 
             if not is_new:
@@ -138,23 +152,23 @@ class LLMPropertyIdentifier:
                 continue
 
             # New property from LLM
-            prop_text = item.get("property_text", "")
+            prop_text = row_text(item, "property_text")
             if not prop_text:
                 continue
 
             # Find span in chunk text
             pos = chunk.text.find(prop_text)
             if pos < 0:
-                pos = chunk.text.lower().find(prop_text.lower())
+                pos = lower_same_length(chunk.text).find(lower_same_length(prop_text))
             if pos < 0:
                 continue
 
             doc_start = chunk_start + pos
             doc_end = doc_start + len(prop_text)
-            confidence = max(0.0, min(1.0, item.get("confidence", 0.5)))
+            confidence = row_confidence(item)
 
             # Try to resolve FOLIO property from label
-            folio_label = item.get("folio_label", "")
+            folio_label = row_text(item, "folio_label")
             folio_iri = None
             folio_definition = None
             folio_examples = None
@@ -211,15 +225,15 @@ class LLMPropertyIdentifier:
         chunk_end: int,
     ) -> None:
         """Apply LLM domain/range links to existing properties in-place."""
-        prop_text = item.get("property_text", "")
+        prop_text = row_text(item, "property_text")
 
         for prop in existing_properties:
             if prop.span.end <= chunk_start or prop.span.start >= chunk_end:
                 continue
             if prop.property_text.lower() == prop_text.lower():
                 # Add domain/range annotation references to lineage
-                domain_ids = item.get("domain_annotation_ids", [])
-                range_ids = item.get("range_annotation_ids", [])
+                domain_ids = row_strings(item, "domain_annotation_ids")
+                range_ids = row_strings(item, "range_annotation_ids")
 
                 detail_parts = []
                 if domain_ids:
@@ -232,7 +246,7 @@ class LLMPropertyIdentifier:
                         stage="property_extraction",
                         action="enriched",
                         detail=f"llm: linked {', '.join(detail_parts)}",
-                        confidence=item.get("confidence", 0.5),
+                        confidence=row_confidence(item),
                     ))
                 break
 
@@ -243,23 +257,25 @@ class LLMPropertyIdentifier:
         existing_properties: list[PropertyAnnotation],
         *,
         document_type: str = "",
+        errors: list[Exception] | None = None,
     ) -> list[PropertyAnnotation]:
-        """Process all chunks in parallel, returning new properties."""
-        tasks = [
-            self.identify_properties(
-                chunk, annotations, existing_properties,
+        """Return the new properties of every chunk. Each failed request joins *errors*."""
+        results = await gather_bounded(
+            partial(
+                self._request, chunk, annotations, existing_properties,
                 document_type=document_type,
             )
             for chunk in chunks
-        ]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        )
         all_new: list[PropertyAnnotation] = []
-        for chunk, result in zip(chunks, results):
+        for chunk, result in zip(chunks, results, strict=True):
             if isinstance(result, Exception):
                 logger.error(
-                    "LLM property ID failed for chunk %d: %s",
-                    chunk.chunk_index, result,
+                    "LLM extraction of properties failed for chunk %d",
+                    chunk.chunk_index, exc_info=result,
                 )
+                if errors is not None:
+                    errors.append(result)
             else:
                 all_new.extend(result)
         return all_new

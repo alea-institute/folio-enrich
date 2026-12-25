@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from app.models.job import Job, JobStatus
+from app.pipeline.failures import record_batch_failures
 from app.pipeline.stages.base import PipelineStage
 from app.services.concept.llm_concept_identifier import LLMConceptIdentifier
 from app.services.llm.base import LLMProvider
@@ -25,9 +26,11 @@ class LLMConceptStage(PipelineStage):
             return job
 
         chunks = job.result.canonical_text.chunks
+        errors: list[Exception] = []
         results = await self.identifier.identify_concepts_batch(
-            chunks, ontology_id=job.ontology
+            chunks, ontology_id=job.ontology, errors=errors
         )
+        record_batch_failures(job, self.name, errors, len(chunks), "text chunks")
 
         # Store raw LLM concepts in metadata for later reconciliation
         llm_concepts: dict[str, list[dict]] = {}
