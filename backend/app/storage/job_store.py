@@ -520,9 +520,14 @@ class JobStore:
         "Too many concurrent jobs". Reconcile them to ``failed`` so the active
         count reflects reality. Returns the number reconciled.
         """
+        return await _finish_in_thread(self._fail_orphaned_now)
+
+    def _fail_orphaned_now(self) -> int:
         reconciled = 0
         for path in self.base_dir.glob("*.json"):
             try:
+                if _job_header(path)[0] in _TERMINAL_STATUSES:
+                    continue
                 with _job_lock(path):
                     data = json.loads(path.read_text(encoding="utf-8"))
                     if data.get("status", "") in _TERMINAL_STATUSES:
@@ -540,6 +545,9 @@ class JobStore:
         if retention_days is None:
             retention_days = settings.job_retention_days
         cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
+        return await _finish_in_thread(self._cleanup_now, cutoff)
+
+    def _cleanup_now(self, cutoff: datetime) -> int:
         deleted = 0
         unexported_job_ids: set[str] = set()
 
@@ -556,6 +564,10 @@ class JobStore:
             if path.stem in PROTECTED_JOB_IDS or path.stem in unexported_job_ids:
                 continue
             try:
+                # The start of the file gives its age, so only an old job is parsed.
+                updated = _job_header(path)[1]
+                if not updated or datetime.fromisoformat(updated) >= cutoff:
+                    continue
                 with _job_lock(path):
                     data = json.loads(path.read_text(encoding="utf-8"))
                     if data.get("review_set"):
