@@ -16,9 +16,11 @@ import asyncio
 
 import pytest
 
+from eval import runner
+from eval.baseline import compare, load_baseline, save_baseline
 from eval.gold_schema import GoldCandidate, GoldEntry, GoldSpan, load_gold
 from eval.metrics import PredSpan, iri_key, score_entry, score_set
-from eval.runner import DEFAULT_GOLD, run_eval
+from eval.runner import DEFAULT_BASELINE, DEFAULT_GOLD, run_eval
 
 
 # ── fast: metric primitives ──────────────────────────────────────────────── #
@@ -101,6 +103,81 @@ def test_committed_gold_is_wellformed():
     assert all(e.expected_iri and e.expected_label for e in scored)
 
 
+# ── fast: regression baseline ────────────────────────────────────────────── #
+def _both(outcome):
+    return {"off": outcome, "on": outcome}
+
+
+def test_loss_in_both_arms_is_a_regression():
+    """OFF-vs-ON deltas stay at zero here, so only the baseline can catch it."""
+    diff = compare({"g1": _both("TP"), "g2": _both("TN")}, {"g1": _both("FN"), "g2": _both("FP")})
+
+    assert diff["regressed"] == [
+        "g1 (NER off): TP -> FN", "g1 (NER on): TP -> FN",
+        "g2 (NER off): TN -> FP", "g2 (NER on): TN -> FP",
+    ]
+
+
+def test_miss_that_becomes_a_wrong_label_is_a_regression():
+    assert compare({"g": _both("FN")}, {"g": {"off": "FN", "on": "FN+FP"}})["regressed"] == [
+        "g (NER on): FN -> FN+FP"
+    ]
+
+
+def test_improvements_and_gold_edits_do_not_regress():
+    diff = compare({"g1": _both("FN"), "old": _both("TP")}, {"g1": _both("TP"), "new": _both("FN")})
+
+    assert diff == {
+        "regressed": [],
+        "improved": ["g1 (NER off): FN -> TP", "g1 (NER on): FN -> TP"],
+        "added": ["new"],
+        "removed": ["old"],
+    }
+
+
+def test_baseline_round_trips(tmp_path):
+    outcomes = {"g1": _both("TP")}
+    save_baseline(tmp_path / "b" / "base.json", {"mode": "deterministic", "outcomes": outcomes})
+
+    assert load_baseline(tmp_path / "b" / "base.json") == outcomes
+
+
+@pytest.mark.parametrize(("outcome", "status"), [("TP", 0), ("FN", 2)])
+def test_check_exit_status(monkeypatch, tmp_path, outcome, status):
+    path = tmp_path / "base.json"
+    save_baseline(path, {"mode": "deterministic", "outcomes": {"g1": _both("TP")}})
+    prf = {"precision": 1.0, "recall": 1.0, "f1": 1.0, "tp": 1, "fp": 0, "fn": 0}
+    report = {
+        "mode": "deterministic", "outcomes": {"g1": _both(outcome)}, "ner_off": prf, "ner_on": prf,
+        "delta": prf, "gold_entries_scored": 1, "gold_entries_total": 1, "docs": ["d"],
+        "fidelity": "", "recommendation": "", "changed_outcomes": [],
+    }
+
+    async def fake_eval(_gold):
+        return report
+
+    monkeypatch.setattr(runner, "run_eval", fake_eval)
+    monkeypatch.setattr("sys.argv", ["runner", "--check", "--baseline", str(path)])
+
+    assert runner.main() == status
+
+
+def test_unreadable_ontology_is_an_error_not_a_regression(monkeypatch):
+    def broken(*_args):
+        raise OSError("truncated ontology")
+
+    monkeypatch.setattr("app.services.folio.folio_service.FolioService.get_instance", broken)
+
+    with pytest.raises(OSError, match="truncated ontology"):
+        asyncio.run(run_eval([_entry("g1", 5, 14, "https://x/RA")]))
+
+
+def test_committed_baseline_covers_the_scored_gold():
+    scored = {e.gold_id for e in load_gold(DEFAULT_GOLD) if e.is_scored}
+
+    assert scored & load_baseline(DEFAULT_BASELINE).keys()
+
+
 # ── eval tier: drives the real deterministic pipeline ────────────────────── #
 @pytest.fixture(scope="module")
 def contract_gold():
@@ -122,6 +199,14 @@ def test_deterministic_eval_runs_and_is_recall_safe(contract_gold):
     assert rep["recommendation"] in (
         "FLIP_SUPPORTED", "HOLD_recall_regression", "HOLD_no_f1_gain", "INSUFFICIENT_GOLD",
     )
+
+
+@pytest.mark.eval
+@pytest.mark.timeout(600)
+def test_no_gold_entry_falls_below_the_baseline():
+    rep = asyncio.run(run_eval(load_gold(DEFAULT_GOLD)))
+
+    assert compare(load_baseline(DEFAULT_BASELINE), rep["outcomes"])["regressed"] == []
 
 
 @pytest.mark.eval

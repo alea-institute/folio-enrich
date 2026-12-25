@@ -10,9 +10,12 @@ of failing the test.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from functools import cache
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -63,3 +66,18 @@ def playwright_module(node: str) -> str | None:
         if _launches(node, candidate):
             return str(candidate)
     return None
+
+
+def run_browser_scenario(script: str, scenario: str) -> None:
+    """Run one scenario of a ``tests/browser`` script against the real frontend."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    module = playwright_module(node)
+    if module is None:
+        pytest.skip("No Playwright package with a launchable Chromium")
+    run = subprocess.run(
+        [node, str(REPO / "backend/tests/browser" / script), module, str(REPO / "frontend"), scenario],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert run.returncode == 0, run.stderr[-4000:]

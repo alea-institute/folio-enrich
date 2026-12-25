@@ -50,17 +50,17 @@ def test_dropped_legacy_doc_goes_to_extraction(html):
     # backend's 400 ("save as .docx") reaches the editor, not file.text() garbage.
     binary = re.search(r"const EXTRACT_BINARY_EXTS = \[([^\]]+)\]", html).group(1)
     assert "'doc'" in binary and "'docx'" in binary
-    process = _function_body(html, "processFile")
-    assert "ta.placeholder = `Could not extract text from ${file.name}: ${e.message}`" in process
-    assert "err.detail" in process
+    assert "errorDetail(" in _function_body(html, "readUpload")
+    assert "Could not load ${file.name}" in _function_body(html, "processFile")
 
 
 def test_leaving_demo_clears_results_and_header(html):
     assert "if (isDemoMode) exitDemoMode({ clearResults: true });" in _function_body(html, "submitEnrichmentForTransition")
     assert "exitDemoMode({ clearResults: true })" in _function_body(html, "toggleDemoMode")
-    clear = _function_body(html, "clearResultsOnly")
+    assert "clearRenderedResults();" in _function_body(html, "clearResultsOnly")
+    clear = _function_body(html, "clearRenderedResults")
     assert "hideDocTypeBanner();" in clear
-    assert "triTab.textContent = 'Triples'" in clear
+    assert "textContent = 'Triples'" in clear
 
 
 def test_skipped_llm_stages_render_as_skipped(html):

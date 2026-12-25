@@ -25,6 +25,7 @@ from app.services.embedding.service import EmbeddingService
 from app.services.entity_ruler import semantic_ruler as sr
 from app.services.entity_ruler.semantic_ruler import SemanticEntityRuler
 from app.services.folio.folio_service import FOLIOConcept, LabelInfo
+from app.services.llm.batch import MAX_CONCURRENT_REQUESTS
 from app.storage import job_store as js
 from app.storage.job_store import JobStore
 
@@ -171,7 +172,7 @@ async def test_concept_batch_bounds_concurrent_requests():
               for i in range(60)]
     with patch.object(lci, "build_concept_identification_prompt", return_value="p"):
         out = await lci.LLMConceptIdentifier(_LLM()).identify_concepts_batch(chunks)
-    assert peak <= lci.MAX_CONCURRENT_CHUNK_REQUESTS
+    assert peak <= MAX_CONCURRENT_REQUESTS
     assert peak > 1  # still concurrent
     assert len(out) == 60 and all(len(v) == 1 for v in out.values())
 

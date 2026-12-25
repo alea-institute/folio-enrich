@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import json
 
-from app.models.annotation import UNION_CONCEPT_FIELDS
+from app.models.annotation import UNION_CONCEPT_FIELDS, TripleLink
 from app.models.job import Job
 from app.services.export.base import ExporterBase, union_cells
 from app.services.export.sanitize import has_formula_prefix, spreadsheet_csv_writer
@@ -89,7 +89,7 @@ class Neo4jExporter(ExporterBase):
 
         # Individual nodes and relationships
         for ind in job.result.individuals:
-            ind_id = f"ind_{ind.id[:8]}"
+            ind_id = f"ind_{ind.id}"
             write_node([
                 ind_id,
                 ind.name,
@@ -115,7 +115,7 @@ class Neo4jExporter(ExporterBase):
 
         # Property nodes and relationships
         for prop in job.result.properties:
-            prop_id = f"prop_{prop.id[:8]}"
+            prop_id = f"prop_{prop.id}"
             write_node([
                 prop_id,
                 prop.folio_label or prop.property_text,
@@ -144,24 +144,31 @@ class Neo4jExporter(ExporterBase):
                     ])
 
         # Triple relationships (subject → predicate → object)
+        individual_ids = {ind.id for ind in job.result.individuals}
+
+        def endpoint(links: list[TripleLink]) -> str | None:
+            """Return the node a triple's end refers to, writing it if needed.
+
+            Importers reject a relationship whose node is missing. A triple can
+            link to a concept that no annotation carries, so its node comes from
+            the link. An individual that is no longer in the result is skipped.
+            """
+            for link in links:
+                if link.entity_type == "individual" and link.entity_id in individual_ids:
+                    return f"ind_{link.entity_id}"
+                if link.entity_type == "concept" and link.folio_iri:
+                    if link.folio_iri not in seen_concepts:
+                        seen_concepts.add(link.folio_iri)
+                        write_node([
+                            link.folio_iri, link.folio_label or link.folio_iri,
+                            link.folio_iri, "", "Concept",
+                        ] + [""] * len(extra))
+                    return link.folio_iri
+            return None
+
         for t in job.result.triples:
-            # Find subject/object node IDs from links
-            subj_id = None
-            for link in t.subject_links:
-                if link.entity_type == "individual" and link.entity_id:
-                    subj_id = f"ind_{link.entity_id[:8]}"
-                    break
-                elif link.entity_type == "concept" and link.folio_iri:
-                    subj_id = link.folio_iri
-                    break
-            obj_id = None
-            for link in t.object_links:
-                if link.entity_type == "individual" and link.entity_id:
-                    obj_id = f"ind_{link.entity_id[:8]}"
-                    break
-                elif link.entity_type == "concept" and link.folio_iri:
-                    obj_id = link.folio_iri
-                    break
+            subj_id = endpoint(t.subject_links)
+            obj_id = endpoint(t.object_links)
             if subj_id and obj_id:
                 rel_type = t.predicate.upper().replace(" ", "_")
                 write_relationship([

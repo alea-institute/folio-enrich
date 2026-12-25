@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import json
 import logging
 import os
@@ -10,13 +9,20 @@ import tempfile
 from _thread import LockType
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
 from uuid import UUID
 from weakref import WeakValueDictionary
 
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+
 from app.config import settings
+from app.models.annotation import Annotation, StageEvent
 from app.models.job import Job, ReviewOperation
 
 logger = logging.getLogger(__name__)
@@ -27,10 +33,19 @@ logger = logging.getLogger(__name__)
 # writers never roll it back.
 _POST_JOB_LATEST: dict[str, object] = {}
 
+# Newest user-edited copy of each tag written in this process, per job id. The
+# pipeline saves its own in-memory job after every stage, so a tag that a user
+# removes, swaps, or rates mid-run would otherwise come back.
+_TAG_EDITS: dict[str, dict[str, Annotation]] = {}
+
 # Mutations can run on the event loop or on a scan thread, across store
 # instances. Keep one lock per job path while a caller holds or awaits it.
 _JOB_LOCKS: WeakValueDictionary[Path, LockType] = WeakValueDictionary()
 _JOB_LOCKS_GUARD = Lock()
+
+# IDs of the jobs whose pipeline runs in this process. A slow stage can go a long
+# time without a save, so age alone does not make them stale.
+RUNNING_JOBS: set[str] = set()
 _TERMINAL_STATUSES = ("completed", "failed")
 _INACTIVE_STATUSES = (*_TERMINAL_STATUSES, "pending")
 
@@ -52,6 +67,15 @@ _UPDATED_RE = re.compile(r'"updated_at"\s*:\s*"([^"]*)"')
 _INPUT_RE = re.compile(r'"(input|result)"\s*:')
 
 
+def _user_events(tag: Annotation) -> list[StageEvent]:
+    return [event for event in tag.lineage if event.stage == "user"]
+
+
+def _edit_revision(tag: Annotation) -> tuple[int, str]:
+    """Order copies of one tag: user actions first, then the newest rating or note."""
+    return len(_user_events(tag)), max((item.created_at for item in tag.feedback), default="")
+
+
 def _thread_lock(path: Path) -> LockType:
     key = path.parent.resolve() / path.name
     with _JOB_LOCKS_GUARD:
@@ -66,7 +90,11 @@ def _thread_lock(path: Path) -> LockType:
 def _job_lock(path: Path) -> Iterator[None]:
     # Lock the stable store directory because atomic saves replace job inodes.
     # This serializes file mutations across processes without leaving lock files.
+    # Windows has no such lock; the desktop app there runs one process.
     with _thread_lock(path):
+        if fcntl is None:
+            yield
+            return
         fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
@@ -79,7 +107,7 @@ def _write_job_atomically(path: Path, data: str, *, overwrite: bool = True) -> N
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     tmp_path = Path(tmp_name)
     try:
-        with open(fd, "w") as f:
+        with open(fd, "w", encoding="utf-8") as f:
             f.write(data)
         if overwrite:
             tmp_path.replace(path)
@@ -115,11 +143,23 @@ def _job_header(path: Path) -> tuple[str, str | None]:
         updated_m = _UPDATED_RE.search(scope) or _CREATED_RE.search(scope)
         status, updated = status_m.group(1), (updated_m.group(1) if updated_m else None)
     else:  # Unexpected layout: fall back to a full parse.
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         status = data.get("status", "")
         updated = data.get("updated_at") or data.get("created_at")
     _HEADER_CACHE[key] = (stamp, status, updated)
     return status, updated
+
+
+@dataclass(eq=False)
+class JobSnapshot:
+    """A parsed job file, shared between readers. Do not change its job."""
+
+    stamp: tuple[int, int, int]
+    job: Job
+
+
+# Held weakly, so a snapshot lives only while a stream is watching the job.
+_SNAPSHOTS: WeakValueDictionary[Path, JobSnapshot] = WeakValueDictionary()
 
 
 class ReviewOperationMismatch(Exception):
@@ -138,6 +178,7 @@ class JobStore:
         path = self._job_path(job.id)
         with _job_lock(path):
             self._merge_post_job(job)
+            self._merge_tag_edits(job)
             _write_job_atomically(path, job.model_dump_json(indent=2))
 
     async def save_if_absent(self, job: Job) -> bool:
@@ -164,14 +205,63 @@ class JobStore:
         elif current is not None:
             _POST_JOB_LATEST[key] = current.model_copy(deep=True)
 
+    @staticmethod
+    def _merge_tag_edits(job: Job) -> None:
+        """Remember newer user edits in *job*, and put back any that it predates."""
+        if job.review_set:
+            return  # Review-set edits update the current file under the job lock.
+        key = str(job.id)
+        edits = _TAG_EDITS.get(key, {})
+        for tag in job.result.annotations:
+            revision = _edit_revision(tag)
+            edit = edits.get(tag.id)
+            if edit is None or revision > _edit_revision(edit):
+                if revision != (0, ""):
+                    edits[tag.id] = tag.model_copy(deep=True)
+                    _TAG_EDITS[key] = edits
+                continue
+            # A later stage can also rewrite a tag that already carries the edit,
+            # so apply it on every save.
+            edit = edit.model_copy(deep=True)
+            tag.feedback = edit.feedback
+            events = _user_events(edit)
+            if not events:
+                continue  # A rating or note alone leaves the tag to the pipeline.
+            tag.lineage.extend(events[revision[0]:])
+            tag.state = edit.state
+            tag.dismissed_at = edit.dismissed_at
+            if any(event.action == "user_promotion" for event in events):
+                tag.concepts = edit.concepts
+
     def _read_job(self, path: Path) -> Job | None:
         if not path.exists():
             return None
-        data = path.read_text()
+        data = path.read_text(encoding="utf-8")
         return Job.model_validate_json(data)
 
     async def load(self, job_id: UUID) -> Job | None:
         return self._read_job(self._job_path(job_id))
+
+    async def load_snapshot(self, job_id: UUID) -> JobSnapshot | None:
+        """Return the current job for reading only.
+
+        Callers get the same object until the file changes. Every save replaces
+        the file, so its stamp shows a change without a parse.
+        """
+        path = self._job_path(job_id)
+        try:
+            st = path.stat()
+        except FileNotFoundError:
+            return None
+        stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+        snapshot = _SNAPSHOTS.get(path)
+        if snapshot is None or snapshot.stamp != stamp:
+            job = self._read_job(path)
+            if job is None:
+                return None
+            snapshot = JobSnapshot(stamp, job)
+            _SNAPSHOTS[path] = snapshot
+        return snapshot
 
     async def update(self, job_id: UUID, mutate: Callable[[Job], bool]) -> Job | None:
         """Read and update the current job under the same lock as save."""
@@ -182,6 +272,7 @@ class JobStore:
                 if job.review_set:
                     job.review_export_revision += 1
                 self._merge_post_job(job)
+                self._merge_tag_edits(job)
                 _write_job_atomically(path, job.model_dump_json(indent=2))
             return job
 
@@ -238,7 +329,7 @@ class JobStore:
         jobs = []
         for path in sorted(self.base_dir.glob("*.json")):
             try:
-                jobs.append(Job.model_validate_json(path.read_text()))
+                jobs.append(Job.model_validate_json(path.read_text(encoding="utf-8")))
             except Exception:
                 continue
         return jobs
@@ -247,6 +338,7 @@ class JobStore:
         path = self._job_path(job_id)
         with _job_lock(path):
             _POST_JOB_LATEST.pop(str(job_id), None)
+            _TAG_EDITS.pop(str(job_id), None)
             try:
                 path.unlink()
             except FileNotFoundError:
@@ -274,11 +366,12 @@ class JobStore:
                 status, updated = _job_header(path)
                 if status in _INACTIVE_STATUSES:
                     continue
-                if updated and datetime.fromisoformat(updated) < cutoff:
+                running = path.stem in RUNNING_JOBS
+                if updated and not running and datetime.fromisoformat(updated) < cutoff:
                     # The header can predate a save or deletion. Recheck the
                     # current record while holding the lock through publication.
                     with _job_lock(path):
-                        data = json.loads(path.read_text())
+                        data = json.loads(path.read_text(encoding="utf-8"))
                         if data.get("status", "") in _INACTIVE_STATUSES:
                             continue
                         latest = data.get("updated_at") or data.get("created_at")
@@ -311,7 +404,7 @@ class JobStore:
         for path in self.base_dir.glob("*.json"):
             try:
                 with _job_lock(path):
-                    data = json.loads(path.read_text())
+                    data = json.loads(path.read_text(encoding="utf-8"))
                     if data.get("status", "") in _TERMINAL_STATUSES:
                         continue
                     _fail_job(path, data, "Job interrupted by server restart")
@@ -332,7 +425,7 @@ class JobStore:
 
         for session_path in (self.base_dir / "gold_sessions").glob("*.json"):
             try:
-                data = json.loads(session_path.read_text())
+                data = json.loads(session_path.read_text(encoding="utf-8"))
                 job_id = data.get("job_id")
                 if isinstance(job_id, str) and not data.get("exported_at"):
                     unexported_job_ids.add(job_id)
@@ -344,7 +437,7 @@ class JobStore:
                 continue
             try:
                 with _job_lock(path):
-                    data = json.loads(path.read_text())
+                    data = json.loads(path.read_text(encoding="utf-8"))
                     if data.get("review_set"):
                         continue
                     updated = data.get("updated_at") or data.get("created_at")
@@ -353,6 +446,7 @@ class JobStore:
                         if ts < cutoff:
                             path.unlink()
                             _POST_JOB_LATEST.pop(path.stem, None)
+                            _TAG_EDITS.pop(path.stem, None)
                             deleted += 1
             except Exception:
                 continue

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import copy
 from uuid import UUID
 
@@ -44,7 +45,8 @@ async def export_job(
             detail=f"Unsupported format: {format}. Available: {list_formats()}",
         )
 
-    content = exporter.export(job)
+    # A long document can take ten seconds to serialize, so keep it off the event loop.
+    content = await asyncio.to_thread(exporter.export, job)
     headers = {}
     if job.review_set:
         headers["X-Review-Export-Revision"] = str(job.review_export_revision)
