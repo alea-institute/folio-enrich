@@ -20,6 +20,21 @@ def _join_surrogates(text: str) -> str:
     """
     return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
 
+# A table cell's or row's end. The first branch steps over an escaped character,
+# so the text "\\cell" stays.
+_CELL_OR_ROW_END = re.compile(r"\\[^a-zA-Z]|\\(?:nest)?(cell|row)(?![a-zA-Z0-9-]) ?")
+
+
+def _cells_to_lines(rtf: str) -> str:
+    """Put each table cell on its own line, as the Word and HTML ingestors do.
+
+    striprtf joins a row's cells with "|" and no space, which gives the splitter
+    and the parser one long word.
+    """
+    return _CELL_OR_ROW_END.sub(
+        lambda m: {None: m[0], "cell": r"\line ", "row": ""}[m[1]], rtf
+    )
+
 
 def _decode_rtf_source(source: bytes) -> str:
     # Read the code page from the leading control words before decoding any text.
@@ -40,7 +55,7 @@ class RTFIngestor(IngestorBase):
 
         content = doc.content
         if content.lstrip().startswith("{\\rtf"):
-            return _join_surrogates(rtf_to_text(content))
+            return _join_surrogates(rtf_to_text(_cells_to_lines(content)))
 
         try:
             source = base64.b64decode(content).lstrip()
@@ -49,4 +64,4 @@ class RTFIngestor(IngestorBase):
         if not source.startswith(b"{\\rtf"):
             return content
 
-        return _join_surrogates(rtf_to_text(_decode_rtf_source(source)))
+        return _join_surrogates(rtf_to_text(_cells_to_lines(_decode_rtf_source(source))))
