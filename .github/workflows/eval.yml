@@ -14,6 +14,11 @@ on:
     paths:
       - "backend/eval/**"
       - "backend/tests/test_ner_eval_harness.py"
+      # Code that decides which spans the pipeline annotates.
+      - "backend/app/pipeline/**"
+      - "backend/app/services/**"
+      - "backend/uv.lock"
+      - ".github/workflows/eval.yml"
   workflow_dispatch:
   schedule:
     - cron: "0 6 * * 1"  # Mondays 06:00 UTC
@@ -37,10 +42,11 @@ jobs:
       - name: Eval tier (deterministic pipeline, flag OFF vs ON)
         working-directory: backend
         run: python -m pytest tests/test_ner_eval_harness.py -m eval -v
-      - name: Report (flag OFF vs ON, precision/recall/F1)
+      - name: Report and regression check (every gold entry against the baseline)
         working-directory: backend
-        run: python -m eval.runner --out ner-eval-report.json
+        run: python -m eval.runner --out ner-eval-report.json --check
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: ner-eval-report
           path: backend/ner-eval-report.json
