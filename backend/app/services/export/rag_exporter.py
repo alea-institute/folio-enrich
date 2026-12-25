@@ -2,8 +2,21 @@ from __future__ import annotations
 
 import json
 
+from app.models.annotation import SPOTriple
+from app.models.document import TextChunk
 from app.models.job import Job
 from app.services.export.base import ExporterBase, union_fields
+
+
+def _triple_in_chunk(triple: SPOTriple, chunk: TextChunk) -> bool:
+    """Place a triple by its first known span, or else by its sentence.
+
+    A passive with no stated agent ("the motion was filed") has no subject span.
+    """
+    span = triple.subject_span or triple.predicate_span or triple.object_span
+    if span is None:
+        return bool(triple.sentence) and triple.sentence in chunk.text
+    return span.start >= chunk.start_offset and span.end <= chunk.end_offset
 
 
 class RAGExporter(ExporterBase):
@@ -27,8 +40,11 @@ class RAGExporter(ExporterBase):
                 if ann.span.start >= chunk.start_offset and ann.span.end <= chunk.end_offset:
                     chunk_annotations.append({
                         "span_text": ann.span.text,
+                        "span_start": ann.span.start,
+                        "span_end": ann.span.end,
                         "concepts": [
                             {
+                                "concept_text": c.concept_text,
                                 **(union_fields(c) if job.result.ontology_id == "both" else {}),
                                 "folio_iri": c.folio_iri,
                                 "folio_label": c.folio_label,
@@ -48,6 +64,8 @@ class RAGExporter(ExporterBase):
                         "name": ind.name,
                         "mention_text": ind.mention_text,
                         "individual_type": ind.individual_type,
+                        "span_start": ind.span.start,
+                        "span_end": ind.span.end,
                         "class_links": [
                             {
                                 "folio_label": cl.folio_label,
@@ -65,16 +83,18 @@ class RAGExporter(ExporterBase):
                 if prop.span.start >= chunk.start_offset and prop.span.end <= chunk.end_offset:
                     chunk_properties.append({
                         "property_text": prop.property_text,
+                        "span_start": prop.span.start,
+                        "span_end": prop.span.end,
                         "folio_iri": prop.folio_iri,
                         "folio_label": prop.folio_label,
                         "confidence": prop.confidence,
                         "source": prop.source,
                     })
 
-            # Find triples within this chunk (by sentence position)
+            # Find triples within this chunk
             chunk_triples = []
             for t in job.result.triples:
-                if t.subject_span and t.subject_span.start >= chunk.start_offset and t.subject_span.end <= chunk.end_offset:
+                if _triple_in_chunk(t, chunk):
                     chunk_triples.append({
                         "subject": t.subject,
                         "predicate": t.predicate,
@@ -90,12 +110,8 @@ class RAGExporter(ExporterBase):
                 "text": chunk.text,
                 "start_offset": chunk.start_offset,
                 "end_offset": chunk.end_offset,
-                "concepts": list({
-                    c.folio_iri or c.concept_text
-                    for a in chunk_annotations
-                    for c in [type("C", (), ca)() for ca in a["concepts"]]  # noqa - skip
-                }) if False else [  # simpler approach
-                    c["folio_iri"] or c.get("folio_label", "")
+                "concepts": [
+                    c["folio_iri"] or c["folio_label"] or c["concept_text"]
                     for a in chunk_annotations
                     for c in a["concepts"]
                 ],
