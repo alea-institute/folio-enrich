@@ -166,6 +166,10 @@ class _FakeOle:
     def exists(self, name):
         return name in self._streams
 
+    def listdir(self, streams=True, storages=False):
+        folders = {tuple(name.split("/")[:depth]) for name in self._streams for depth in range(1, name.count("/") + 1)}
+        return [list(folder) for folder in folders] if storages else []
+
     def openstream(self, name):
         import io
 

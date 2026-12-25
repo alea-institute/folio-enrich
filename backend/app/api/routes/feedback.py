@@ -55,7 +55,7 @@ class FeedbackRequest(BaseModel):
 VALID_RATINGS = ("up", "down", "dismissed")
 
 
-async def upsert_feedback_for_annotation(
+def upsert_feedback_for_annotation(
     job_id: str,
     annotation: Annotation,
     rating: str,
@@ -166,11 +166,11 @@ def _save_candidate_note(
     return item.id
 
 
-async def remove_feedback_for_annotation(job_id: str, annotation_id: str) -> None:
+def remove_feedback_for_annotation(job_id: str, annotation_id: str) -> None:
     """Delete the feedback entry for an annotation (used on restore)."""
-    existing = await _feedback_store.find_by_annotation(job_id, annotation_id)
+    existing = _feedback_store.find_entry(job_id, annotation_id)
     if existing:
-        await _feedback_store.delete(existing.id)
+        _feedback_store.delete_entry(existing.id)
 
 
 @router.post("", status_code=201)
@@ -191,7 +191,7 @@ async def save_job_feedback(
             job_id = UUID(legacy_job_id)
         except ValueError:
             raise HTTPException(status_code=422, detail="Invalid job_id format") from None
-    job = await store.load(job_id)
+    job = await store.load_to_read(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
 
@@ -233,12 +233,18 @@ async def save_job_feedback(
 
     if legacy_job_id is None:
         raise HTTPException(status_code=404, detail="Review set not found")
-    annotation = _feedback_annotation(job, req.annotation_id)
-    entry_id = await upsert_feedback_for_annotation(
-        job_id=legacy_job_id, annotation=annotation, rating=req.rating, stage=req.stage,
-        comment=req.comment if "comment" in req.model_fields_set else None,
-    )
-    await store.save(job)
+    entry_id = ""
+
+    def rate(current: Job) -> bool:
+        nonlocal entry_id
+        entry_id = upsert_feedback_for_annotation(
+            job_id=legacy_job_id, annotation=_feedback_annotation(current, req.annotation_id), rating=req.rating,
+            stage=req.stage, comment=req.comment if "comment" in req.model_fields_set else None,
+        )
+        return True
+
+    if await store.update(job_id, rate) is None:
+        raise HTTPException(status_code=404, detail="Job not found")
     return {"id": entry_id, "status": "saved"}
 
 
@@ -300,7 +306,7 @@ async def _protect_imported_feedback(job_ids: set[str]) -> None:
             job_uuid = UUID(job_id)
         except ValueError:
             continue
-        job = await _job_store.load(job_uuid)
+        job = await _job_store.load_to_read(job_uuid)
         if job and job.review_set:
             require_review_sets_on()
 
