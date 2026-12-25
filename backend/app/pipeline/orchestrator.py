@@ -613,47 +613,11 @@ class PipelineOrchestrator:
             for stage in config.post_parallel:
                 await self._run_isolated(stage, job)
 
+            await self._assess(job)
             _log_activity(job, "orchestrator", f"Pipeline complete \u2014 {len(job.result.annotations)} annotations, {len(job.result.properties)} properties")
             job.status = JobStatus.COMPLETED
             job.updated_at = datetime.now(timezone.utc)
             await self.job_store.save(job)
-
-            # Post-completion: Area of Law assessment (runs after pipeline results are available)
-            aol_llm = (self._task_llms.area_of_law if self._task_llms else None) or self._llm
-            if aol_llm is not None:
-                try:
-                    from app.services.concept.area_of_law_assessor import (
-                        AreaOfLawAssessor,
-                    )
-                    assessor = AreaOfLawAssessor(aol_llm)
-                    areas = await assessor.assess(job)
-                    job.result.metadata["areas_of_law"] = areas
-                    _log_activity(job, "area_of_law",
-                        f"Classified: {', '.join(a['area'] for a in areas)}")
-                    await self.job_store.save(job)
-                except Exception as e:
-                    logger.warning("Area of law assessment failed: %s", e)
-                    record_failure(job, "area_of_law", "Area of law assessment failed", e)
-                    await self.job_store.save(job)
-
-            # Post-completion: Document type quality cross-check
-            dt_llm = (self._task_llms.document_type if self._task_llms else None) or self._llm
-            if dt_llm is not None and job.result.metadata.get("self_identified_type"):
-                try:
-                    from app.services.quality.document_type_checker import (
-                        DocumentTypeChecker,
-                    )
-                    checker = DocumentTypeChecker(dt_llm)
-                    signals = await checker.check(job)
-                    if signals:
-                        job.result.metadata["quality_signals"] = signals
-                        _log_activity(job, "quality_check",
-                            f"Document type cross-check: {len(signals)} signal(s)")
-                        await self.job_store.save(job)
-                except Exception as e:
-                    logger.warning("Document type quality check failed: %s", e)
-                    record_failure(job, "quality_check", "Document type quality check failed", e)
-                    await self.job_store.save(job)
 
         except Exception as e:
             logger.exception("Pipeline failed for job %s", job.id)
@@ -665,6 +629,49 @@ class PipelineOrchestrator:
 
         await self._post_job_hook(job)
         return job
+
+    async def _assess(self, job: Job) -> None:
+        """Assess the finished results as a whole.
+
+        Runs before the job turns COMPLETED: the event stream closes on that
+        status, so a client would never receive anything stored later.
+        """
+        # Area of Law assessment
+        aol_llm = (self._task_llms.area_of_law if self._task_llms else None) or self._llm
+        if aol_llm is not None:
+            try:
+                from app.services.concept.area_of_law_assessor import (
+                    AreaOfLawAssessor,
+                )
+                assessor = AreaOfLawAssessor(aol_llm)
+                areas = await assessor.assess(job)
+                job.result.metadata["areas_of_law"] = areas
+                _log_activity(job, "area_of_law",
+                    f"Classified: {', '.join(a['area'] for a in areas)}")
+                await self.job_store.save(job)
+            except Exception as e:
+                logger.warning("Area of law assessment failed: %s", e)
+                record_failure(job, "area_of_law", "Area of law assessment failed", e)
+                await self.job_store.save(job)
+
+        # Document type quality cross-check
+        dt_llm = (self._task_llms.document_type if self._task_llms else None) or self._llm
+        if dt_llm is not None and job.result.metadata.get("self_identified_type"):
+            try:
+                from app.services.quality.document_type_checker import (
+                    DocumentTypeChecker,
+                )
+                checker = DocumentTypeChecker(dt_llm)
+                signals = await checker.check(job)
+                if signals:
+                    job.result.metadata["quality_signals"] = signals
+                    _log_activity(job, "quality_check",
+                        f"Document type cross-check: {len(signals)} signal(s)")
+                    await self.job_store.save(job)
+            except Exception as e:
+                logger.warning("Document type quality check failed: %s", e)
+                record_failure(job, "quality_check", "Document type quality check failed", e)
+                await self.job_store.save(job)
 
     async def _run_flat(self, job: Job) -> Job:
         """Legacy sequential pipeline for backward compatibility with stages= parameter."""
@@ -681,46 +688,11 @@ class PipelineOrchestrator:
                 job.updated_at = datetime.now(timezone.utc)
                 await self.job_store.save(job)
 
+            await self._assess(job)
+
             job.status = JobStatus.COMPLETED
             job.updated_at = datetime.now(timezone.utc)
             await self.job_store.save(job)
-
-            # Post-completion: Area of Law assessment (runs after pipeline results are available)
-            aol_llm = (self._task_llms.area_of_law if self._task_llms else None) or self._llm
-            if aol_llm is not None:
-                try:
-                    from app.services.concept.area_of_law_assessor import (
-                        AreaOfLawAssessor,
-                    )
-                    assessor = AreaOfLawAssessor(aol_llm)
-                    areas = await assessor.assess(job)
-                    job.result.metadata["areas_of_law"] = areas
-                    _log_activity(job, "area_of_law",
-                        f"Classified: {', '.join(a['area'] for a in areas)}")
-                    await self.job_store.save(job)
-                except Exception as e:
-                    logger.warning("Area of law assessment failed: %s", e)
-                    record_failure(job, "area_of_law", "Area of law assessment failed", e)
-                    await self.job_store.save(job)
-
-            # Post-completion: Document type quality cross-check
-            dt_llm = (self._task_llms.document_type if self._task_llms else None) or self._llm
-            if dt_llm is not None and job.result.metadata.get("self_identified_type"):
-                try:
-                    from app.services.quality.document_type_checker import (
-                        DocumentTypeChecker,
-                    )
-                    checker = DocumentTypeChecker(dt_llm)
-                    signals = await checker.check(job)
-                    if signals:
-                        job.result.metadata["quality_signals"] = signals
-                        _log_activity(job, "quality_check",
-                            f"Document type cross-check: {len(signals)} signal(s)")
-                        await self.job_store.save(job)
-                except Exception as e:
-                    logger.warning("Document type quality check failed: %s", e)
-                    record_failure(job, "quality_check", "Document type quality check failed", e)
-                    await self.job_store.save(job)
 
         except Exception as e:
             logger.exception("Pipeline failed for job %s", job.id)

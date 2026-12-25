@@ -20,8 +20,10 @@ from app.pipeline.stages.individual_stage import LLMIndividualStage
 from app.pipeline.stages.llm_concept_stage import LLMConceptStage
 from app.pipeline.stages.metadata_stage import MetadataStage
 from app.pipeline.stages.property_stage import LLMPropertyStage
+from app.services.concept import area_of_law_assessor
 from app.services.concept.llm_concept_identifier import LLMConceptIdentifier
 from app.services.individual.llm_individual_identifier import LLMIndividualIdentifier
+from app.services.streaming.sse import job_event_stream
 from app.storage.job_store import JobStore
 
 TEXT = "The Lender signed the lease. "
@@ -176,3 +178,31 @@ async def test_crashed_stage_is_visible_on_the_saved_job(tmp_path: Path, mode):
         {"stage": "entity_ruler", "msg": "Stage failed", "error": "ProviderDown"}
     ]
     assert "internal detail" not in saved.model_dump_json()
+
+
+@pytest.mark.parametrize("parallel", [True, False])
+async def test_stream_delivers_assessments_before_it_completes(tmp_path: Path, monkeypatch, parallel):
+    class Assessor:
+        def __init__(self, _llm):
+            pass
+
+        async def assess(self, _job):
+            await asyncio.sleep(0.05)
+            return [{"area": "Contracts"}]
+
+    monkeypatch.setattr(area_of_law_assessor, "AreaOfLawAssessor", Assessor)
+    store = JobStore(base_dir=tmp_path)
+    orchestrator = PipelineOrchestrator(store, stages=[], llm=MagicMock())
+    if parallel:
+        orchestrator._config = PipelineConfig()
+    job = _job()
+    await store.save(job)
+
+    running = asyncio.create_task(orchestrator.run(job))
+    events = [event async for event in job_event_stream(job.id, store, poll_interval=0.001)]
+    seen_by_client = await store.load(job.id)
+    await running
+
+    assert events[-1]["event"] == "complete"
+    assert any("Classified: Contracts" in event["data"] for event in events)
+    assert seen_by_client.result.metadata["areas_of_law"] == [{"area": "Contracts"}]

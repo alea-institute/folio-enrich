@@ -24,6 +24,7 @@ At `47b8e89`, a stage crash or a failed LLM request reaches only the server log.
 - R4. A malformed row costs only itself.
 - R5. Every per-chunk or per-concept batch keeps at most eight requests in flight.
 - R6. A healthy job's output does not change.
+- R7. The areas of law and the document-type check finish before the job reports `completed`, because the event stream closes on that status.
 
 ## Planning Contract
 
@@ -38,7 +39,7 @@ At `47b8e89`, a stage crash or a failed LLM request reaches only the server log.
 
 - U1. `pipeline/failures.py` and `llm/batch.py`: recording, bounded gathering, and row reading. Covers R1, R2, R4, and R5.
 - U2. The concept, individual, property, and branch-judge batches use them. Covers R3–R5.
-- U3. The stages and the orchestrator record failures. Covers R1 and R6.
+- U3. The stages and the orchestrator record failures. Covers R1, R6, and R7.
 
 ## Verification Contract
 
