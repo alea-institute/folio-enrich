@@ -12,7 +12,7 @@ def names(monkeypatch):
     def find(text: str, *found: tuple[str, str]) -> list[str]:
         """What is left of the names that the model *found*, each given with its label."""
         ents = [
-            SimpleNamespace(text=name, start_char=text.index(name), end_char=text.index(name) + len(name), label_=label)
+            SimpleNamespace(text=name, start_char=text.index(name), label_=label)
             for name, label in found
         ]
         monkeypatch.setattr(entity_extractors, "_ents_cache", None)
