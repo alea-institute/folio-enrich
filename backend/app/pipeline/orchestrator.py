@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 from app.config import settings
 from app.models.job import Job, JobStatus
+from app.pipeline.failures import record_failure
 from app.pipeline.stages.base import PipelineStage
 from app.pipeline.stages.branch_judge_stage import BranchJudgeStage
 from app.pipeline.stages.dependency_stage import TripleEnrichmentStage
@@ -520,8 +521,30 @@ class PipelineOrchestrator:
         finally:
             slots.release()
 
+    @staticmethod
+    def _note_stage_failure(job: Job, stage_name: str, err: Exception) -> None:
+        logger.warning(
+            "Stage %s failed for job %s: %s — continuing",
+            stage_name, job.id, err, exc_info=err,
+        )
+        record_failure(job, stage_name, "Stage failed", err)
+
+    async def _run_isolated(self, stage: PipelineStage | None, job: Job) -> None:
+        """Run one enrichment stage on *job*; its failure never stops the pipeline."""
+        if stage is None:
+            return
+        logger.info("Running stage %s for job %s", stage.name, job.id)
+        try:
+            await stage.execute(job)
+            job.updated_at = datetime.now(timezone.utc)
+            await self.job_store.save(job)
+        except Exception as err:
+            self._note_stage_failure(job, stage.name, err)
+
     async def _run_parallel(self, job: Job) -> Job:
         """Three-phase pipeline: pre-parallel → parallel(EntityRuler ∥ LLM) → post-parallel."""
+        from app.config import settings
+
         config = self._config
         assert config is not None
 
@@ -546,107 +569,21 @@ class PipelineOrchestrator:
 
             _log_activity(job, "orchestrator", "Running EntityRuler, LLM, early individuals, early properties, early triples, and document type in parallel...")
 
-            async def run_entity_ruler(j: Job) -> None:
-                if config.entity_ruler is None:
-                    return
-                logger.info("Running stage %s for job %s (parallel)", config.entity_ruler.name, j.id)
-                try:
-                    await config.entity_ruler.execute(j)
-                    j.updated_at = datetime.now(timezone.utc)
-                    await self.job_store.save(j)
-                except Exception as e:
-                    logger.warning("Stage %s failed for job %s: %s — continuing",
-                                   config.entity_ruler.name, j.id, e)
-
-            async def run_llm_concept(j: Job) -> None:
-                if config.llm_concept is None:
-                    return
-                logger.info("Running stage %s for job %s (parallel)", config.llm_concept.name, j.id)
-                try:
-                    await config.llm_concept.execute(j)
-                    j.updated_at = datetime.now(timezone.utc)
-                    await self.job_store.save(j)
-                except Exception as e:
-                    logger.warning("Stage %s failed for job %s: %s — continuing",
-                                   config.llm_concept.name, j.id, e)
-
-            async def run_early_individual(j: Job) -> None:
-                if config.early_individual is None:
-                    return
-                logger.info("Running stage %s for job %s (parallel)", config.early_individual.name, j.id)
-                try:
-                    await config.early_individual.execute(j)
-                    j.updated_at = datetime.now(timezone.utc)
-                    await self.job_store.save(j)
-                except Exception as e:
-                    logger.warning("Stage %s failed for job %s: %s — continuing",
-                                   config.early_individual.name, j.id, e)
-
-            async def run_early_property(j: Job) -> None:
-                if config.early_property is None:
-                    return
-                logger.info("Running stage %s for job %s (parallel)", config.early_property.name, j.id)
-                try:
-                    await config.early_property.execute(j)
-                    j.updated_at = datetime.now(timezone.utc)
-                    await self.job_store.save(j)
-                except Exception as e:
-                    logger.warning("Stage %s failed for job %s: %s — continuing",
-                                   config.early_property.name, j.id, e)
-
-            async def run_early_triple(j: Job) -> None:
-                if config.early_triple is None:
-                    return
-                logger.info("Running stage %s for job %s (parallel)", config.early_triple.name, j.id)
-                try:
-                    await config.early_triple.execute(j)
-                    j.updated_at = datetime.now(timezone.utc)
-                    await self.job_store.save(j)
-                except Exception as e:
-                    logger.warning("Stage %s failed for job %s: %s — continuing",
-                                   config.early_triple.name, j.id, e)
-
-            async def run_early_proposition(j: Job) -> None:
-                if config.early_proposition is None:
-                    return
-                from app.config import settings
-                if not settings.proposition_extraction_enabled:
-                    return
-                logger.info("Running stage %s for job %s (parallel)", config.early_proposition.name, j.id)
-                try:
-                    await config.early_proposition.execute(j)
-                    j.updated_at = datetime.now(timezone.utc)
-                    await self.job_store.save(j)
-                except Exception as e:
-                    logger.warning("Stage %s failed for job %s: %s — continuing",
-                                   config.early_proposition.name, j.id, e)
-
-            async def run_individual_then_proposition(j: Job) -> None:
+            async def run_individual_then_proposition() -> None:
                 # Proposition citation edges depend on early individuals. Each
                 # stage isolates its own failures, so proposition extraction
                 # still runs if individual extraction fails.
-                await run_early_individual(j)
-                await run_early_proposition(j)
-
-            async def run_document_type(j: Job) -> None:
-                if config.document_type is None:
-                    return
-                logger.info("Running stage %s for job %s (parallel)", config.document_type.name, j.id)
-                try:
-                    await config.document_type.execute(j)
-                    j.updated_at = datetime.now(timezone.utc)
-                    await self.job_store.save(j)
-                except Exception as e:
-                    logger.warning("Stage %s failed for job %s: %s — continuing",
-                                   config.document_type.name, j.id, e)
+                await self._run_isolated(config.early_individual, job)
+                if settings.proposition_extraction_enabled:
+                    await self._run_isolated(config.early_proposition, job)
 
             await asyncio.gather(
-                run_entity_ruler(job),
-                run_llm_concept(job),
-                run_individual_then_proposition(job),
-                run_early_property(job),
-                run_early_triple(job),
-                run_document_type(job),
+                self._run_isolated(config.entity_ruler, job),
+                self._run_isolated(config.llm_concept, job),
+                run_individual_then_proposition(),
+                self._run_isolated(config.early_property, job),
+                self._run_isolated(config.early_triple, job),
+                self._run_isolated(config.document_type, job),
             )
 
             # Merge LLM preliminary annotations that don't overlap with EntityRuler
@@ -674,17 +611,7 @@ class PipelineOrchestrator:
 
             # Phase 3: Sequential post-parallel stages
             for stage in config.post_parallel:
-                logger.info("Running stage %s for job %s", stage.name, job.id)
-                try:
-                    job = await stage.execute(job)
-                except Exception as stage_err:
-                    logger.warning(
-                        "Stage %s failed for job %s: %s — continuing",
-                        stage.name, job.id, stage_err,
-                    )
-                    continue
-                job.updated_at = datetime.now(timezone.utc)
-                await self.job_store.save(job)
+                await self._run_isolated(stage, job)
 
             _log_activity(job, "orchestrator", f"Pipeline complete \u2014 {len(job.result.annotations)} annotations, {len(job.result.properties)} properties")
             job.status = JobStatus.COMPLETED
@@ -706,6 +633,8 @@ class PipelineOrchestrator:
                     await self.job_store.save(job)
                 except Exception as e:
                     logger.warning("Area of law assessment failed: %s", e)
+                    record_failure(job, "area_of_law", "Area of law assessment failed", e)
+                    await self.job_store.save(job)
 
             # Post-completion: Document type quality cross-check
             dt_llm = (self._task_llms.document_type if self._task_llms else None) or self._llm
@@ -723,6 +652,8 @@ class PipelineOrchestrator:
                         await self.job_store.save(job)
                 except Exception as e:
                     logger.warning("Document type quality check failed: %s", e)
+                    record_failure(job, "quality_check", "Document type quality check failed", e)
+                    await self.job_store.save(job)
 
         except Exception as e:
             logger.exception("Pipeline failed for job %s", job.id)
@@ -745,10 +676,7 @@ class PipelineOrchestrator:
                 except Exception as stage_err:
                     if stage.name in _TEXT_STAGES:
                         raise _document_read_error(stage.name, stage_err) from stage_err
-                    logger.warning(
-                        "Stage %s failed for job %s: %s — continuing",
-                        stage.name, job.id, stage_err,
-                    )
+                    self._note_stage_failure(job, stage.name, stage_err)
                     continue
                 job.updated_at = datetime.now(timezone.utc)
                 await self.job_store.save(job)
@@ -772,6 +700,8 @@ class PipelineOrchestrator:
                     await self.job_store.save(job)
                 except Exception as e:
                     logger.warning("Area of law assessment failed: %s", e)
+                    record_failure(job, "area_of_law", "Area of law assessment failed", e)
+                    await self.job_store.save(job)
 
             # Post-completion: Document type quality cross-check
             dt_llm = (self._task_llms.document_type if self._task_llms else None) or self._llm
@@ -789,6 +719,8 @@ class PipelineOrchestrator:
                         await self.job_store.save(job)
                 except Exception as e:
                     logger.warning("Document type quality check failed: %s", e)
+                    record_failure(job, "quality_check", "Document type quality check failed", e)
+                    await self.job_store.save(job)
 
         except Exception as e:
             logger.exception("Pipeline failed for job %s", job.id)

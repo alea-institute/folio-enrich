@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 
 from app.models.annotation import Individual
 from app.models.job import Job, JobStatus
+from app.pipeline.failures import record_batch_failures, record_failure
 from app.pipeline.stages.base import PipelineStage
 from app.services.folio.folio_service import FolioService
 from app.services.individual.citation_extractor import CitationExtractor
@@ -102,8 +103,9 @@ class EarlyIndividualStage(PipelineStage):
         # Pass 1: Citation extraction (Eyecite + CiteURL)
         try:
             citations = await self._citation_extractor.extract(full_text)
-        except Exception:
+        except Exception as err:
             logger.warning("Citation extraction failed", exc_info=True)
+            record_failure(job, self.name, "Citation extraction failed", err)
             citations = []
 
         log.append({
@@ -115,8 +117,9 @@ class EarlyIndividualStage(PipelineStage):
         # Pass 2: Custom regex/spaCy extractors
         try:
             entities = await self._entity_runner.extract(full_text)
-        except Exception:
+        except Exception as err:
             logger.warning("Entity extraction failed", exc_info=True)
+            record_failure(job, self.name, "Entity extraction failed", err)
             entities = []
 
         log.append({
@@ -184,12 +187,15 @@ class LLMIndividualStage(PipelineStage):
 
                 identifier = LLMIndividualIdentifier(self.llm)
                 document_type = job.result.metadata.get("self_identified_type", "")
+                errors: list[Exception] = []
                 llm_new = await identifier.identify_batch(
                     chunks, job.result.annotations, existing_individuals,
-                    document_type=document_type,
+                    document_type=document_type, errors=errors,
                 )
-            except Exception:
+                record_batch_failures(job, self.name, errors, len(chunks), "text chunks")
+            except Exception as err:
                 logger.warning("LLM individual extraction failed", exc_info=True)
+                record_failure(job, self.name, "LLM individual extraction failed", err)
 
         log.append({
             "ts": datetime.now(timezone.utc).isoformat(),

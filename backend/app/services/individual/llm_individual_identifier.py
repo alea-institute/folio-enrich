@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
+from functools import partial
 from uuid import uuid4
 
 from app.models.annotation import (
@@ -15,6 +15,13 @@ from app.models.annotation import (
 )
 from app.models.document import TextChunk
 from app.services.llm.base import LLMProvider
+from app.services.llm.batch import (
+    gather_bounded,
+    result_rows,
+    row_confidence,
+    row_strings,
+    row_text,
+)
 from app.services.llm.prompts.individual_extraction import (
     build_individual_extraction_prompt,
 )
@@ -36,7 +43,20 @@ class LLMIndividualIdentifier:
         *,
         document_type: str = "",
     ) -> list[Individual]:
-        """Extract individuals from a single chunk using LLM."""
+        """Extract individuals from a single chunk, or none if the request fails."""
+        return await self.identify_batch(
+            [chunk], annotations, existing_individuals, document_type=document_type
+        )
+
+    async def _request(
+        self,
+        chunk: TextChunk,
+        annotations: list[Annotation],
+        existing_individuals: list[Individual],
+        *,
+        document_type: str = "",
+    ) -> list[Individual]:
+        """Send one chunk to the LLM and read its reply."""
         # Build class annotation context for this chunk
         chunk_start = chunk.start_offset
         chunk_end = chunk.end_offset
@@ -69,47 +89,40 @@ class LLMIndividualIdentifier:
             document_type=document_type,
         )
 
-        try:
-            result = await self.llm.structured(
-                prompt,
-                schema={
-                    "type": "object",
-                    "properties": {
-                        "individuals": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "name": {"type": "string"},
-                                    "mention_text": {"type": "string"},
-                                    "individual_type": {"type": "string"},
-                                    "class_annotation_ids": {
-                                        "type": "array",
-                                        "items": {"type": "string"},
-                                    },
-                                    "class_labels": {
-                                        "type": "array",
-                                        "items": {"type": "string"},
-                                    },
-                                    "confidence": {"type": "number"},
-                                    "is_new": {"type": "boolean"},
+        result = await self.llm.structured(
+            prompt,
+            schema={
+                "type": "object",
+                "properties": {
+                    "individuals": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "mention_text": {"type": "string"},
+                                "individual_type": {"type": "string"},
+                                "class_annotation_ids": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
                                 },
+                                "class_labels": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
+                                },
+                                "confidence": {"type": "number"},
+                                "is_new": {"type": "boolean"},
                             },
-                        }
-                    },
+                        },
+                    }
                 },
-            )
-        except Exception:
-            logger.exception(
-                "LLM individual identification failed for chunk %d",
-                chunk.chunk_index,
-            )
-            return []
+            },
+        )
 
         new_individuals: list[Individual] = []
         ann_by_id = {a.id: a for a in annotations}
 
-        for item in result.get("individuals", []):
+        for item in result_rows(result, "individuals"):
             is_new = item.get("is_new", True)
 
             if not is_new:
@@ -125,7 +138,7 @@ class LLMIndividualIdentifier:
                 continue
 
             # New individual from LLM
-            mention_text = item.get("mention_text", "")
+            mention_text = row_text(item, "mention_text")
             if not mention_text:
                 continue
 
@@ -142,13 +155,13 @@ class LLMIndividualIdentifier:
 
             # Build class links
             class_links = self._build_class_links(item, ann_by_id)
-            confidence = max(0.0, min(1.0, item.get("confidence", 0.5)))
+            confidence = row_confidence(item)
 
             individual = Individual(
                 id=str(uuid4()),
-                name=item.get("name", mention_text.strip()),
+                name=row_text(item, "name") or mention_text.strip(),
                 mention_text=mention_text,
-                individual_type=item.get("individual_type", "named_entity"),
+                individual_type=row_text(item, "individual_type") or "named_entity",
                 span=Span(start=doc_start, end=doc_end, text=mention_text),
                 class_links=class_links,
                 confidence=confidence,
@@ -173,9 +186,9 @@ class LLMIndividualIdentifier:
     ) -> list[IndividualClassLink]:
         """Build IndividualClassLink objects from LLM output."""
         links: list[IndividualClassLink] = []
-        ann_ids = item.get("class_annotation_ids", [])
-        labels = item.get("class_labels", [])
-        confidence = max(0.0, min(1.0, item.get("confidence", 0.5)))
+        ann_ids = row_strings(item, "class_annotation_ids")
+        labels = row_strings(item, "class_labels")
+        confidence = row_confidence(item)
 
         # Link by annotation ID
         for ann_id in ann_ids:
@@ -216,8 +229,8 @@ class LLMIndividualIdentifier:
         chunk_end: int,
     ) -> None:
         """Apply LLM class links to existing individuals in-place."""
-        mention = item.get("mention_text", "")
-        name = item.get("name", mention)
+        mention = row_text(item, "mention_text")
+        name = row_text(item, "name") or mention
 
         # Find matching existing individual
         for ind in existing_individuals:
@@ -248,24 +261,25 @@ class LLMIndividualIdentifier:
         existing_individuals: list[Individual],
         *,
         document_type: str = "",
+        errors: list[Exception] | None = None,
     ) -> list[Individual]:
-        """Process all chunks in parallel, returning new individuals."""
-        tasks = [
-            self.identify_individuals(
-                chunk, annotations, existing_individuals,
+        """Return the new individuals of every chunk. Each failed request joins *errors*."""
+        results = await gather_bounded(
+            partial(
+                self._request, chunk, annotations, existing_individuals,
                 document_type=document_type,
             )
             for chunk in chunks
-        ]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        )
         all_new: list[Individual] = []
-        for chunk, result in zip(chunks, results):
+        for chunk, result in zip(chunks, results, strict=True):
             if isinstance(result, Exception):
                 logger.error(
-                    "LLM individual ID failed for chunk %d: %s",
-                    chunk.chunk_index,
-                    result,
+                    "LLM extraction of individuals failed for chunk %d",
+                    chunk.chunk_index, exc_info=result,
                 )
+                if errors is not None:
+                    errors.append(result)
             else:
                 all_new.extend(result)
         return all_new

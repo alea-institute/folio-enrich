@@ -14,6 +14,7 @@ import logging
 from datetime import datetime, timezone
 
 from app.models.job import Job, JobStatus
+from app.pipeline.failures import record_batch_failures, record_failure
 from app.pipeline.stages.base import PipelineStage
 from app.services.llm.base import LLMProvider
 from app.services.property.property_deduplicator import deduplicate_properties
@@ -58,8 +59,9 @@ class EarlyPropertyStage(PipelineStage):
             raw_properties, pattern_count = await asyncio.to_thread(
                 self._build_and_match, job.ontology, full_text
             )
-        except Exception:
+        except Exception as err:
             logger.warning("Property matching failed", exc_info=True)
+            record_failure(job, self.name, "Property matching failed", err)
             raw_properties = []
             pattern_count = 0
 
@@ -134,12 +136,15 @@ class LLMPropertyStage(PipelineStage):
 
                 identifier = LLMPropertyIdentifier(self.llm, ontology_id=job.ontology)
                 document_type = job.result.metadata.get("self_identified_type", "")
+                errors: list[Exception] = []
                 llm_new = await identifier.identify_batch(
                     chunks, job.result.annotations, existing_properties,
-                    document_type=document_type,
+                    document_type=document_type, errors=errors,
                 )
-            except Exception:
+                record_batch_failures(job, self.name, errors, len(chunks), "text chunks")
+            except Exception as err:
                 logger.warning("LLM property extraction failed", exc_info=True)
+                record_failure(job, self.name, "LLM property extraction failed", err)
 
         log.append({
             "ts": datetime.now(timezone.utc).isoformat(),
