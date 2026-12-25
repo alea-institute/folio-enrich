@@ -1311,6 +1311,12 @@
     transition: box-shadow 0.15s, border-color 0.15s;
     display: flex; align-items: center; gap: 6px;
   }
+  .graph-node:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+  .graph-key-hint {
+    display: none; position: absolute; bottom: 12px; left: 12px; padding: 4px 10px; border-radius: 6px;
+    background: var(--surface); border: 1px solid var(--border); color: var(--text); font-size: 11px;
+  }
+  .graph-viewport:has(.graph-node:focus-visible) .graph-key-hint { display: block; }
   .graph-node:hover { box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 35%, transparent); border-color: var(--accent-dim); }
   .graph-node.focus { border-color: var(--accent); background: var(--surface2); font-weight: bold; }
   .graph-node.branch-root-ultimate { border-color: var(--red); border-width: 3px; }
@@ -4740,8 +4746,9 @@
     </defs></svg>
     <div class="graph-transform" id="graphTransform">
       <svg class="graph-edges" id="graphEdgesSvg"></svg>
-      <div class="graph-nodes" id="graphNodesContainer"></div>
+      <div class="graph-nodes" id="graphNodesContainer" role="group" aria-label="Concepts" aria-describedby="graphKeyHint"></div>
     </div>
+    <div class="graph-key-hint" id="graphKeyHint">Arrow keys move &bull; Enter expands &bull; Shift+Enter navigates</div>
     <canvas class="graph-minimap" id="graphMinimap" width="180" height="120"></canvas>
   </div>
   <div class="graph-modal-legend">
@@ -13166,6 +13173,7 @@ async function layoutAndRender() {
 function renderGraph(elkResult, data) {
   const container = document.getElementById('graphNodesContainer');
   const svg = document.getElementById('graphEdgesSvg');
+  const focusedId = container.contains(document.activeElement) ? document.activeElement.dataset.iriHash : null;
   container.innerHTML = '';
   svg.innerHTML = '';
   _graphNodePositions = {};
@@ -13200,6 +13208,8 @@ function renderGraph(elkResult, data) {
     div.style.width = elkNode.width + 'px';
     div.style.height = elkNode.height + 'px';
     div.dataset.iriHash = elkNode.id;
+    div.setAttribute('role', 'button');
+    div.tabIndex = -1;
     div.title = nd.definition || nd.label;
 
     const span = document.createElement('span');
@@ -13225,6 +13235,12 @@ function renderGraph(elkResult, data) {
     div.addEventListener('dblclick', (e) => { e.stopPropagation(); handleGraphNodeDblClick(elkNode.id); });
     container.appendChild(div);
   });
+
+  // The graph is one Tab stop. Arrow keys move it, and it survives a redraw.
+  const nodes = [...container.children];
+  const stop = nodes.find(node => node.dataset.iriHash === focusedId) || container.querySelector('.focus') || nodes[0];
+  if (stop) stop.tabIndex = 0;
+  if (focusedId) stop?.focus({ preventScroll: true });
 
   // Render edges
   const edgeMap = {};
@@ -13534,7 +13550,62 @@ function fitGraph() {
   _graphTransform.y = vpH / 2 - cy * scale;
   applyGraphTransform(true);
   setTimeout(renderMinimap, 400);
+  revealFocusedGraphNode();
 }
+
+// Bring the keyboard's node into view, large enough to read.
+function revealFocusedGraphNode() {
+  const node = document.querySelector('.graph-node:focus-visible');
+  const at = node && _graphNodePositions[node.dataset.iriHash];
+  if (!at) return;
+  const vp = document.getElementById('graphViewport');
+  const scale = Math.max(_graphTransform.scale, 0.7);
+  const left = at.x * scale + _graphTransform.x;
+  const top = at.y * scale + _graphTransform.y;
+  const inside = left >= 0 && top >= 0 && left + at.w * scale <= vp.clientWidth && top + at.h * scale <= vp.clientHeight;
+  if (scale === _graphTransform.scale && inside) return;
+  _graphTransform.scale = scale;
+  _graphTransform.x = vp.clientWidth / 2 - (at.x + at.w / 2) * scale;
+  _graphTransform.y = vp.clientHeight / 2 - (at.y + at.h / 2) * scale;
+  applyGraphTransform(true);
+  setTimeout(renderMinimap, 400);
+}
+
+// The nearest node that way, preferring one straight ahead.
+function nextGraphNode(id, key) {
+  const middle = ({ x, y, w, h }) => ({ x: x + w / 2, y: y + h / 2 });
+  const from = middle(_graphNodePositions[id]);
+  const sign = key === 'ArrowRight' || key === 'ArrowDown' ? 1 : -1;
+  const [along, across] = key === 'ArrowLeft' || key === 'ArrowRight' ? ['x', 'y'] : ['y', 'x'];
+  let best = null;
+  for (const [other, position] of Object.entries(_graphNodePositions)) {
+    const to = middle(position);
+    const ahead = (to[along] - from[along]) * sign;
+    const cost = ahead + 2 * Math.abs(to[across] - from[across]);
+    if (ahead > 1 && (!best || cost < best.cost)) best = { id: other, cost };
+  }
+  return best?.id;
+}
+
+document.getElementById('graphNodesContainer').addEventListener('focusin', revealFocusedGraphNode);
+document.getElementById('graphNodesContainer').addEventListener('keydown', event => {
+  const node = event.target.closest('.graph-node');
+  if (!node) return;
+  const id = node.dataset.iriHash;
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    if (event.shiftKey) handleGraphNodeDblClick(id);
+    else void handleGraphNodeClick(id);
+  } else if (/^Arrow/.test(event.key)) {
+    event.preventDefault();
+    const next = nextGraphNode(id, event.key);
+    const target = next && [...node.parentElement.children].find(other => other.dataset.iriHash === next);
+    if (!target) return;
+    node.tabIndex = -1;
+    target.tabIndex = 0;
+    target.focus({ preventScroll: true });
+  }
+});
 
 async function toggleGraphDirection() {
   _graphDirection = _graphDirection === 'TB' ? 'LR' : 'TB';
