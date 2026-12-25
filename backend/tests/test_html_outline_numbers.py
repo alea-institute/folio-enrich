@@ -12,7 +12,8 @@ def _read(body: str, css: str = "") -> list[str]:
 
 
 GOOGLE_DOCS = """
-ol.lst-a-1.start{counter-reset:lst-ctn-a-1 0}.lst-a-0>li{counter-increment:lst-ctn-a-0}
+ol.lst-a-0.start{counter-reset:lst-ctn-a-0 0}ol.lst-a-1.start{counter-reset:lst-ctn-a-1 0}
+.lst-a-0>li{counter-increment:lst-ctn-a-0}
 .lst-a-1>li{counter-increment:lst-ctn-a-1}ol.lst-a-0{list-style-type:none}ol.lst-a-1{list-style-type:none}
 .lst-a-0>li:before{content:"" counter(lst-ctn-a-0,decimal) ". "}
 .lst-a-1>li:before{content:"" counter(lst-ctn-a-0,decimal) "." counter(lst-ctn-a-1,decimal) " "}
