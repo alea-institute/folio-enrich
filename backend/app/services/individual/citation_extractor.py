@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from bisect import bisect_right
 from functools import partial
 from uuid import uuid4
 
@@ -374,12 +375,46 @@ def _normalize_with_citeurl(text: str, individuals: list[Individual]) -> list[In
     return kept + extra
 
 
+# One line break with the spaces around it, or other space that is not one plain space.
+_LOOSE_SPACE = re.compile(r"(?<!\n)[^\S\n]*\n[^\S\n]*(?=[^\s])|[^\S\n]{2,}|[^\S\n ]")
+
+
+def _with_single_spaces(text: str) -> tuple[str, list[int], list[int]]:
+    """A copy whose lines are joined, and the places where its offsets drift from *text*.
+
+    Both citation libraries expect "410 U.S. 113" on one line with single spaces.
+    A blank line stays, because no citation crosses it.
+    """
+    parts: list[str] = []
+    places, drifts = [0], [0]
+    copied = length = 0
+    for space in _LOOSE_SPACE.finditer(text):
+        parts += (text[copied:space.start()], " ")
+        length += space.start() - copied + 1
+        copied = space.end()
+        places.append(length)
+        drifts.append(copied - length)
+    parts.append(text[copied:])
+    return "".join(parts), places, drifts
+
+
+def _place_in(text: str, individual: Individual, places: list[int], drifts: list[int]) -> None:
+    """Move *individual* from the copy to *text*. Its name keeps the single spaces."""
+    span = individual.span
+    start = span.start + drifts[bisect_right(places, span.start) - 1]
+    end = span.end - 1 + drifts[bisect_right(places, span.end - 1) - 1] + 1
+    individual.mention_text = text[start:end]
+    individual.span = Span(start=start, end=end, text=text[start:end])
+
+
 class CitationExtractor:
     """Extracts legal citations using Eyecite + CiteURL."""
 
     async def extract(self, text: str) -> list[Individual]:
         """Extract citations from text. Runs sync libraries in executor."""
         loop = asyncio.get_event_loop()
+        source = text
+        text, places, drifts = _with_single_spaces(source)
 
         # Run eyecite in executor (sync library)
         individuals = await loop.run_in_executor(
@@ -390,6 +425,9 @@ class CitationExtractor:
         individuals = await loop.run_in_executor(
             None, partial(_normalize_with_citeurl, text, individuals)
         )
+
+        for individual in individuals:
+            _place_in(source, individual, places, drifts)
 
         logger.info("Citation extraction found %d citations", len(individuals))
         return individuals
