@@ -4249,7 +4249,7 @@
       <div class="tab" data-tab="properties" role="tab" id="tabbtn-properties" aria-controls="tab-properties" aria-selected="false" tabindex="-1" onclick="switchTab(this, 'properties')">Properties</div>
       <div class="tab" data-tab="propositions" role="tab" id="tabbtn-propositions" aria-controls="tab-propositions" aria-selected="false" tabindex="-1" onclick="switchTab(this, 'propositions')">Propositions</div>
       <div class="tab" data-tab="export" role="tab" id="tabbtn-export" aria-controls="tab-export" aria-selected="false" tabindex="-1" onclick="switchTab(this, 'export')">Export</div>
-      <div class="tab" data-tab="insights" role="tab" id="tabbtn-insights" aria-controls="tab-insights" aria-selected="false" tabindex="-1" onclick="switchTab(this, 'insights'); loadInsights()">Insights</div>
+      <div class="tab" data-tab="insights" role="tab" id="tabbtn-insights" aria-controls="tab-insights" aria-selected="false" tabindex="-1" onclick="switchTab(this, 'insights')">Insights</div>
     </div>
     <button id="reviewExportCancel" type="button" class="secondary small" hidden>Cancel export</button>
     <div class="panel-body" id="resultBody">
@@ -16347,6 +16347,7 @@ function activateTab(tabEl, name) {
     renderPropositionsTab();
     refreshPropositionAccessStatus();
   }
+  if (name === 'insights') void loadInsights();
 }
 
 function toggleUncertain() {
