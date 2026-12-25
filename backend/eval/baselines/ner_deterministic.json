@@ -1,0 +1,253 @@
+{
+  "mode": "deterministic",
+  "outcomes": {
+    "GOLD-FOLIO-CONTRACT-R79CBFMSwUZjwKG9qV6AfQb": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-CONTRACT-R7yiK6hR6BkuiTgbsV5u1CC": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-CONTRACT-R81ea6Rg9Cd8vEEma9Eqp9t": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-CONTRACT-R88D8i8AcSTUig2X3yPbFHg": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-CONTRACT-R9kKWOMvSKHRSPmBL5EKcMZ": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-CONTRACT-RC9b4fKiLmEJ0HsPGFGQTEW": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-CONTRACT-RCp6PzHvkRv1l3pXC9E4Mse": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-CONTRACT-RLNlm7nXyJQLJmk8qYnaPQ": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-LEASE-R88D8i8AcSTUig2X3yPbFHg": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-LEASE-R8KRPJpptKbBzyQalWni4Zv": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-LEASE-R98E2kVwPFwTnP6oxYUt9HR": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-LEASE-R9OVtNYUqPXyvuaZmEggp6w": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-LEASE-RCLzAnLlcCjfFg827Yywk1I": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-LEASE-RF2B8d281050cB7934a8F0e1": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-LEASE-RjT7upiPt7T4Pp0jalP7Cu": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-MOTION-R79jXpStbWPIClnqZrLu4yP": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-MOTION-R7YShSuPBbr8Gd8UZEmZb8d": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-MOTION-R88D8i8AcSTUig2X3yPbFHg": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-MOTION-R9Xkp4FqX83NG5ZI0CDfQ1k": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-MOTION-R9tyJmIM3Lx7OItGji5zPXN": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-MOTION-RC2fjcpsEbrVvVymvt4oASx": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-MOTION-RCVdRCEbHmTOMoJpqz6DXOG": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-MOTION-RDdgYa5ZbqVnS9aGrOwQu5h": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-MOTION-RDmsvdtBrrw46UnCDJ0LKrJ": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-MOTION-RE4Ea9963A08024006374a25": {
+      "off": "FN+FP",
+      "on": "FN+FP"
+    },
+    "GOLD-FOLIO-MOTION-RijIqw1HEfQF4ctjWUlgnq": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-MOTION-Rt6KOkTvSIlSs53prEh2nX": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-MOTION-RudVpL8vC628MXN0AlyWZA": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-NDA-R7yiK6hR6BkuiTgbsV5u1CC": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-NDA-R88D8i8AcSTUig2X3yPbFHg": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-NDA-R91WteSiOiemLkdvKMPFwld": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-NDA-R98E2kVwPFwTnP6oxYUt9HR": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-NDA-R9iUJ1YX0zK3V9D0RbQKTP4": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-NDA-R9rhwkH0GU868poYsoFKzVb": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-NDA-RBKXEdlGEMzeuinxEdRGBF5": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-NDA-RCAE61b75805b43D0c65E1bb": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-NDA-RCLzAnLlcCjfFg827Yywk1I": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-NDA-RDdgYa5ZbqVnS9aGrOwQu5h": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-NDA-RDrgrPYJPo0Rj0YG5xJ2OMX": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-NDA-RDzoZL1IYMyujMrWc6NbhJP": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-NDA-RE4Ea9963A08024006374a25": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-OPINION-R1D326471568c63Dee837290": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-OPINION-R7JNvoooIaePAkBMY2R9m8l": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-OPINION-R7uigsz85fFCSPszS6B93dN": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-OPINION-R9Ictcp1iwOnYdrf1bxOTVA": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-OPINION-R9jpIjzc10qdgl78jXOZtfm": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-OPINION-R9nKffsUrlMdYIg9r9KAHcu": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-OPINION-R9tyJmIM3Lx7OItGji5zPXN": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-OPINION-RB9JN5XPe2wYlcm4jbks10q": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-OPINION-RBULYMym4JpJmgkW3Q4Exdd": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-OPINION-RDBYmMtBs3jHkWCzKsvQP44": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-OPINION-RDnLOdTNWmEc4EhZ0SZXDm7": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-OPINION-RDsDXHKUsZoJfz87jnz7zjj": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-PATENT-R7RS1hG7BxbLQktXIrO1Rro": {
+      "off": "FN",
+      "on": "FN"
+    },
+    "GOLD-FOLIO-PATENT-R7oZYoHPjrvOgl09T5WKFGI": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-PATENT-R9Ictcp1iwOnYdrf1bxOTVA": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-PATENT-R9MN1G4wnHJd0sU2okv2nwa": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-PATENT-R9PQzGkaFkFgcMvZOKrmbqT": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-PATENT-RCO5FBZfgN8P43sMsRpTesd": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-PATENT-RDmsvdtBrrw46UnCDJ0LKrJ": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-PATENT-RDo84hNAJ8jArm6IstXz88": {
+      "off": "TP",
+      "on": "TP"
+    },
+    "GOLD-FOLIO-PATENT-RcTA2iQmrtqOnX3WrjJIp8": {
+      "off": "TP",
+      "on": "TP"
+    }
+  }
+}
