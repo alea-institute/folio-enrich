@@ -8137,7 +8137,7 @@ function startSSE() {
       accumulatedIndividuals.push(data);
     }
     rerenderAnnotatedText();
-    renderIndividualsTab(accumulatedIndividuals);
+    scheduleRerender(renderIndividualsNow);
   });
 
   eventSource.addEventListener('property_added', (e) => {
@@ -8149,7 +8149,7 @@ function startSSE() {
       accumulatedProperties.push(data);
     }
     rerenderAnnotatedText();
-    renderPropertiesTab(accumulatedProperties);
+    scheduleRerender(renderPropertiesNow);
   });
 
   eventSource.addEventListener('proposition_added', (e) => {
@@ -8157,7 +8157,7 @@ function startSSE() {
     const existingIdx = accumulatedPropositions.findIndex(p => p.id === data.id);
     if (existingIdx >= 0) accumulatedPropositions[existingIdx] = data;
     else accumulatedPropositions.push(data);
-    if (document.querySelector('.tab[data-tab="propositions"]')?.classList.contains('active')) renderPropositionsTab();
+    scheduleRerender(renderPropositionsNow);
   });
 
   eventSource.addEventListener('triple_added', (e) => {
@@ -8168,7 +8168,7 @@ function startSSE() {
     } else {
       accumulatedTriples.push(data);
     }
-    renderTriples(accumulatedTriples, true);
+    scheduleRerender(renderTriplesNow);
   });
 
   // A later stage can merge or drop what an earlier one found.
@@ -8181,16 +8181,16 @@ function startSSE() {
   });
   dropFrom('individual_removed', () => accumulatedIndividuals, () => {
     rerenderAnnotatedText();
-    renderIndividualsTab(accumulatedIndividuals);
+    scheduleRerender(renderIndividualsNow);
   });
   dropFrom('property_removed', () => accumulatedProperties, () => {
     rerenderAnnotatedText();
-    renderPropertiesTab(accumulatedProperties);
+    scheduleRerender(renderPropertiesNow);
   });
   dropFrom('proposition_removed', () => accumulatedPropositions, () => {
-    if (document.querySelector('.tab[data-tab="propositions"]')?.classList.contains('active')) renderPropositionsTab();
+    scheduleRerender(renderPropositionsNow);
   });
-  dropFrom('triple_removed', () => accumulatedTriples, () => renderTriples(accumulatedTriples, true));
+  dropFrom('triple_removed', () => accumulatedTriples, () => scheduleRerender(renderTriplesNow));
 
   eventSource.addEventListener('pos_ready', (e) => {
     const data = JSON.parse(e.data);
@@ -8334,23 +8334,42 @@ function updateAnnotationInView(data) {
 let _rerenderScheduled = false;
 let _nextRerenderAt = 0;
 let _rerenderTimer = 0, _rerenderFrame = 0;
-function rerenderAnnotatedText() {
+const _pendingDraws = new Set();
+function scheduleRerender(draw) {
+  _pendingDraws.add(draw);
   if (_rerenderScheduled) return;
   _rerenderScheduled = true;
   _rerenderTimer = setTimeout(() => { _rerenderFrame = requestAnimationFrame(() => {
     _rerenderScheduled = false;
+    const draws = [..._pendingDraws];
+    _pendingDraws.clear();
     const start = performance.now();
-    _rerenderAnnotatedTextNow();
+    for (const drawNow of draws) drawNow();
     const end = performance.now();
     const cost = end - start;
     _nextRerenderAt = cost < 50 ? 0 : end + cost * 4;
   }); }, Math.max(0, _nextRerenderAt - performance.now()));
 }
 
+const renderTextNow = () => _rerenderAnnotatedTextNow();
+function rerenderAnnotatedText() {
+  scheduleRerender(renderTextNow);
+}
+
+// The lists beside the text grow by one item per event. Redrawing a whole list for
+// each item froze the page for minutes on a long document, so lists share the text's pace.
+const renderTriplesNow = () => renderTriples(accumulatedTriples, true);
+const renderIndividualsNow = () => renderIndividualsTab(accumulatedIndividuals);
+const renderPropertiesNow = () => renderPropertiesTab(accumulatedProperties);
+const renderPropositionsNow = () => {
+  if (document.querySelector('.tab[data-tab="propositions"]')?.classList.contains('active')) renderPropositionsTab();
+};
+
 // A finished job replaces the streamed tags. A redraw still waiting would paint them back.
 function cancelPendingRerender() {
   clearTimeout(_rerenderTimer);
   cancelAnimationFrame(_rerenderFrame);
+  _pendingDraws.clear();
   _rerenderScheduled = false;
 }
 
