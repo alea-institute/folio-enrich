@@ -2954,6 +2954,21 @@
     align-items: center;
   }
 
+  .incomplete-notice {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-top: 6px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    font-size: 12px;
+    color: var(--conf-mid);
+    background: var(--conf-mid-bg);
+  }
+  .incomplete-notice[hidden] { display: none; }
+  .incomplete-notice button { flex-shrink: 0; }
+
   .activity-log-wrapper {
     position: relative;
     border-top: 1px solid var(--border);
@@ -3945,6 +3960,10 @@
       <div class="status-text">
         <span id="statusText">Ready</span>
         <span id="statusBadge" style="font-size:10px;color:var(--text-dim)">idle</span>
+      </div>
+      <div class="incomplete-notice" id="incompleteNotice" role="status" hidden>
+        <span>Some steps failed, so these results may be incomplete.</span>
+        <button type="button" class="secondary small" onclick="showLog()">Show log</button>
       </div>
     </div>
 
@@ -5993,6 +6012,7 @@ function clearRenderedResults() {
   renderIndividualsTab([]);
   renderPropertiesTab([]);
   hideDocTypeBanner();
+  document.getElementById('incompleteNotice').hidden = true;
 }
 
 // Reset rendered output while preserving the document text (used when a user starts
@@ -7950,6 +7970,12 @@ function renderActivityLog() {
   container.scrollTop = container.scrollHeight;
 }
 
+function showLog() {
+  const log = document.getElementById('logWrapper');
+  log.classList.remove('collapsed');
+  log.scrollIntoView({ block: 'nearest' });
+}
+
 function toggleLog() {
   document.getElementById('logWrapper').classList.toggle('collapsed');
 }
@@ -8563,6 +8589,7 @@ function renderResults(job) {
   const metadata = job.result?.metadata || {};
 
   renderOverlapPanel(job);
+  document.getElementById('incompleteNotice').hidden = !metadata.stage_failures?.length;
   _seedDismissedCache(annotations);
   if (metadata.document_type) {
     showDocTypeBanner(metadata.document_type, metadata.document_type_confidence);
