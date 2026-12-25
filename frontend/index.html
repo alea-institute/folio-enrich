@@ -4731,13 +4731,23 @@ function setCurrentJobId(jobId) {
       abortReviewExports();
       displayedReviewUrl = null;
     }
+    stopFollowingRun();
   }
   currentJobId = jobId;
 }
 
+// Stop showing progress for the displayed job, so its late events cannot reach another one.
+function stopFollowingRun() {
+  const running = jobInFlight();
+  closeSSE();
+  stopPolling();
+  if (!running) return;
+  forgetRun();
+  resetButton();
+}
+
 let pollInterval = null;
 let uploadedFilename = null;
-let pollTimeout = null;
 let eventSource = null;
 let accumulatedAnnotations = [];
 let accumulatedIndividuals = [];
@@ -4953,19 +4963,69 @@ function cacheState() {
       ontology: activeOntology,
       ...(isDemoMode && currentDemoMeta ? { _demoMeta: currentDemoMeta } : {}),
     }));
-  } catch (e) { /* quota exceeded — ignore */ }
+  } catch (e) {
+    // The result is too long to store. Drop the older copy, which would show another
+    // document after a reload, and remember where to load this one from.
+    try {
+      sessionStorage.removeItem(cacheKey);
+      if (!isDemoMode) sessionStorage.setItem(cacheKey, JSON.stringify({ jobId: currentJobId, onServer: true }));
+    } catch { /* storage is unavailable */ }
+  }
 }
 
-function restoreState() {
+// The job this tab is waiting for, so a reload can pick it up again.
+const RUN_KEY = 'folio_enrich_running';
+
+function rememberRun() {
+  const record = { jobId: currentJobId, filename: uploadedFilename, ontology: activeOntology };
+  const docInput = document.getElementById('docInput').value;
+  for (const value of [{ ...record, docInput }, record]) {
+    try {
+      sessionStorage.setItem(RUN_KEY, JSON.stringify(value));
+      return;
+    } catch { /* too long to store: keep the record without its text */ }
+  }
+}
+
+function forgetRun() {
+  try { sessionStorage.removeItem(RUN_KEY); } catch { /* storage is unavailable */ }
+}
+
+function resumeRun({ jobId, filename, ontology, docInput }) {
+  if (ontology) applyOntology(ontology, { push: false, persist: false });
+  setCurrentJobId(jobId);
+  uploadedFilename = filename || null;
+  const input = document.getElementById('docInput');
+  if (docInput) input.value = docInput;
+  else void fetchJob(jobId).then(job => {
+    if (currentJobId === jobId && !input.value) input.value = job?.input?.content || '';
+  });
+  showRunningButton();
+  setStatus('Reconnecting to your job…', 'running');
+  refreshPostJob();
+  startSSE();
+}
+
+async function restoreState() {
   try {
     if (new URLSearchParams(window.location.search).has('new')) {
-      sessionStorage.removeItem('folio_enrich_cache');
+      clearCache();
       history.replaceState(null, '', window.location.pathname);
       return false;
+    }
+    const running = JSON.parse(sessionStorage.getItem(RUN_KEY) || 'null');
+    if (running?.jobId) {
+      resumeRun(running);
+      return true;
     }
     const raw = sessionStorage.getItem('folio_enrich_cache');
     if (!raw) return false;
     const cache = JSON.parse(raw);
+    if (cache.onServer) {
+      const params = new URLSearchParams(location.search);
+      params.set('job', cache.jobId);
+      return await loadJobForTransition(params);
+    }
     if (!cache.jobId || !cache.job || cache.job.review_set) return false;
     if (cache.job.result?.ontology_id === 'both' && new URLSearchParams(location.search).get('ontology') !== 'both') return false;
 
@@ -5007,6 +5067,7 @@ function restoreState() {
 
 function clearCache() {
   sessionStorage.removeItem('folio_enrich_cache');
+  forgetRun();
 }
 
 const PIPELINE_STAGES = [
@@ -5913,9 +5974,8 @@ function hydrateFromDemo(cache, slug) {
   cacheState();
 }
 
-// Reset rendered output while preserving the document text (used when a user starts
-// editing a demo's text — the baked annotations no longer match, so clear them).
-function clearResultsOnly() {
+// Empty everything drawn from the previous result: text, tabs, header state, and log.
+function clearRenderedResults() {
   document.getElementById('overlapPanel').hidden = true;
   document.getElementById('regionLegend').hidden = true;
   document.getElementById('annotatedText').innerHTML = '';
@@ -5925,16 +5985,20 @@ function clearResultsOnly() {
   document.getElementById('triplesList').innerHTML = '';
   document.getElementById('metadataDisplay').innerHTML = '';
   document.getElementById('exportButtons').innerHTML = '';
-  document.getElementById('tooltip')?.classList.remove('visible');
-  // Header state rendered from the previous result (doc-type banner, tab counts,
-  // toolbar) would otherwise outlive it and mislabel the next run.
+  document.getElementById('tooltip').classList.remove('visible');
+  document.getElementById('activityLog').innerHTML = '';
+  document.getElementById('annToolbar').style.display = 'none';
+  document.getElementById('headerControls').style.display = 'none';
+  document.querySelector('.tab[data-tab="triples"]').textContent = 'Triples';
+  renderIndividualsTab([]);
+  renderPropertiesTab([]);
   hideDocTypeBanner();
-  const triTab = document.querySelector('.tab[data-tab="triples"]');
-  if (triTab) triTab.textContent = 'Triples';
-  const toolbar = document.getElementById('annToolbar');
-  if (toolbar) toolbar.style.display = 'none';
-  const hdrCtrl = document.getElementById('headerControls');
-  if (hdrCtrl) hdrCtrl.style.display = 'none';
+}
+
+// Reset rendered output while preserving the document text (used when a user starts
+// editing a demo's text — the baked annotations no longer match, so clear them).
+function clearResultsOnly() {
+  clearRenderedResults();
   resetPropositionSessionState();
   setCurrentJobId(null);
   currentJob = null;
@@ -5947,6 +6011,7 @@ function clearResultsOnly() {
   accumulatedTriples = [];
   accumulatedPOS = null;
   activityEntries = [];
+  renderPropositionsTab();
   setStatus('Ready', 'idle');
   renderProgressStages('pending');
 }
@@ -6041,7 +6106,7 @@ async function init() {
   void loadReviewSets();
   const jobLoaded = await (recoveringJob || tryLoadJob());
   const demoLoaded = !jobLoaded && await tryLoadDemo();
-  if (!jobLoaded && !demoLoaded && !restoreState()) {
+  if (!jobLoaded && !demoLoaded && !await restoreState()) {
     renderProgressStages('pending');
   }
 
@@ -7515,15 +7580,13 @@ async function submitEnrichmentForTransition() {
   const provider = document.getElementById('providerSelect').value;
   const model = document.getElementById('modelSelect').value;
   const apiKey = document.getElementById('apiKeyInput').value;
-  const btn = document.getElementById('enrichBtn');
 
-  btn.disabled = true;
   // Lock the ontology from the moment we commit to submitting — body.ontology is
   // captured below, but the /settings PUT + /enrich POST awaits happen first, so a
   // switch in that window could mismatch backend ontology vs painted palette.
   // Re-enabled by the normal end path (closeSSE / stopPolling).
   setOntologySwitcherDisabled(true);
-  btn.innerHTML = '<span class="spinner"></span> Processing...';
+  showRunningButton();
   setStatus('Submitting...', 'running');
   renderProgressStages('pending');
 
@@ -7588,86 +7651,104 @@ async function submitEnrichmentForTransition() {
 
     const data = await r.json();
     if (reviewing && currentJobId !== originJobId) return;
-    if (isReviewSet()) {
-      clearResultsOnly();
-      const url = new URL(location.href);
-      url.searchParams.delete('job');
-      history.replaceState(null, '', url);
-    }
+    // The previous document's results must not mix with this run or return on a reload.
+    clearResultsOnly();
+    clearCache();
+    const url = new URL(location.href);
+    for (const name of ['job', 'tab', 'gold_session']) url.searchParams.delete(name);
+    history.replaceState(null, '', url);
     setCurrentJobId(data.job_id);
-    resetPropositionSessionState();
+    rememberRun();
     onPostJobSubmitted(postJobChoices, data.post_job);
     setStatus(`Job ${currentJobId.slice(0,8)}... submitted`, 'running');
     startSSE();
   } catch (e) {
     if (reviewing && currentJobId !== originJobId) return;
     setStatus(`Error: ${e.message}`, 'failed');
-    btn.disabled = false;
-    btn.textContent = 'Enrich Document';
+    resetButton();
     // Submit failed before any stream/poll started — nothing will re-enable the
     // switcher via the normal end path, so release the lock here.
     setOntologySwitcherDisabled(false);
   }
 }
 
+// Read a job from the server: the job, null when it no longer exists, or undefined
+// when the server did not answer.
+async function fetchJob(jobId) {
+  try {
+    const r = await fetch(`${API}/enrich/${encodeURIComponent(jobId)}`, { signal: AbortSignal.timeout(60000) });
+    if (r.status === 404) return null;
+    return r.ok ? await r.json() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const POLL_GIVE_UP_MS = 5 * 60 * 1000;
+
 function pollJob() {
-  if (pollInterval) clearInterval(pollInterval);
-  if (pollTimeout) clearTimeout(pollTimeout);
+  stopPolling();
   // The job is still in flight (poll fallback). Keep the switcher locked for the
   // whole poll lifetime; stopPolling() re-enables at every poll terminus. This
   // covers the SSE-error path (closeSSE re-enables, then we re-disable here).
   setOntologySwitcherDisabled(true);
 
-  // Max poll duration: 5 minutes
-  pollTimeout = setTimeout(() => {
+  const jobId = currentJobId;
+  let lastAnswer = Date.now();
+  let asking = false;
+  const endRun = (message) => {
     stopPolling();
-    setStatus('Timeout: job took too long', 'failed');
     resetButton();
-  }, 300000);
+    setStatus(message, 'failed');
+  };
+  const timer = pollInterval = setInterval(async () => {
+    // One question at a time, so a slow answer cannot arrive after a newer one.
+    if (asking) return;
+    asking = true;
+    const job = await fetchJob(jobId);
+    asking = false;
+    if (pollInterval !== timer) return;
 
-  pollInterval = setInterval(async () => {
-    // Capture the job for this tick; if it changes across either await (New/Clear
-    // or an ontology switch), bail so a stale job can't repaint under a new palette.
-    const jobId = currentJobId;
-    try {
-      const r = await fetch(`${API}/enrich/${jobId}`);
-      if (currentJobId !== jobId) return;
-      if (!r.ok) return;
-      const job = await r.json();
-      if (currentJobId !== jobId) return;
-      currentJob = job;
+    if (job === undefined) {
+      if (Date.now() - lastAnswer > POLL_GIVE_UP_MS) endRun('Connection lost. Reload the page to check this job.');
+      else setStatus('Connection lost. Trying again…', 'running');
+      return;
+    }
+    lastAnswer = Date.now();
+    if (job === null) {
+      forgetRun();
+      renderProgressStages('failed', { animate: true });
+      endRun('This job is no longer on the server. Enrich the document again.');
+      return;
+    }
 
-      renderProgressStages(job.status, { animate: true });
-
-      if (job.status === 'completed') {
-        stopPolling();
-        try { renderResults(job); } catch (re) { console.error('Render error:', re); }
-        if (propositionAnnotationMode) await ensurePropositionSession(false);
-        cacheState();
-        resetButton();
-        const annCount = (job.result?.annotations || []).length;
-        setStatus(`Completed: ${annCount} annotations`, 'completed');
-      } else if (job.status === 'failed') {
-        stopPolling();
-        setStatus(`Failed: ${job.error || 'Unknown error'}`, 'failed');
-        resetButton();
-      } else {
-        setStatus(`Stage: ${STAGE_LABELS[job.status] || job.status}`, 'running');
-      }
-    } catch (e) {
-      console.error('Poll error:', e);
+    renderProgressStages(job.status, { animate: true });
+    if (job.status === 'completed') {
+      stopPolling();
+      resetButton();
+      setStatus(`Completed: ${(job.result?.annotations || []).length} annotations`, 'completed');
+      await showFinishedJob(job);
+    } else if (job.status === 'failed') {
+      forgetRun();
+      endRun(`Failed: ${job.error || 'Unknown error'}`);
+    } else {
+      setStatus(`Stage: ${STAGE_LABELS[job.status] || job.status}`, 'running');
     }
   }, 500);
 }
 
 function stopPolling() {
   if (pollInterval) clearInterval(pollInterval);
-  if (pollTimeout) clearTimeout(pollTimeout);
   pollInterval = null;
-  pollTimeout = null;
   // Poll terminus (complete / failed / timeout) — the job is truly done, so the
   // ontology can be changed again (AC-7).
   setOntologySwitcherDisabled(false);
+}
+
+function showRunningButton() {
+  const btn = document.getElementById('enrichBtn');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span> Processing...';
 }
 
 function resetButton() {
@@ -7791,6 +7872,7 @@ function startSSE() {
     resetButton();
 
     if (data.status === 'failed') {
+      forgetRun();
       setStatus(`Failed: ${data.error || 'Unknown error'}`, 'failed');
       renderProgressStages('failed', { animate: true });
       return;
@@ -7816,6 +7898,7 @@ function startSSE() {
   eventSource.addEventListener('error', (e) => {
     const data = e.data ? JSON.parse(e.data) : null;
     if (data && data.error) {
+      forgetRun();
       setStatus(`Error: ${data.error}`, 'failed');
       closeSSE();
       resetButton();
@@ -7968,23 +8051,24 @@ async function fetchFinalJob() {
   // Capture the job at entry; if it changes across the await (New/Clear or an
   // ontology switch), bail so a stale job can't repaint under a new palette.
   const jobId = currentJobId;
-  try {
-    const r = await fetch(`${API}/enrich/${jobId}`);
-    if (!r.ok) return;
-    if (currentJobId !== jobId) return;
-    const job = await r.json();
-    currentJob = job;
-    accumulatedIndividuals = job.result?.individuals || [];
-    accumulatedProperties = job.result?.properties || [];
-    accumulatedPropositions = job.result?.propositions || [];
-    renderResults(job);
-    if (propositionAnnotationMode && job.status === 'completed') await ensurePropositionSession(false);
-    // Seed feedback caches from inline annotation feedback
-    _seedFeedbackCaches(job.result?.annotations || []);
-    cacheState();
-  } catch (e) {
-    console.error('Failed to fetch final job:', e);
-  }
+  const job = await fetchJob(jobId);
+  if (currentJobId !== jobId) return;
+  if (job?.status === 'completed') await showFinishedJob(job);
+  else if (currentJob?.id !== jobId) pollJob();  // Nothing is on screen yet, so keep asking.
+}
+
+async function showFinishedJob(job) {
+  forgetRun();
+  currentJob = job;
+  accumulatedAnnotations = job.result?.annotations || [];
+  accumulatedIndividuals = job.result?.individuals || [];
+  accumulatedProperties = job.result?.properties || [];
+  accumulatedPropositions = job.result?.propositions || [];
+  // Seed feedback caches from inline annotation feedback
+  _seedFeedbackCaches(accumulatedAnnotations);
+  cacheState();
+  try { renderResults(job); } catch (e) { console.error('Render error:', e); }
+  if (propositionAnnotationMode) await ensurePropositionSession(false);
 }
 
 // ==============================================
@@ -15903,16 +15987,7 @@ function clearWorkspace({ preserveUrl = false } = {}) {
   const ta = document.getElementById('docInput');
   ta.value = '';
   ta.placeholder = 'Paste your legal document text here...';
-  document.getElementById('overlapPanel').hidden = true;
-  document.getElementById('regionLegend').hidden = true;
-  document.getElementById('annotatedText').innerHTML = '';
-  document.getElementById('annotatedText').style.display = 'none';
-  document.getElementById('emptyState').style.display = 'block';
-  document.getElementById('conceptsList').innerHTML = '';
-  document.getElementById('triplesList').innerHTML = '';
-  document.getElementById('metadataDisplay').innerHTML = '';
-  document.getElementById('exportButtons').innerHTML = '';
-  document.getElementById('tooltip').classList.remove('visible');
+  clearRenderedResults();
   setCurrentJobId(null);
   currentJob = null;
   renderReviewQueue();
@@ -15926,6 +16001,7 @@ function clearWorkspace({ preserveUrl = false } = {}) {
   accumulatedPOS = null;
   activityEntries = [];
   resetPropositionSessionState();
+  renderPropositionsTab();
   resetPostJobState();
   // Clear feedback, dismiss, and data caches
   Object.keys(_feedbackCache).forEach(k => delete _feedbackCache[k]);
@@ -15937,18 +16013,11 @@ function clearWorkspace({ preserveUrl = false } = {}) {
   Object.keys(_conceptsTabCollapsed).forEach(k => delete _conceptsTabCollapsed[k]);
   // Reset toolbar, header controls, and filter bar
   _annFilter = 'all';
-  const toolbar = document.getElementById('annToolbar');
-  if (toolbar) toolbar.style.display = 'none';
-  const hdrCtrl = document.getElementById('headerControls');
-  if (hdrCtrl) hdrCtrl.style.display = 'none';
   const filterBar = document.getElementById('annFilterBar');
   if (filterBar) {
     filterBar.querySelectorAll('button').forEach((b, i) => b.classList.toggle('active', i === 0));
   }
-  document.getElementById('activityLog').innerHTML = '';
   document.getElementById('logWrapper').classList.add('collapsed');
-  hideDocTypeBanner();
-  stopPolling();
   setStatus('Ready', 'idle');
   renderProgressStages('pending');
 
