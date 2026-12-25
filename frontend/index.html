@@ -16764,13 +16764,6 @@ document.querySelectorAll('.modal-overlay').forEach(overlay => {
   });
 });
 
-// Enter and Space press the controls that are not native buttons.
-document.addEventListener('keydown', event => {
-  if ((event.key !== 'Enter' && event.key !== ' ') || !event.target.matches('[data-key-click]')) return;
-  event.preventDefault();
-  event.target.click();
-});
-
 // Activate focused concept tags with the keyboard, matching their click behavior.
 document.addEventListener('keydown', (e) => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.annotation-span')) {
@@ -16778,6 +16771,13 @@ document.addEventListener('keydown', (e) => {
     showTooltip(e, e.target);
     document.querySelector('#tooltip button')?.focus();
   }
+});
+
+// Enter and Space press the controls that are not native buttons.
+document.addEventListener('keydown', event => {
+  if ((event.key !== 'Enter' && event.key !== ' ') || !event.target.matches('[data-key-click]')) return;
+  event.preventDefault();
+  event.target.click();
 });
 
 // Close modals on Escape
