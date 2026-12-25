@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 
 from app.config import settings
 from app.models.job import Job, JobStatus
@@ -440,6 +442,30 @@ def _log_activity(job: Job, stage: str, msg: str) -> None:
     })
 
 
+# What the reader sees while each stage works. A stage that is not here is too short
+# to name, and keeps the status of the one before it.
+_STAGE_STATUS = {
+    "ingestion": JobStatus.INGESTING,
+    "normalization": JobStatus.NORMALIZING,
+    "reconciliation": JobStatus.RESOLVING,
+    "resolution": JobStatus.RESOLVING,
+    "contextual_rerank": JobStatus.RESOLVING,
+    "branch_judge": JobStatus.JUDGING,
+    "string_matching": JobStatus.MATCHING,
+    "llm_individual_linking": JobStatus.EXTRACTING_INDIVIDUALS,
+    "llm_property_linking": JobStatus.EXTRACTING_PROPERTIES,
+}
+
+
+def _show_next(job: Job, stages: list[PipelineStage], done: int) -> None:
+    """Name the stage after the first *done* ones.
+
+    Called just before a save, because readers see a status only once it is saved.
+    """
+    if done < len(stages):
+        job.status = _STAGE_STATUS.get(stages[done].name, job.status)
+
+
 class PipelineOrchestrator:
     def __init__(
         self,
@@ -537,13 +563,21 @@ class PipelineOrchestrator:
         )
         record_failure(job, stage_name, "Stage failed", err)
 
-    async def _run_isolated(self, stage: PipelineStage | None, job: Job) -> None:
-        """Run one enrichment stage on *job*; its failure never stops the pipeline."""
+    async def _run_isolated(
+        self, stage: PipelineStage | None, job: Job, show_next: Callable[[], None] = lambda: None,
+    ) -> None:
+        """Run one enrichment stage on *job*; its failure never stops the pipeline.
+
+        *show_next* names what comes after it, and runs before the stage's save.
+        """
         if stage is None:
             return
         logger.info("Running stage %s for job %s", stage.name, job.id)
         try:
-            await stage.execute(job)
+            try:
+                await stage.execute(job)
+            finally:
+                show_next()
             job.updated_at = datetime.now(timezone.utc)
             await self.job_store.save(job)
         except Exception as err:
@@ -559,12 +593,15 @@ class PipelineOrchestrator:
         try:
             # Phase 1: Sequential pre-parallel stages (Ingestion, Normalization)
             # Every later stage needs their text, so a failure here fails the job.
-            for stage in config.pre_parallel:
+            _show_next(job, config.pre_parallel, 0)
+            await self.job_store.save(job)
+            for done, stage in enumerate(config.pre_parallel, start=1):
                 logger.info("Running stage %s for job %s", stage.name, job.id)
                 try:
                     job = await stage.execute(job)
                 except Exception as stage_err:
                     raise _document_read_error(stage.name, stage_err) from stage_err
+                _show_next(job, config.pre_parallel, done)
                 job.updated_at = datetime.now(timezone.utc)
                 await self.job_store.save(job)
 
@@ -577,21 +614,38 @@ class PipelineOrchestrator:
 
             _log_activity(job, "orchestrator", "Running EntityRuler, LLM, early individuals, early properties, early triples, and document type in parallel...")
 
+            taggers = [config.entity_ruler, config.early_individual, config.early_property, config.early_triple]
+            ai_stages = [config.llm_concept, config.document_type]
+            for stage in (*taggers, *ai_stages, config.early_proposition):
+                if stage is not None:
+                    stage.runs_beside_others = True
+            tagging = {stage.name for stage in taggers if stage is not None}
+            asking = {stage.name for stage in ai_stages if stage is not None}
+
+            async def run_beside(stage: PipelineStage | None) -> None:
+                def show_next() -> None:
+                    tagging.discard(stage.name)
+                    asking.discard(stage.name)
+                    if not tagging and asking:  # Only the AI still works.
+                        job.status = JobStatus.IDENTIFYING
+
+                await self._run_isolated(stage, job, show_next)
+
             async def run_individual_then_proposition() -> None:
                 # Proposition citation edges depend on early individuals. Each
                 # stage isolates its own failures, so proposition extraction
                 # still runs if individual extraction fails.
-                await self._run_isolated(config.early_individual, job)
+                await run_beside(config.early_individual)
                 if settings.proposition_extraction_enabled:
                     await self._run_isolated(config.early_proposition, job)
 
             await asyncio.gather(
-                self._run_isolated(config.entity_ruler, job),
-                self._run_isolated(config.llm_concept, job),
+                run_beside(config.entity_ruler),
+                run_beside(config.llm_concept),
                 run_individual_then_proposition(),
-                self._run_isolated(config.early_property, job),
-                self._run_isolated(config.early_triple, job),
-                self._run_isolated(config.document_type, job),
+                run_beside(config.early_property),
+                run_beside(config.early_triple),
+                run_beside(config.document_type),
             )
 
             # Merge LLM preliminary annotations that don't overlap with EntityRuler
@@ -612,14 +666,15 @@ class PipelineOrchestrator:
                         merged += 1
                 if merged:
                     _log_activity(job, "orchestrator", f"Merged {merged} LLM preliminary annotations")
-                    job.updated_at = datetime.now(timezone.utc)
-                    await self.job_store.save(job)
 
             _log_activity(job, "orchestrator", "Parallel enrichment complete")
 
             # Phase 3: Sequential post-parallel stages
-            for stage in config.post_parallel:
-                await self._run_isolated(stage, job)
+            _show_next(job, config.post_parallel, 0)
+            job.updated_at = datetime.now(timezone.utc)
+            await self.job_store.save(job)
+            for done, stage in enumerate(config.post_parallel, start=1):
+                await self._run_isolated(stage, job, partial(_show_next, job, config.post_parallel, done))
 
             await self._assess(job)
             _log_activity(job, "orchestrator", f"Pipeline complete \u2014 {len(job.result.annotations)} annotations, {len(job.result.properties)} properties")
