@@ -16106,13 +16106,34 @@ function renderExportButtons() {
 
   const buttonType = isReviewSet() ? ' type="button"' : '';
   container.innerHTML = EXPORT_FORMATS.map(f =>
-    `<button${buttonType} class="secondary export-btn" onclick="exportFormat('${f.name}', '${f.ext}')">
+    `<button${buttonType} class="secondary export-btn" data-format="${f.name}" onclick="exportFormat('${f.name}', '${f.ext}')">
       ${f.label}<span class="ext">${f.ext}</span>
     </button>`
   ).join('');
 }
 
-function exportFormat(format, ext) {
+// Formats the server is still preparing. A second click would download a second copy.
+const _exporting = new Set();
+
+async function exportFormat(format, ext) {
+  if (_exporting.has(format)) return;
+  _exporting.add(format);
+  const button = document.querySelector(`.export-btn[data-format="${format}"]`);
+  const hint = button?.querySelector('.ext');
+  button?.setAttribute('aria-busy', 'true');
+  // Most files arrive at once, and a label that flashes would only distract.
+  const slow = setTimeout(() => { if (hint) hint.textContent = 'Preparing…'; }, 400);
+  try {
+    await downloadFormat(format, ext);
+  } finally {
+    clearTimeout(slow);
+    _exporting.delete(format);
+    button?.removeAttribute('aria-busy');
+    if (hint) hint.textContent = ext;
+  }
+}
+
+function downloadFormat(format, ext) {
   if (reviewBusy() || !currentJobId || currentJob?.reimport_required) return;
   const inclDismissed = document.getElementById('exportIncludeDismissed')?.checked ? '&include_dismissed=true' : '';
   // Name formats that share a file extension.
