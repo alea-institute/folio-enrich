@@ -7685,6 +7685,17 @@ async function readUpload(file) {
   return (await r.json()).text || '';
 }
 
+// What the reader can do about a file that did not load.
+function uploadNextStep(name, reason) {
+  if (reason === 'no text found in the file') {
+    return /\.pdf$/i.test(name) ? 'If it is a scan, run text recognition (OCR) on it, then upload it again.' : 'Upload another file or paste the text.';
+  }
+  if (reason === 'this file type is not supported') return 'Save it as PDF, DOCX, or TXT, then upload it again.';
+  if (reason === 'the server could not be reached') return 'Check your connection, then upload it again.';
+  if (reason === 'the text below changed while the file was read') return 'Upload it again to replace the text.';
+  return 'Upload it again, or paste its text.';
+}
+
 async function processFile(file) {
   if (reviewBusy()) return;
   const upload = _upload = { name: file.name };
@@ -7706,7 +7717,7 @@ async function processFile(file) {
     const kept = ta.value.trim() ? ' The text below was kept.' : '';
     const reason = e instanceof TypeError ? 'the server could not be reached'
       : e instanceof DOMException ? 'the browser could not read the file' : e.message;
-    setInputNotice(`Could not load ${file.name}: ${reason.replace(/\.$/, '')}.${kept}`, true);
+    setInputNotice(`Could not load ${file.name}: ${reason.replace(/\.$/, '')}.${kept} ${uploadNextStep(file.name, reason)}`, true);
   } finally {
     if (_upload === upload) _upload = null;
   }
@@ -7870,8 +7881,8 @@ async function submitEnrichmentForTransition() {
 
     if (reviewing && currentJobId !== originJobId) return;
     if (!r.ok) {
-      const err = await r.json().catch(() => ({ detail: r.statusText }));
-      throw new Error(errorDetail(err, r.statusText));
+      const reason = errorDetail(await r.json().catch(() => ({})), `the server answered ${r.status}`).replace(/\.$/, '');
+      throw new Error(r.status === 429 || r.status >= 500 ? `${reason}. Try again in a minute.` : reason);
     }
 
     const data = await r.json();
@@ -7889,7 +7900,7 @@ async function submitEnrichmentForTransition() {
     startSSE();
   } catch (e) {
     if (reviewing && currentJobId !== originJobId) return;
-    setStatus(`Error: ${e.message}`, 'failed');
+    setStatus(`Error: ${e instanceof TypeError ? 'the server could not be reached. Check your connection, then try again.' : e.message}`, 'failed');
     resetButton();
     // Submit failed before any stream/poll started — nothing will re-enable the
     // switcher via the normal end path, so release the lock here.
@@ -16560,8 +16571,8 @@ async function downloadExport(path, filename, verdict = false) {
       return;
     }
     if (!r.ok) {
-      const err = await r.json().catch(() => ({ detail: r.statusText }));
-      throw new Error(err.detail || 'Export failed');
+      const err = await r.json().catch(() => ({}));
+      throw new Error(err.detail || `the server answered ${r.status}. Try again in a minute.`);
     }
     const blob = await r.blob();
     if (job) {
@@ -16598,7 +16609,7 @@ async function downloadExport(path, filename, verdict = false) {
   } catch (e) {
     if (!stillDisplayed()) discarded();
     else if (job) setReviewQueueNotice(e.message ? `Export failed: ${e.message}` : 'Export failed. Try again.');
-    else alert(`Export failed: ${e.message}`);
+    else alert(`Export failed: ${e instanceof TypeError ? 'the server could not be reached. Check your connection, then try again.' : e.message}`);
   } finally {
     release();
   }
