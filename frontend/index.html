@@ -15970,7 +15970,7 @@ function clearWorkspace({ preserveUrl = false } = {}) {
   } catch (e) { /* ignore */ }
   const ta = document.getElementById('docInput');
   ta.value = '';
-  dropUpload();
+  ta.placeholder = 'Paste your legal document text here...';
   document.getElementById('overlapPanel').hidden = true;
   document.getElementById('regionLegend').hidden = true;
   document.getElementById('annotatedText').innerHTML = '';
@@ -16019,6 +16019,8 @@ function clearWorkspace({ preserveUrl = false } = {}) {
   stopPolling();
   setStatus('Ready', 'idle');
   renderProgressStages('pending');
+
+  dropUpload();
 
   // Reset detail panel
   resetDetailPanel();
