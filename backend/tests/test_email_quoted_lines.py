@@ -1,8 +1,11 @@
 """A reply's quoted lines do not put a ">" inside a sentence, a name, or a term."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from app.models.document import DocumentFormat, DocumentInput
+from app.services.individual import entity_extractors
 from app.services.ingestion.registry import ingest
 
 LONG = "The tenant claims that the landlord committed a breach of"
@@ -40,3 +43,14 @@ def test_other_lines_stay_apart(body):
 @pytest.mark.timeout(10)
 def test_a_huge_quotation_is_read_in_linear_time():
     assert len(_read(f"> {LONG}\n" * 60_000).splitlines()) == 1
+
+
+def test_a_name_ends_before_the_next_quoted_line(monkeypatch):
+    text = "> Priya Raman\n> Partner | Calder & Lindqvist LLP\n> > 233 South Wacker Drive"
+    name = "Calder & Lindqvist LLP"
+    start = text.index(name)
+    found = SimpleNamespace(text=f"{name}\n> >", start_char=start, label_="ORG")
+    monkeypatch.setattr(entity_extractors, "_ents_cache", None)
+    monkeypatch.setattr(entity_extractors, "_get_spacy_nlp", lambda: lambda _: SimpleNamespace(ents=[found]))
+    assert entity_extractors._spacy_entities(text) == [(name, start, start + len(name), "ORG")]
+    monkeypatch.setattr(entity_extractors, "_ents_cache", None)
