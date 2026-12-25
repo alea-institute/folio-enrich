@@ -11,9 +11,11 @@ import pytest
 from app.models.document import CanonicalText, DocumentFormat, DocumentInput, TextChunk
 from app.models.job import Job, JobResult, JobStatus
 from app.pipeline.orchestrator import PipelineConfig, PipelineOrchestrator
+from app.pipeline.stages import entity_ruler_stage
 from app.pipeline.stages.base import PipelineStage
 from app.pipeline.stages.branch_judge_stage import BranchJudgeStage
 from app.pipeline.stages.document_type_stage import DocumentTypeStage
+from app.pipeline.stages.entity_ruler_stage import EntityRulerStage
 from app.pipeline.stages.individual_stage import LLMIndividualStage
 from app.pipeline.stages.llm_concept_stage import LLMConceptStage
 from app.pipeline.stages.metadata_stage import MetadataStage
@@ -77,6 +79,18 @@ async def test_document_type_and_metadata_failures_are_recorded():
         "Metadata extraction failed",
     ]
     assert job.result.metadata["document_type"] == "Unknown"
+
+
+async def test_unloadable_ontology_is_recorded(monkeypatch):
+    def broken(_ontology_id):
+        raise OSError("truncated ontology")
+
+    monkeypatch.setattr(entity_ruler_stage, "_get_ruler_bundle", broken)
+    job = await EntityRulerStage().execute(_job())
+
+    assert {
+        "stage": "entity_ruler", "msg": "Ontology patterns failed to load", "error": "OSError",
+    } in job.result.metadata["stage_failures"]
 
 
 async def test_healthy_run_records_no_failure():

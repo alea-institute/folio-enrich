@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 from app.models.annotation import Annotation, ConceptMatch, stamp_union_annotations, stamp_union_dict, Span
 from app.models.job import Job, JobStatus
+from app.pipeline.failures import record_failure
 from app.pipeline.stages.base import PipelineStage, record_lineage
 from app.services.entity_ruler.ruler import EntityRulerMatch, FOLIOEntityRuler
 from app.services.entity_ruler.semantic_ruler import SemanticEntityRuler, can_encode
@@ -304,6 +305,7 @@ class EntityRulerStage(PipelineStage):
         self._job_store = job_store
         self._patterns_loaded = False
         self._patterns_ontology = None
+        self._load_error: Exception | None = None
         self._iri_to_branch: dict[str, str] = {}
         self._iri_to_concept: dict[str, object] = {}  # IRI → FOLIOConcept
 
@@ -315,8 +317,9 @@ class EntityRulerStage(PipelineStage):
             try:
                 bundle = (_get_union_ruler_bundle() if ontology_id == "both"
                           else _get_ruler_bundle(ontology_id))
-            except Exception:
+            except Exception as err:
                 logger.warning("Failed to load FOLIO patterns into EntityRuler", exc_info=True)
+                self._load_error = err
                 self._patterns_loaded = True
                 return
             self._bundle = bundle
@@ -351,8 +354,9 @@ class EntityRulerStage(PipelineStage):
                             self._iri_to_branch[fc.iri] = fc.branch
                         self._iri_to_concept[fc.iri] = fc
                 self._label_to_concepts[label_key] = entries
-        except Exception:
+        except Exception as err:
             logger.warning("Failed to load FOLIO patterns into EntityRuler", exc_info=True)
+            self._load_error = err
         self._patterns_loaded = True
         self._patterns_ontology = ontology_id
 
@@ -371,6 +375,10 @@ class EntityRulerStage(PipelineStage):
         (
             matches, sentence_index, ruler_concepts, match_types, deterministic_annotations,
         ) = await asyncio.to_thread(self._run_deterministic, job.ontology, full_text)
+        if self._load_error is not None:
+            record_failure(
+                job, self.name, "Ontology patterns failed to load", self._load_error
+            )
 
         # --- Commit the FAST deterministic (Aho-Corasick) annotations first, then
         # flush, so the UI renders them immediately — before the slower semantic
