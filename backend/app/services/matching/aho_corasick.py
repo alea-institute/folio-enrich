@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import ahocorasick
 
 from app.services.matching.casefold import lower_same_length
+from app.services.matching.linewrap import join_wrapped_lines
 
 logger = logging.getLogger(__name__)
 
@@ -59,10 +60,13 @@ class AhoCorasickMatcher:
         so ``search("The Court ruled.", case_sensitive=True)`` against pattern ``"Court"``
         missed the real ``Court`` at offset 4 and reported the lowercase ``court`` later in
         the string as a ``"Court"`` hit. Matches folio-resolve's semantics.
+
+        A pattern also matches where a wrapped line breaks it.
         """
         if not self._built:
             self.build()
 
+        text = join_wrapped_lines(text)
         search_text = lower_same_length(text)
         raw_matches: list[MatchResult] = []
 
