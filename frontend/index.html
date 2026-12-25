@@ -152,6 +152,7 @@
     --text-dim: var(--gray-600);
     --accent: var(--blue-400);
     --accent-dim: var(--blue-500);
+    --on-accent: var(--gray-950);  /* text on an --accent fill */
 
     /* Status */
     --green: var(--green-500);
@@ -258,6 +259,7 @@
     --branch-standards-compatibility: #8b8fa3;
     --branch-status: #e8a54c;
     --branch-system-identifiers: #8b8fa3;
+    --branch-lightness: 72%;
     --branch-default: #8b8fa3;
   }
 
@@ -274,6 +276,7 @@
     --text-dim: #5c6070;
     --accent: #2d5ee0;
     --accent-dim: var(--blue-500);
+    --on-accent: #ffffff;  /* text on an --accent fill */
 
     /* Status (darker variants for light backgrounds) */
     --green: var(--green-600);
@@ -382,6 +385,7 @@
     --branch-standards-compatibility: #4a5a6a;
     --branch-status: #864a08;
     --branch-system-identifiers: #3d4d5a;
+    --branch-lightness: 30%;
     --branch-default: #5c6070;
   }
 
@@ -398,6 +402,7 @@
     --text-dim: var(--gray-600);
     --accent: var(--blue-400);
     --accent-dim: var(--blue-500);
+    --on-accent: var(--gray-950);  /* text on an --accent fill */
     --green: var(--green-500);
     --orange: var(--orange-500);
     --red: var(--red-500);
@@ -502,6 +507,7 @@
     --branch-standards-compatibility: #8b8fa3;
     --branch-status: #e8a54c;
     --branch-system-identifiers: #8b8fa3;
+    --branch-lightness: 72%;
     --branch-default: #8b8fa3;
   }
 
@@ -520,6 +526,7 @@
     --text-dim: #5c6070;
     --accent: #2d5ee0;
     --accent-dim: var(--blue-500);
+    --on-accent: #ffffff;  /* text on an --accent fill */
     --green: var(--green-600);
     --orange: var(--orange-600);
     --red: var(--red-600);
@@ -589,6 +596,7 @@
     --branch-standards-compatibility: #4a5a6a;
     --branch-status: #864a08;
     --branch-system-identifiers: #3d4d5a;
+    --branch-lightness: 30%;
     --branch-default: #5c6070;
   }
 
@@ -598,7 +606,7 @@
      ACTION accent wins across all three theme blocks. The IDENTITY gold is only
      applied to the wordmark. Palette swap is a plain var reassignment — no
      transition is declared here, so it applies instantly with no motion. */
-  [data-theme][data-ontology="canon"] { --accent: #856404; --accent-dim: #5e4a03; }
+  [data-theme][data-ontology="canon"] { --accent: #856404; --accent-dim: #5e4a03; --on-accent: #ffffff; }
   /* Mixed theme redefines --accent to a hardcoded blue on its light panels/modals;
      re-assert crimson there so the swap is cohesive across every theme (AC). */
   [data-ontology="canon"][data-theme="mixed"] .panel-right,
@@ -606,7 +614,7 @@
   [data-ontology="canon"][data-theme="mixed"] .modal,
   [data-ontology="canon"][data-theme="mixed"] .concept-tooltip,
   [data-ontology="canon"][data-theme="mixed"] .graph-modal-overlay {
-    --accent: #856404; --accent-dim: #5e4a03;
+    --accent: #856404; --accent-dim: #5e4a03; --on-accent: #ffffff;
   }
   [data-ontology="canon"] header h1 span { color: #a8841a; }         /* gold brand-mark */
   [data-ontology="canon"] header h1 {
@@ -751,7 +759,7 @@
 
   .header-btn.btn-primary {
     background: var(--accent);
-    color: var(--white);
+    color: var(--on-accent);
     border-color: var(--accent);
     font-weight: 600;
   }
@@ -766,8 +774,8 @@
      toggle. The popover mirrors .system-popover's anchored, fixed, viewport-clamped
      styling; rows are role="menuitemradio". No animation on the palette swap. */
   .ontology-btn { gap: 5px; }
-  .ontology-btn .ont-caret { font-size: 9px; opacity: 0.6; }
-  .ontology-btn:hover .ont-caret { opacity: 0.9; }
+  .ontology-btn .ont-caret { font-size: 9px; opacity: 0.9; }
+  .ontology-btn:hover .ont-caret { opacity: 1; }
   .ontology-btn[aria-expanded="true"] .ont-caret { transform: rotate(180deg); }
   .ontology-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .ontology-btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; pointer-events: none; }
@@ -839,8 +847,8 @@
   .left-collapsed .panel-left > .pipeline-progress,
   .left-collapsed .panel-left > .panel-body {
     opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.2s ease;
+    visibility: hidden;  /* so Tab and screen readers skip them too */
+    transition: opacity 0.2s ease, visibility 0s 0.2s;
   }
   .panel-left > .panel-header,
   .panel-left > .pipeline-progress,
@@ -900,6 +908,7 @@
     justify-content: center;
     transition: width 0.15s ease, background 0.15s ease;
   }
+  [data-key-click]:focus-visible, .status-chip.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .left-edge-handle:hover {
     width: 12px;
     background: var(--accent);
@@ -1007,12 +1016,11 @@
   }
   .ancestry-branch-header .ancestry-toggle {
     flex-shrink: 0; background: none; border: none; padding: 0;
-    cursor: pointer; font-size: 10px; line-height: 1; opacity: 0.6;
+    cursor: pointer; font-size: 10px; line-height: 1;
     font-family: inherit;
   }
-  .ancestry-branch-header .ancestry-toggle:hover { opacity: 1; }
   .ancestry-branch-count {
-    font-weight: 400; opacity: 0.6; margin-left: 2px;
+    font-weight: 400; margin-left: 2px;
   }
   .hierarchy-path-count {
     font-size: 11px; font-weight: 400; color: var(--text-dim); margin-left: 4px;
@@ -1286,9 +1294,9 @@
     background: var(--surface2); color: var(--text); border: 1px solid var(--border);
     border-radius: 6px; padding: 5px 12px; font-size: 12px; cursor: pointer;
   }
-  .graph-modal-header button:hover { border-color: var(--accent); color: var(--white); }
+  .graph-modal-header button:hover { border-color: var(--accent); color: var(--text); }
   .graph-viewport {
-    position: relative; flex: 1; overflow: hidden;
+    position: relative; flex: 1; overflow: hidden; touch-action: none;
     background: var(--bg); cursor: grab;
   }
   .graph-viewport.grabbing { cursor: grabbing; }
@@ -1324,6 +1332,12 @@
     display: flex; gap: 16px; padding: 8px 20px;
     background: var(--surface); border-top: 1px solid var(--border);
     font-size: 11px; color: var(--text-dim); flex-shrink: 0;
+  }
+  @media (max-width:760px) {
+    .graph-modal-header { flex-wrap: wrap; gap: 8px; padding: 10px 12px; }
+    .graph-modal-header h3 { flex: 1 0 100%; overflow-wrap: anywhere; }
+    .graph-modal-header .graph-stats { flex: 1 0 100%; }
+    .graph-modal-legend { flex-wrap: wrap; gap: 6px 14px; padding: 8px 12px; }
   }
   .graph-legend-item { display: flex; align-items: center; gap: 6px; }
   .graph-legend-line {
@@ -1396,11 +1410,11 @@
   button.primary {
     background: var(--accent);
     border-color: var(--accent);
-    color: var(--white);
+    color: var(--on-accent);
     font-weight: 600;
   }
 
-  button.primary:hover { background: var(--accent-dim); }
+  button.primary:hover { background: var(--accent-dim); color: var(--white); }
   button.primary:disabled { opacity: 0.5; cursor: not-allowed; }
 
   :is(button, a:where(.button)).secondary { background: transparent; border-color: var(--border); color: var(--text-dim); }
@@ -1446,10 +1460,10 @@
   }
   .status-chip.clickable .chip-gear {
     font-size: 10px;
-    opacity: 0.4;
+    opacity: 0.85;
     transition: opacity 0.2s;
   }
-  .status-chip.clickable:hover .chip-gear { opacity: 0.9; }
+  .status-chip.clickable:hover .chip-gear { opacity: 1; }
 
   /* ── Consolidated System status chip + anchored popover (Phase 03) ──
      Box metrics inherit .status-chip verbatim (padding:3px 10px; gap:5px;
@@ -1505,10 +1519,10 @@
      Mirrors the System chip disclosure: anchored fixed popover, viewport-clamped
      in JS. Box metrics inherit .status-chip; the caret reads as expandable. */
   .annotations-chip .chip-caret {
-    font-size: 9px; opacity: 0.6; margin-left: 1px;
+    font-size: 9px; opacity: 0.9; margin-left: 1px;
     transition: opacity 0.2s, transform 0.2s;
   }
-  .annotations-chip:hover .chip-caret { opacity: 0.9; }
+  .annotations-chip:hover .chip-caret { opacity: 1; }
   .annotations-chip[aria-expanded="true"] .chip-caret { transform: rotate(180deg); }
   /* Keyboard focus ring — never bare outline:none (WCAG 2.4.7) */
   .annotations-chip:focus-visible {
@@ -1611,10 +1625,10 @@
   .folio-actions button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
   .folio-actions button:disabled { opacity: 0.5; cursor: not-allowed; }
   .folio-actions button.primary-action {
-    background: var(--accent); color: var(--bg); border-color: var(--accent);
+    background: var(--accent); color: var(--on-accent); border-color: var(--accent);
   }
   .folio-actions button.primary-action:hover:not(:disabled) {
-    background: var(--accent-dim); border-color: var(--accent-dim); color: var(--bg);
+    background: var(--accent-dim); border-color: var(--accent-dim); color: var(--white);
   }
   .folio-actions button.danger {
     color: var(--red); border-color: color-mix(in srgb, var(--red) 40%, transparent);
@@ -2048,8 +2062,10 @@
     animation: toast-in 0.25s ease-out;
   }
   .undo-toast.toast-out { animation: toast-out 0.2s ease-in forwards; }
+  /* Badges follow one another without spaces, so each must be able to start a line. */
+  .triple-item span[title] { display: inline-block; }
   .undo-toast button {
-    background: none; border: 1px solid rgba(255,255,255,0.3); color: var(--accent);
+    background: none; border: 1px solid color-mix(in srgb, currentColor 50%, transparent); color: inherit;
     padding: 3px 10px; border-radius: 4px; cursor: pointer; font-size: 12px;
     font-family: -apple-system, BlinkMacSystemFont, sans-serif;
   }
@@ -2150,8 +2166,8 @@
     font-size: 9px; font-weight: 700; text-transform: uppercase;
     padding: 2px 6px; border-radius: 10px; letter-spacing: 0.4px;
   }
-  .ind-card .ind-type-badge.citation { background: color-mix(in srgb, var(--individual-citation) 15%, transparent); color: var(--individual-citation); }
-  .ind-card .ind-type-badge.entity   { background: color-mix(in srgb, var(--individual-entity) 15%, transparent); color: var(--individual-entity); }
+  .ind-card .ind-type-badge.citation { background: color-mix(in srgb, var(--individual-citation) 15%, transparent); color: color-mix(in srgb, var(--individual-citation) 60%, var(--text)); }
+  .ind-card .ind-type-badge.entity   { background: color-mix(in srgb, var(--individual-entity) 15%, transparent); color: color-mix(in srgb, var(--individual-entity) 60%, var(--text)); }
   .ind-card .ind-conf { font-size: 11px; color: var(--text-dim); min-width: 28px; text-align: right; }
   .ind-card .ind-count { font-size: 10px; color: var(--text-dim); }
   .ind-class-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; justify-content: center; }
@@ -2201,7 +2217,7 @@
   .layer-chip[data-layer="concepts"]:not(.active) { background: var(--surface2); color: var(--text-dim); border-color: transparent; }
   .layer-chip[data-layer="concepts"]:not(.active) .chip-dot { background: transparent; }
   /* Individuals chip */
-  .layer-chip[data-layer="individuals"]          { background: color-mix(in srgb, var(--individual-citation) 15%, transparent); color: var(--individual-citation); }
+  .layer-chip[data-layer="individuals"]          { background: color-mix(in srgb, var(--individual-citation) 15%, transparent); color: color-mix(in srgb, var(--individual-citation) 60%, var(--text)); }
   .layer-chip[data-layer="individuals"] .chip-dot { background: var(--individual-citation); }
   .layer-chip[data-layer="individuals"]:not(.active) { background: var(--surface2); color: var(--text-dim); border-color: transparent; }
   .layer-chip[data-layer="individuals"]:not(.active) .chip-dot { background: transparent; }
@@ -2399,7 +2415,7 @@
   .prop-card .prop-label-badge {
     font-size: 9px; font-weight: 700; text-transform: uppercase;
     padding: 2px 6px; border-radius: 10px; letter-spacing: 0.4px;
-    background: color-mix(in srgb, var(--property-underline) 15%, transparent); color: var(--property-underline);
+    background: color-mix(in srgb, var(--property-underline) 15%, transparent); color: color-mix(in srgb, var(--property-underline) 60%, var(--text));
   }
   .prop-card .prop-conf { font-size: 11px; color: var(--text-dim); min-width: 28px; text-align: right; }
 
@@ -2801,7 +2817,7 @@
     transition: all 0.15s;
   }
   .llm-banner-actions .btn-configure {
-    background: var(--accent); color: var(--bg); border-color: var(--accent);
+    background: var(--accent); color: var(--on-accent); border-color: var(--accent);
   }
   .llm-banner-actions .btn-configure:hover { opacity: 0.9; }
   .llm-banner-actions .btn-symbolic {
@@ -3188,6 +3204,8 @@
   }
 
   .modal-overlay.visible { display: flex; }
+  /* The dialog itself takes focus on opening; its border already marks it. */
+  .modal:focus, .graph-modal-overlay:focus { outline: none; }
 
   .modal {
     background: var(--modal-bg);
@@ -3695,8 +3713,8 @@
     transition: opacity 0.15s;
   }
   .demo-toggle:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
-  .demo-toggle[aria-pressed="true"] { background: var(--accent); color: #fff; }
-  .demo-toggle[aria-pressed="true"]::before { opacity: 1; background: #fff; }
+  .demo-toggle[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+  .demo-toggle[aria-pressed="true"]::before { opacity: 1; background: currentColor; }
   .demo-toggle-hint { font-size: 10px; color: var(--text-dim); }
 
   /* Superimposed DEMO badge on the 22 exemplar buttons when demo mode is active */
@@ -3711,7 +3729,7 @@
     position: absolute;
     top: -6px; right: -4px;
     background: var(--accent);
-    color: #fff;
+    color: var(--on-accent);
     font-size: 8px;
     font-weight: 800;
     letter-spacing: 0.5px;
@@ -3875,7 +3893,7 @@
         <span class="system-status-annotation" id="sysRowSpacyAnnotation"></span>
       </div>
     </div>
-    <div class="status-chip clickable" id="chipLLM" data-tooltip="Click to configure LLM provider" onclick="onLLMChipClick()">
+    <div class="status-chip clickable" role="button" tabindex="0" id="chipLLM" data-tooltip="Click to configure LLM provider" onclick="onLLMChipClick()">
       <span class="chip-dot gray"></span>
       <span class="chip-label">LLM</span>
       <span class="chip-detail" id="chipLLMDetail">...</span>
@@ -3898,18 +3916,18 @@
            chipEl.classList.toggle('active') and _syncViewMode/_restoreViewPrefs sync. -->
       <div class="annotations-popover" id="annotationsPopover" role="region"
            aria-label="Annotation layers" tabindex="-1" hidden>
-        <span class="layer-chip active" data-layer="concepts" onclick="toggleLayer('concepts', this)" title="Classes">
+        <span class="layer-chip active" role="button" tabindex="0" data-key-click aria-pressed="true" data-layer="concepts" onclick="toggleLayer('concepts', this)" title="Classes">
           <span class="chip-dot"></span>Nouns
         </span>
-        <span class="layer-chip active" data-layer="properties" onclick="toggleLayer('properties', this)" title="Properties">
+        <span class="layer-chip active" role="button" tabindex="0" data-key-click aria-pressed="true" data-layer="properties" onclick="toggleLayer('properties', this)" title="Properties">
           <span class="chip-dot"></span>Verbs
         </span>
-        <span class="layer-chip active" data-layer="individuals" onclick="toggleLayer('individuals', this)">
+        <span class="layer-chip active" role="button" tabindex="0" data-key-click aria-pressed="true" data-layer="individuals" onclick="toggleLayer('individuals', this)">
           <span class="chip-dot"></span>Individuals
         </span>
       </div>
       <span class="layer-divider"></span>
-      <span class="layer-chip" data-layer="pos" onclick="toggleLayer('pos', this)" title="Nouns (blue) · Verbs (red) · Adjectives (green) · Adverbs (orange) · Proper nouns (teal)">
+      <span class="layer-chip" role="button" tabindex="0" data-key-click aria-pressed="false" data-layer="pos" onclick="toggleLayer('pos', this)" title="Nouns (blue) · Verbs (red) · Adjectives (green) · Adverbs (orange) · Proper nouns (teal)">
         <span class="chip-dot"></span>Parts of Speech
       </span>
       <span class="pos-legend" id="posLegend">
@@ -3966,11 +3984,11 @@
 <main class="detail-hidden" id="mainLayout">
   <!-- Left panel: Input -->
   <div class="panel panel-left">
-    <div class="left-collapse-strip" onclick="expandLeftPanel()" title="Show document input">
+    <div class="left-collapse-strip" role="button" tabindex="0" data-key-click aria-label="Show document input" onclick="expandLeftPanel()" title="Show document input">
       <span class="strip-chevron">&#9654;</span>
       <span class="strip-label">Input</span>
     </div>
-    <div class="left-edge-handle" onclick="collapseLeftPanel()" title="Collapse input panel">
+    <div class="left-edge-handle" role="button" tabindex="0" data-key-click aria-label="Collapse input panel" onclick="collapseLeftPanel()" title="Collapse input panel">
       <span class="edge-chevron">&#9664;</span>
     </div>
     <div class="panel-header">
@@ -4067,7 +4085,7 @@
       <div class="input-notice" id="inputNotice" role="status"></div>
 
       <!-- Text input -->
-      <textarea id="docInput" placeholder="Paste your legal document text here..."></textarea>
+      <textarea id="docInput" aria-label="Document text" placeholder="Paste your legal document text here..."></textarea>
 
       <!-- Sample documents -->
       <div class="demo-toggle-bar">
@@ -4249,7 +4267,7 @@
       <div class="tab" data-tab="properties" role="tab" id="tabbtn-properties" aria-controls="tab-properties" aria-selected="false" tabindex="-1" onclick="switchTab(this, 'properties')">Properties</div>
       <div class="tab" data-tab="propositions" role="tab" id="tabbtn-propositions" aria-controls="tab-propositions" aria-selected="false" tabindex="-1" onclick="switchTab(this, 'propositions')">Propositions</div>
       <div class="tab" data-tab="export" role="tab" id="tabbtn-export" aria-controls="tab-export" aria-selected="false" tabindex="-1" onclick="switchTab(this, 'export')">Export</div>
-      <div class="tab" data-tab="insights" role="tab" id="tabbtn-insights" aria-controls="tab-insights" aria-selected="false" tabindex="-1" onclick="switchTab(this, 'insights'); loadInsights()">Insights</div>
+      <div class="tab" data-tab="insights" role="tab" id="tabbtn-insights" aria-controls="tab-insights" aria-selected="false" tabindex="-1" onclick="switchTab(this, 'insights')">Insights</div>
     </div>
     <button id="reviewExportCancel" type="button" class="secondary small" hidden>Cancel export</button>
     <div class="panel-body" id="resultBody">
@@ -4497,9 +4515,9 @@
 
 <!-- Ollama Setup Wizard Modal -->
 <div class="modal-overlay" id="ollamaWizardModal">
-  <div class="modal" style="max-width:480px">
+  <div role="dialog" aria-modal="true" aria-labelledby="ollamaWizardModalTitle" tabindex="-1" class="modal" style="max-width:480px">
     <div class="settings-header">
-      <h3>Set Up Local LLM</h3>
+      <h3 id="ollamaWizardModalTitle">Set Up Local LLM</h3>
       <div class="settings-header-actions">
         <button class="btn-cancel" onclick="closeOllamaWizard()">Close</button>
       </div>
@@ -4541,9 +4559,9 @@
 
 <!-- Settings Modal -->
 <div class="modal-overlay" id="settingsModal">
-  <div class="modal" style="max-width:560px">
+  <div role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle" tabindex="-1" class="modal" style="max-width:560px">
     <div class="settings-header">
-      <h3>Settings</h3>
+      <h3 id="settingsModalTitle">Settings</h3>
       <div class="settings-header-actions">
         <button class="btn-cancel" onclick="closeSettings()">Cancel</button>
         <button class="btn-save" onclick="saveSettings()">Save &amp; Close</button>
@@ -4599,9 +4617,9 @@
 
 <!-- FOLIO Ontology Modal -->
 <div class="modal-overlay" id="folioModal">
-  <div class="modal" style="max-width:520px">
+  <div role="dialog" aria-modal="true" aria-labelledby="folioModalTitle" tabindex="-1" class="modal" style="max-width:520px">
     <div class="settings-header">
-      <h3>FOLIO Ontology</h3>
+      <h3 id="folioModalTitle">FOLIO Ontology</h3>
       <div class="settings-header-actions">
         <button class="btn-cancel" onclick="closeFolioModal()">&times;</button>
       </div>
@@ -4634,7 +4652,7 @@
           <input type="checkbox" id="folioModalAutoCheck" onchange="saveFolioAutoSettings()">
           Auto-check every
         </label>
-        <input type="number" id="folioModalInterval" min="1" max="168" value="24" onchange="saveFolioAutoSettings()">
+        <input type="number" id="folioModalInterval" aria-label="Hours between checks" min="1" max="168" value="24" onchange="saveFolioAutoSettings()">
         <span>hours</span>
       </div>
 
@@ -4672,8 +4690,8 @@
 
 <!-- Synthetic Document Generator Modal -->
 <div class="modal-overlay" id="syntheticModal">
-  <div class="modal" style="max-width:600px">
-    <h3>Generate Synthetic Legal Document</h3>
+  <div role="dialog" aria-modal="true" aria-labelledby="syntheticModalTitle" tabindex="-1" class="modal" style="max-width:600px">
+    <h3 id="syntheticModalTitle">Generate Synthetic Legal Document</h3>
     <p style="font-size:12px;color:var(--text-dim);margin-bottom:16px">Select a document type to generate a realistic legal document for testing.</p>
     <div class="doc-type-tree" id="docTypeTree"></div>
     <div style="margin-top:16px">
@@ -4686,7 +4704,7 @@
     </div>
     <div class="form-group" style="margin-top:12px">
       <label>Jurisdiction (optional)</label>
-      <select id="synJurisdiction">
+      <select id="synJurisdiction" aria-label="Jurisdiction">
         <option value="Federal">US Federal</option>
         <option value="New York">New York</option>
         <option value="California">California</option>
@@ -4707,7 +4725,7 @@
 
 <!-- Cascade Promote Modal -->
 <div class="modal-overlay" id="cascadeModal">
-  <div class="modal" style="max-width:600px">
+  <div role="dialog" aria-modal="true" aria-labelledby="cascadeTitle" tabindex="-1" class="modal" style="max-width:600px">
     <h3 id="cascadeTitle">Update related annotations</h3>
     <p id="cascadeDesc" style="font-size:12px;color:var(--text-dim);margin-bottom:12px"></p>
     <label class="cascade-select-all">
@@ -4722,10 +4740,10 @@
 </div>
 
 <!-- Entity Graph Modal -->
-<div class="graph-modal-overlay" id="graphModal">
+<div role="dialog" aria-modal="true" aria-labelledby="graphModalTitle" tabindex="-1" class="graph-modal-overlay" id="graphModal">
   <div class="graph-modal-header">
     <h3 id="graphModalTitle">Entity Graph</h3>
-    <span class="graph-stats" id="graphStats"></span>
+    <span class="graph-stats" id="graphStats" role="status"></span>
     <button onclick="toggleDescendants()" id="graphDescBtn">Show Descendants</button>
     <button onclick="toggleGraphDirection()" id="graphDirBtn">Top-Down</button>
     <button onclick="fitGraph()">Fit</button>
@@ -4805,8 +4823,23 @@ function dismissOrdinaryJobControls() {
   closeCascadeModal();
 }
 
+// Tag ids, ratings, and open panels belong to one document. Drop them all before the next one.
+function forgetDocumentTags() {
+  // Leaving a note field saves it, which must happen while its own job is current.
+  if (document.activeElement?.closest('#tooltip, #detailNotes')) document.activeElement.blur();
+  _hideTooltip();
+  for (const store of [_annotationDataById, _individualDataById, _propertyDataById,
+    _feedbackCache, _noteCache, _dismissedCache]) {
+    for (const id in store) delete store[id];
+  }
+  _unsavedNotes.clear();
+  resetDetailPanel();
+  document.getElementById('detailToggleBtn').classList.remove('has-content');
+}
+
 function setCurrentJobId(jobId) {
   if (currentJobId !== jobId) {
+    forgetDocumentTags();
     dismissOrdinaryJobControls();
     if (isReviewSet()) {
       reviewNoteDraft = null;
@@ -4816,8 +4849,12 @@ function setCurrentJobId(jobId) {
     }
     stopFollowingRun();
   }
+  const changed = currentJobId !== jobId;
   currentJobId = jobId;
   jobJustOpened = true;
+  if (!changed) return;
+  document.getElementById('insightsPanel').innerHTML = '';
+  if (jobId && document.getElementById('tab-insights').classList.contains('active')) loadInsights();
 }
 
 // Stop showing progress for the displayed job, so its late events cannot reach another one.
@@ -4995,14 +5032,16 @@ function saveLocalLLMChoice(provider, model) {
   try { localStorage.setItem(LOCAL_LLM_CHOICE_KEY, JSON.stringify({ provider, model })); } catch {}
 }
 // Write server-wide settings; a 403 means this server reserves them for its admin.
+// Says so when they were not saved, and returns whether they were.
 async function putServerSettings(body) {
   const r = await fetch(`${API}/settings`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-  });
+  }).catch(() => ({ ok: false }));
   if (r.status === 403) _showInfoToast(`${ADMIN_ONLY_MESSAGE} — server settings were not changed.`);
-  return r;
+  else if (!r.ok) _showInfoToast('Settings not saved. Try again.', 'alert');
+  return r.ok;
 }
 // Restore the inline key for the active provider from this browser's storage.
 function restoreLocalKeyForProvider() {
@@ -5149,11 +5188,31 @@ async function restoreState() {
     renderActivityLog();
     const annCount = (currentJob.result?.annotations || []).length;
     setStatus(`Completed: ${annCount} annotations (cached)`, 'completed');
+    void refreshRestoredJob(currentJob);
     return true;
   } catch (e) {
     console.warn('Failed to restore cached state:', e);
     return false;
   }
+}
+
+// The reviewer's work on a job's tags, in a form that two copies of the job can compare.
+function reviewedState(result) {
+  return JSON.stringify(['annotations', 'individuals', 'properties'].map(layer => (result?.[layer] || [])
+    .map(tag => [tag.id, tag.state, tag.concepts?.[0]?.folio_iri, tag.feedback?.[0]?.rating, tag.feedback?.[0]?.comment || ''])));
+}
+
+// This tab's copy shows at once, but another tab may have changed the job since.
+async function refreshRestoredJob(job) {
+  const restored = reviewedState(job.result);
+  const latest = await fetchJob(job.id);
+  if (currentJob !== job || latest?.status !== 'completed' || latest.review_set) return;
+  // A change made while the answer was on its way is newer than the answer.
+  if (reviewedState(job.result) !== restored || reviewedState(latest.result) === restored) return;
+  // So is a note the server has not saved. The redraw would erase it, so the next reload asks again.
+  if (_unsavedNotes.size || document.activeElement?.matches('#tooltip textarea, #detailNotes textarea')) return;
+  updateReviewedTag(job, null, null, false, latest.result);
+  cacheState();
 }
 
 function clearCache() {
@@ -5207,21 +5266,23 @@ function branchSlug(displayName) {
 }
 
 // Deterministic color for branch names without a dedicated --branch-* CSS var
-// (e.g. Canon branches / overflow). djb2 hash → hue; S/L matches the backend
-// palette (60%/42%) so live and exported colors stay visually consistent.
+// (e.g. Canon branches / overflow). djb2 hash → hue, as in the backend palette, so
+// live and exported colors match in hue. Lightness follows the panel, to stay readable.
 function stableBranchColor(name) {
   let hash = 5381;
   for (let i = 0; i < name.length; i++) {
     hash = ((hash << 5) + hash + name.charCodeAt(i)) | 0;
   }
   const hue = ((hash % 360) + 360) % 360;
-  return `hsl(${hue}, 60%, 42%)`;
+  return `hsl(${hue} 60% var(--branch-lightness))`;
 }
 
+// Returns a reference, not a value: the mixed theme gives light and dark panels different
+// colors, and a color already on the page must follow a change of theme.
 function getBranchColor(displayName) {
-  if (!displayName) return getThemeColor('branch-default') || '#8b8fa3';
-  return getThemeColor('branch-' + branchSlug(displayName))
-    || stableBranchColor(displayName);
+  if (!displayName) return 'var(--branch-default)';
+  const token = 'branch-' + branchSlug(displayName);
+  return getThemeColor(token) ? `var(--${token})` : stableBranchColor(displayName);
 }
 
 function setTheme(theme) {
@@ -5245,11 +5306,13 @@ function updateThemeToggle(theme) {
   const nextIdx = (THEME_CYCLE.indexOf(theme) + 1) % THEME_CYCLE.length;
   btn.textContent = THEME_ICONS[theme];
   btn.title = `Theme: ${THEME_LABELS[theme]} (click for ${THEME_LABELS[THEME_CYCLE[nextIdx]]})`;
+  btn.setAttribute('aria-label', btn.title);
 }
 
 function updateThemeSwatches(theme) {
   document.querySelectorAll('.theme-swatch').forEach(s => {
     s.classList.toggle('active', s.dataset.themeValue === theme);
+    s.setAttribute('aria-pressed', s.dataset.themeValue === theme);
   });
 }
 
@@ -5741,16 +5804,21 @@ function loadDemoExemplar(slug, options) {
   return runReviewTransition(() => loadDemoExemplarForTransition(slug, options));
 }
 
+// Counts choices of what to show, so a demo still loading gives way to a later one.
+let _demoChoice = 0;
+
 async function loadDemoExemplarForTransition(slug, { pushUrl = true, ontology = activeOntology } = {}) {
+  const choice = ++_demoChoice;
   const target = OVERLAP_EXEMPLAR_DEMO_SLUGS.has(slug) ? 'both' : (ontology === 'both' ? 'folio' : ontology);
   if (target !== activeOntology && !isReviewSet()) applyOntologyForTransition(target, { push: false, persist: false });
   const originJobId = currentJobId;
+  const stillChosen = () => choice === _demoChoice && currentJobId === originJobId;
   try {
     const resp = await fetch(demoUrl(slug, target));
-    if (currentJobId !== originJobId) return;
+    if (!stillChosen()) return;
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const payload = await resp.json();
-    if (currentJobId !== originJobId) return;
+    if (!stillChosen()) return;
     const cache = payload.cache;
     if (!cache || !cache.job) throw new Error('malformed demo payload');
     if (payload.demo) cache._demoMeta = payload.demo;
@@ -5776,7 +5844,7 @@ async function loadDemoExemplarForTransition(slug, { pushUrl = true, ontology = 
     }
     return true;
   } catch (e) {
-    if (currentJobId !== originJobId) return;
+    if (!stillChosen()) return;
     console.warn('Demo load failed for', slug, e);
     showDemoToast('Demo unavailable — loading the document text instead.');
     prefillSample(slug);
@@ -6208,7 +6276,13 @@ async function init() {
   // to genuine user typing.
   const docInputEl = document.getElementById('docInput');
   if (docInputEl) {
+    // Text that replaces the whole document did not come from the uploaded file.
+    docInputEl.addEventListener('beforeinput', () => {
+      const { value, selectionStart, selectionEnd } = docInputEl;
+      if (value && !value.slice(0, selectionStart).trim() && !value.slice(selectionEnd).trim()) uploadedFilename = null;
+    });
     docInputEl.addEventListener('input', () => {
+      if (!docInputEl.value.trim()) uploadedFilename = null;
       if (!_upload) setInputNotice('');
       if (isDemoMode) {
         exitDemoMode({ clearResults: true });
@@ -6726,19 +6800,19 @@ function populateSettingsCards() {
     const escapedName = escapeAttr(name);
     html += `<div class="provider-card${isActive ? ' active' : ''}" id="providerCard_${escapedName}">
       <div class="provider-card-header">
-        <input type="radio" name="settingsActiveProvider" value="${escapedName}"${isActive ? ' checked' : ''}>
+        <input type="radio" name="settingsActiveProvider" aria-label="Use ${displayName}" value="${escapedName}"${isActive ? ' checked' : ''}>
         <span class="provider-name">${displayName}</span>
         <button type="button" class="btn-test-card" onclick="testSettingsProvider('${escapedName}')">Test</button>
         <span class="test-status" id="settingsTestStatus_${escapedName}"></span>
       </div>
       <div class="provider-card-field">
         <span class="field-label">Key</span>
-        <input type="password" id="settingsKey_${escapedName}" placeholder="${meta.api_key_set ? 'Key saved — enter new to replace' : 'API key for ' + displayName}"${meta.api_key_set ? ' data-key-saved="true"' : ''}>
+        <input type="password" id="settingsKey_${escapedName}" aria-label="${displayName} key" placeholder="${meta.api_key_set ? 'Key saved — enter new to replace' : 'API key for ' + displayName}"${meta.api_key_set ? ' data-key-saved="true"' : ''}>
       </div>
       <div class="provider-card-field">
         <span class="field-label">Model</span>
-        <select id="settingsModel_${escapedName}" onchange="updateSettingsCost('${escapedName}')"></select>
-        <button type="button" class="btn-refresh" onclick="refreshSettingsModels('${escapedName}')" title="Refresh model list from API">&#8635;</button>
+        <select id="settingsModel_${escapedName}" aria-label="${displayName} model" onchange="updateSettingsCost('${escapedName}')"></select>
+        <button type="button" class="btn-refresh" onclick="refreshSettingsModels('${escapedName}')" title="Refresh model list from API" aria-label="Refresh ${displayName} models">&#8635;</button>
       </div>
       <div class="provider-card-cost" id="settingsCost_${escapedName}"></div>
     </div>`;
@@ -6864,17 +6938,17 @@ async function saveSettings() {
   savePostJobSettings();
   // Read selected provider from radio
   const checkedRadio = document.querySelector('input[name="settingsActiveProvider"]:checked');
-  if (!checkedRadio) { closeSettings(); return; }
-  const provider = checkedRadio.value;
-  const modelSel = document.getElementById(`settingsModel_${provider}`);
+  // Ollama has no card, so no radio is checked while it is the provider.
+  const provider = checkedRadio ? checkedRadio.value : document.getElementById('providerSelect').value;
+  const modelSel = document.getElementById(checkedRadio ? `settingsModel_${provider}` : 'modelSelect');
   const model = modelSel ? modelSel.value : '';
 
   try {
-    const body = { llm_provider: provider, llm_model: model };
+    const body = checkedRadio ? { llm_provider: provider, llm_model: model } : {};
 
-    // Collect translation matching toggle
+    // Send this option only when the page knows what the server holds.
     const transMatch = document.getElementById('translationMatchingEnabled');
-    if (transMatch) body.translation_matching_enabled = transMatch.checked;
+    if (transMatch.dataset.loaded) body.translation_matching_enabled = transMatch.checked;
 
     // Collect Ollama tier models if present
     const tierSimple = document.getElementById('ollamaTierSimple');
@@ -6903,9 +6977,9 @@ async function saveSettings() {
     if (_requireUserKey) {
       // Public server: keep the choice in this browser; it travels with each
       // /enrich request. Server-wide options are disabled in this posture.
-      saveLocalLLMChoice(provider, model);
-    } else {
-      await putServerSettings(body);
+      if (checkedRadio) saveLocalLLMChoice(provider, model);
+    } else if (!await putServerSettings(body)) {
+      return;
     }
 
     // Refresh provider metadata (updates api_key_set flags)
@@ -6925,7 +6999,7 @@ async function saveSettings() {
     checkHealth();
     closeSettings();
   } catch (e) {
-    alert('Failed to save settings: ' + e.message);
+    _showInfoToast('Settings not saved. Try again.', 'alert');
   }
 }
 
@@ -6934,6 +7008,7 @@ async function saveSettings() {
 // ==============================================
 
 async function populateSettingsMatchingOptions() {
+  delete document.getElementById('translationMatchingEnabled').dataset.loaded;
   try {
     const r = await fetch(`${API}/settings`);
     if (!r.ok) return;
@@ -6941,6 +7016,7 @@ async function populateSettingsMatchingOptions() {
     const transEl = document.getElementById('translationMatchingEnabled');
     if (transEl) {
       transEl.checked = !!data.translation_matching_enabled;
+      transEl.dataset.loaded = 'true';
       transEl.disabled = _requireUserKey;
       transEl.title = _requireUserKey ? ADMIN_ONLY_MESSAGE : '';
     }
@@ -7002,14 +7078,41 @@ function _setFolioModalError(msg) {
   }
 }
 
+// Run one FOLIO update action. A refusal arrives as an HTTP error, not as an answer in the body.
+async function postFolioUpdate(action) {
+  const r = await fetch(`${API}/folio/update/${action}`, { method: 'POST' });
+  if (r.status === 403) throw new Error(ADMIN_ONLY_MESSAGE);
+  if (!r.ok) throw new Error(`server error ${r.status}`);
+  return r.json();
+}
+
+// Show the current status again, then the reason the last action failed.
+async function _folioActionFailed(message) {
+  await _refreshFolioModal();
+  _setFolioModalError(message);
+}
+
+function _setFolioStatusUnknown() {
+  document.getElementById('folioModalDot').className = 'folio-status-dot red';
+  document.getElementById('folioModalStatusText').textContent = 'Status unavailable';
+}
+
 async function _refreshFolioModal() {
+  const btnApply = document.getElementById('btnFolioApply');
+  const btnRollback = document.getElementById('btnFolioRollback');
+  const btnCheck = document.getElementById('btnFolioCheck');
+  // An action leaves its progress text behind; its result is known by now.
+  btnApply.textContent = 'Apply Update';
+  btnRollback.textContent = 'Rollback';
+  btnRollback.classList.remove('confirming');
+  for (const btn of [btnApply, btnRollback, btnCheck]) btn.disabled = false;
   try {
     const [statusRes, settingsRes] = await Promise.all([
       fetch(`${API}/folio/update/status`),
       fetch(`${API}/settings`),
     ]);
 
-    if (!statusRes.ok) { _setFolioModalError('Failed to fetch status'); return; }
+    if (!statusRes.ok) { _setFolioStatusUnknown(); _setFolioModalError('Failed to fetch status'); return; }
     const statusData = await statusRes.json();
     const us = statusData.update || {};
     const cache = statusData.owl_cache || {};
@@ -7064,10 +7167,6 @@ async function _refreshFolioModal() {
     if (etag) document.getElementById('folioModalEtag').title = etag;
 
     // Button visibility
-    const btnApply = document.getElementById('btnFolioApply');
-    const btnRollback = document.getElementById('btnFolioRollback');
-    const btnCheck = document.getElementById('btnFolioCheck');
-
     btnApply.style.display = us.update_available ? '' : 'none';
     btnRollback.style.display = cache.has_previous_version ? '' : 'none';
 
@@ -7076,10 +7175,6 @@ async function _refreshFolioModal() {
     btnApply.disabled = us.update_in_progress;
     btnRollback.disabled = us.update_in_progress;
 
-    // Reset rollback button state
-    btnRollback.textContent = 'Rollback';
-    btnRollback.classList.remove('confirming');
-
     // Auto-check settings
     if (settingsRes.ok) {
       const settings = await settingsRes.json();
@@ -7087,6 +7182,7 @@ async function _refreshFolioModal() {
       document.getElementById('folioModalInterval').value = settings.folio_update_check_interval_hours || 24;
     }
   } catch (e) {
+    _setFolioStatusUnknown();
     _setFolioModalError('Failed to connect to backend: ' + e.message);
   }
 }
@@ -7099,8 +7195,11 @@ async function checkFolioUpdateFromModal() {
   _setFolioModalError(null);
 
   try {
-    const r = await fetch(`${API}/folio/update/check`, { method: 'POST' });
-    const data = await r.json();
+    const data = await postFolioUpdate('check');
+    if (data.status?.error) {
+      await _folioActionFailed('Check failed: ' + data.status.error);
+      return;
+    }
     if (data.update_available) {
       _showInfoToast('FOLIO update available');
     } else {
@@ -7108,7 +7207,7 @@ async function checkFolioUpdateFromModal() {
     }
     await _refreshFolioModal();
   } catch (e) {
-    _setFolioModalError('Check failed: ' + e.message);
+    await _folioActionFailed('Check failed: ' + e.message);
   } finally {
     btn.disabled = false;
     btn.textContent = origText;
@@ -7138,24 +7237,19 @@ async function applyFolioUpdateFromModal() {
   } catch {}
 
   try {
-    const r = await fetch(`${API}/folio/update/apply`, { method: 'POST' });
-    const data = await r.json();
+    const data = await postFolioUpdate('apply');
+    checkHealth();
     if (data.applied) {
       const s = data.reload_stats || {};
       const delta = (s.concepts_after || 0) - (s.concepts_before || 0);
       const sign = delta >= 0 ? '+' : '';
       _showInfoToast(`FOLIO updated: ${(s.concepts_after || 0).toLocaleString()} concepts (${sign}${delta})`);
+      await _refreshFolioModal();
     } else {
-      const status = data.status || {};
-      _setFolioModalError(status.error || 'Update could not be applied — check server logs');
+      await _folioActionFailed(data.status?.error || 'Update could not be applied — check server logs');
     }
-    checkHealth();
-    await _refreshFolioModal();
   } catch (e) {
-    _setFolioModalError('Apply failed: ' + e.message);
-    btn.disabled = false;
-    btnCheck.disabled = false;
-    btn.textContent = 'Apply Update';
+    await _folioActionFailed('Apply failed: ' + e.message);
   }
 }
 
@@ -7182,24 +7276,17 @@ function rollbackFolioFromModal() {
   btn.classList.remove('confirming');
   _setFolioModalError(null);
 
-  fetch(`${API}/folio/update/rollback`, { method: 'POST' })
-    .then(r => r.json())
+  postFolioUpdate('rollback')
     .then(data => {
+      checkHealth();
       if (data.rolled_back) {
         const s = data.reload_stats || {};
         _showInfoToast(`FOLIO rolled back: ${(s.concepts_after || 0).toLocaleString()} concepts`);
-      } else {
-        const status = data.status || {};
-        _setFolioModalError(status.error || 'Rollback failed');
+        return _refreshFolioModal();
       }
-      checkHealth();
-      return _refreshFolioModal();
+      return _folioActionFailed(data.status?.error || 'Rollback failed');
     })
-    .catch(e => {
-      _setFolioModalError('Rollback failed: ' + e.message);
-      btn.disabled = false;
-      btn.textContent = 'Rollback';
-    });
+    .catch(e => _folioActionFailed('Rollback failed: ' + e.message));
 }
 
 function saveFolioAutoSettings() {
@@ -7255,6 +7342,53 @@ function setWizardStep(num, state, detail) {
   document.getElementById(`wizDetail${num}`).textContent = detail;
 }
 
+// Show one setup or download stream, from the given step on. Resolves with a sentence for
+// what went wrong, or ''. Both routes are POST-only (EventSource can only GET), so each is a fetch.
+async function followOllamaStream(step, send) {
+  const bar = document.getElementById('wizProgressBar');
+  const failed = [];
+  let failure = 'Connection lost. Try again.';
+  const show = (num, detail) => { step = num; setWizardStep(num, 'active', detail); };
+  try {
+    const r = await send();
+    if (!r.ok) {
+      failure = r.status === 403 ? 'Admin only on this server' : `Setup failed (HTTP ${r.status})`;
+    } else {
+      await readSSEStream(r, (event, d) => {
+        if (event === 'status') {
+          if (d.step !== 'detect') setWizardStep(1, 'done', 'Detected');
+          if (d.step === 'pull') setWizardStep(2, 'done', 'Server running');
+          show({ detect: 1, install: 2, start: 2, pull: 3 }[d.step] || step, d.message);
+        } else if (event === 'install') {
+          show(step, d.message);
+        } else if (event === 'pull_start') {
+          bar.style.display = '';
+          show(3, `Downloading ${d.model}...`);
+        } else if (event === 'pull_progress') {
+          document.getElementById('wizProgressFill').style.width = d.percent + '%';
+          const mb = d.completed_bytes ? `${(d.completed_bytes / 1e9).toFixed(1)}/${(d.total_bytes / 1e9).toFixed(1)} GB` : '';
+          show(3, `${d.model}: ${d.status} ${mb}`);
+        } else if (event === 'pull_error') {
+          failed.push(`${d.model} (${d.error})`);
+        } else if (event === 'error' || event === 'error_event') {
+          failure = d.message;
+        } else if (event === 'complete') {
+          step = 3;
+          failure = failed.length ? `Not downloaded: ${failed.join('; ')}` : '';
+          setWizardStep(1, 'done', 'Installed');
+          setWizardStep(2, 'done', 'Server running');
+          if (!failure) setWizardStep(3, 'done', 'All models ready');
+        }
+      });
+    }
+  } catch (err) {
+    console.error('Wizard error:', err);
+  }
+  bar.style.display = 'none';
+  if (failure) setWizardStep(step, 'error', failure);
+  return failure;
+}
+
 async function startOllamaWizard() {
   const btn = document.getElementById('wizardStartBtn');
   btn.disabled = true;
@@ -7262,65 +7396,27 @@ async function startOllamaWizard() {
 
   // Step 1: Detect
   setWizardStep(1, 'active', 'Checking for Ollama...');
+  for (const later of [2, 3]) setWizardStep(later, '', 'Waiting...');
   const status = await checkOllamaStatus();
+  let failure = '';
 
   if (status && status.status === 'running') {
     setWizardStep(1, 'done', `Ollama running (v${status.version})`);
     setWizardStep(2, 'done', 'Server already running');
-    // Check for missing models
     if (status.missing_models && status.missing_models.length > 0) {
-      await wizardPullModels(status.missing_models);
+      setWizardStep(3, 'active', `Downloading ${status.missing_models.length} model(s)...`);
+      failure = await followOllamaStream(3, () => fetch(`${API}/ollama/pull`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+      }));
     } else {
       setWizardStep(3, 'done', `All models ready (${status.models.length} installed)`);
     }
-    btn.textContent = 'Done';
-    return;
+  } else {
+    setWizardStep(1, 'active', 'Running auto-setup...');
+    failure = await followOllamaStream(1, () => fetch(`${API}/ollama/setup`, { method: 'POST' }));
   }
-
-  // Use SSE setup endpoint
-  setWizardStep(1, 'active', 'Running auto-setup...');
-  try {
-    // /ollama/setup is POST-only (EventSource can only GET), so stream the SSE
-    // response through fetch.
-    const r = await fetch(`${API}/ollama/setup`, { method: 'POST' });
-    if (!r.ok) {
-      const msg = r.status === 403 ? 'Admin only on this server' : `Setup failed (HTTP ${r.status})`;
-      setWizardStep(2, 'error', msg);
-      throw new Error(msg);
-    }
-    let completed = false;
-    await readSSEStream(r, (event, d) => {
-      if (event === 'status') {
-        if (d.step === 'detect') setWizardStep(1, 'active', d.message);
-        if (d.step === 'install') { setWizardStep(1, 'done', 'Detected'); setWizardStep(2, 'active', d.message); }
-        if (d.step === 'start') { setWizardStep(1, 'done', 'Detected'); setWizardStep(2, 'active', d.message); }
-        if (d.step === 'pull') { setWizardStep(2, 'done', 'Server running'); setWizardStep(3, 'active', d.message); }
-      } else if (event === 'install') {
-        setWizardStep(1, 'active', d.message);
-      } else if (event === 'pull_start') {
-        document.getElementById('wizProgressBar').style.display = '';
-        setWizardStep(3, 'active', `Downloading ${d.model}...`);
-      } else if (event === 'pull_progress') {
-        document.getElementById('wizProgressFill').style.width = d.percent + '%';
-        const mb = d.completed_bytes ? `${(d.completed_bytes / 1e9).toFixed(1)}/${(d.total_bytes / 1e9).toFixed(1)} GB` : '';
-        setWizardStep(3, 'active', `${d.model}: ${d.status} ${mb}`);
-      } else if (event === 'pull_error') {
-        setWizardStep(3, 'error', `Failed: ${d.model} — ${d.error}`);
-      } else if (event === 'error' || event === 'error_event') {
-        setWizardStep(2, 'error', d.message);
-      } else if (event === 'complete') {
-        completed = true;
-        setWizardStep(1, 'done', 'Installed');
-        setWizardStep(2, 'done', 'Server running');
-        setWizardStep(3, 'done', 'All models ready');
-        document.getElementById('wizProgressBar').style.display = 'none';
-      }
-    });
-    if (!completed) throw new Error('Connection lost');
-  } catch (err) {
-    console.error('Wizard error:', err);
-  }
-  btn.textContent = 'Done';
+  btn.disabled = !failure;
+  btn.textContent = failure ? 'Try again' : 'Done';
 }
 
 // Minimal SSE reader for fetch() responses (POST streams EventSource can't open).
@@ -7350,51 +7446,6 @@ async function readSSEStream(response, onEvent) {
       }
     }
   }
-}
-
-async function wizardPullModels(models) {
-  setWizardStep(3, 'active', `Downloading ${models.length} model(s)...`);
-  document.getElementById('wizProgressBar').style.display = '';
-
-  try {
-    // POST-only route: EventSource can't call it, so read the SSE stream via fetch.
-    const r = await fetch(`${API}/ollama/pull`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({})
-    });
-    if (!r.ok) {
-      setWizardStep(3, 'error', r.status === 403 ? 'Admin only on this server' : `Download failed (HTTP ${r.status})`);
-      document.getElementById('wizProgressBar').style.display = 'none';
-      return;
-    }
-    const reader = r.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = '';
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      const lines = buf.split('\n');
-      buf = lines.pop();
-      for (const line of lines) {
-        if (line.startsWith('data: ')) {
-          try {
-            const d = JSON.parse(line.slice(6));
-            if (d.percent !== undefined) {
-              document.getElementById('wizProgressFill').style.width = d.percent + '%';
-              const mb = d.completed_bytes ? `${(d.completed_bytes / 1e9).toFixed(1)}/${(d.total_bytes / 1e9).toFixed(1)} GB` : '';
-              setWizardStep(3, 'active', `${d.model}: ${d.status} ${mb}`);
-            }
-          } catch {}
-        }
-      }
-    }
-  } catch (err) {
-    console.error('Pull error:', err);
-  }
-  setWizardStep(3, 'done', 'All models ready');
-  document.getElementById('wizProgressBar').style.display = 'none';
 }
 
 async function populateOllamaSettings() {
@@ -7437,17 +7488,17 @@ async function populateOllamaSettings() {
       tierHtml = `
         <div class="ollama-tier-row">
           <span class="ollama-tier-label">Simple</span>
-          <input class="ollama-tier-model" id="ollamaTierSimple" value="${escapeAttr(settingsData.ollama_model_simple || 'qwen3:4b')}"${tierLock}>
+          <input class="ollama-tier-model" id="ollamaTierSimple" aria-label="Simple tasks model" value="${escapeAttr(settingsData.ollama_model_simple || 'qwen3:4b')}"${tierLock}>
           <span class="ollama-tier-tasks">${tiers.simple.join(', ')}</span>
         </div>
         <div class="ollama-tier-row">
           <span class="ollama-tier-label">Medium</span>
-          <input class="ollama-tier-model" id="ollamaTierMedium" value="${escapeAttr(settingsData.ollama_model_medium || 'qwen3:8b')}"${tierLock}>
+          <input class="ollama-tier-model" id="ollamaTierMedium" aria-label="Medium tasks model" value="${escapeAttr(settingsData.ollama_model_medium || 'qwen3:8b')}"${tierLock}>
           <span class="ollama-tier-tasks">${tiers.medium.join(', ')}</span>
         </div>
         <div class="ollama-tier-row">
           <span class="ollama-tier-label">Complex</span>
-          <input class="ollama-tier-model" id="ollamaTierComplex" value="${escapeAttr(settingsData.ollama_model_complex || 'qwen3:14b')}"${tierLock}>
+          <input class="ollama-tier-model" id="ollamaTierComplex" aria-label="Complex tasks model" value="${escapeAttr(settingsData.ollama_model_complex || 'qwen3:14b')}"${tierLock}>
           <span class="ollama-tier-tasks">${tiers.complex.join(', ')}</span>
         </div>`;
     }
@@ -7738,6 +7789,7 @@ async function submitEnrichmentForTransition() {
   // captured below, but the /settings PUT + /enrich POST awaits happen first, so a
   // switch in that window could mismatch backend ontology vs painted palette.
   // Re-enabled by the normal end path (closeSSE / stopPolling).
+  _demoChoice++;
   setOntologySwitcherDisabled(true);
   showRunningButton();
   setStatus('Submitting...', 'running');
@@ -8139,11 +8191,20 @@ function copyActivityLog() {
     const t = e.ts ? new Date(e.ts).toISOString() : '';
     return `${t}\t${e.stage}\t${e.msg}`;
   }).join('\n');
-  navigator.clipboard.writeText(entries).then(() => {
-    const btn = document.querySelector('.btn-copy-log');
-    btn.textContent = 'Copied!';
-    setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
-  }).catch(() => {});
+  void copyText(document.querySelector('.btn-copy-log'), entries);
+}
+
+// Copy, then say on the button whether it worked. Browsers offer no clipboard to
+// pages served over plain HTTP, and can refuse it elsewhere.
+async function copyText(button, text) {
+  let label = 'Copied!';
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    label = 'Copy failed';
+  }
+  button.textContent = label;
+  setTimeout(() => { button.textContent = 'Copy'; }, 1500);
 }
 
 function addAnnotationToView(data) {
@@ -9062,7 +9123,8 @@ function _buildPropertySpan(prop, innerHtml, covering = []) {
     `data-match-type="${escapeAttr(prop.match_type || '')}"`,
   ].join(' ');
   const ids = covering.length > 1 ? ` data-prop-ids="${escapeAttr(JSON.stringify(covering.map(tag => tag.id)))}"
-    role="button" aria-haspopup="dialog" aria-label="Property tag" tabindex="0"` : '';
+    role="button" aria-haspopup="dialog" aria-label="Property tag" tabindex="0"`
+    : ` role="button" tabindex="0" data-key-click aria-haspopup="dialog" aria-label="${escapeAttr(prop.folio_label || prop.property_text || 'Tag')}, property"`;
   return `<span class="property-span" ${dataAttrs}${ids}>${innerHtml}</span>`;
 }
 
@@ -9105,7 +9167,7 @@ function _buildIndividualSpan(ind, innerHtml, allCoveringInds) {
     confStyle += `--multi-ind-dots:${indColors.join(',')};`;
   }
   const extraCls = multiCount >= 2 ? ' multi-individual' : '';
-  return `<span class="individual-span${extraCls}" ${dataAttrs}${confStyle ? ` style="${confStyle}"` : ''}>${innerHtml}</span>`;
+  return `<span class="individual-span${extraCls}" role="button" tabindex="0" data-key-click aria-haspopup="dialog" aria-label="${escapeAttr(ind.name || 'Tag')}, individual" ${dataAttrs}${confStyle ? ` style="${confStyle}"` : ''}>${innerHtml}</span>`;
 }
 
 function showIndividualTooltip(event, el) {
@@ -9115,6 +9177,7 @@ function showIndividualTooltip(event, el) {
   const ind = _individualDataById[indId];
   if (!ind || !canSelectReviewTag('individuals', indId, () => showIndividualTooltip(event, el))
       || !selectReviewQueueTag(el, ind, 'individuals')) return;
+  _tooltipTrigger = el;
 
   // Multi-individual overlay: when multiple individuals overlap at this span
   const multiIndCount = parseInt(el.dataset.multiIndCount || '1', 10);
@@ -9174,10 +9237,10 @@ function showIndividualTooltip(event, el) {
     const clColor = getBranchColor(clBranch);
     const annId = cl.annotation_id || '';
     const linkTarget = annId ? `data-annotation-target="${escapeAttr(annId)}"` : '';
-    badgeLine = `<div class="tooltip-branch" style="color:${clColor};background:${clColor}18${annId ? ';cursor:pointer' : ''}" ${linkTarget}>${escapeHtml(label)}</div>`;
+    badgeLine = `<div class="tooltip-branch" style="color:${clColor};background:color-mix(in srgb, ${clColor} 9%, transparent)${annId ? ';cursor:pointer' : ''}" ${linkTarget}>${escapeHtml(label)}</div>`;
   } else {
     const badgeColor = indType === 'legal_citation' ? 'var(--individual-citation)' : 'var(--individual-entity)';
-    badgeLine = `<div class="tooltip-branch" style="color:${badgeColor};background:${badgeColor}18">${isReviewSet() ? 'No class' : typeBadge}</div>`;
+    badgeLine = `<div class="tooltip-branch" style="color:${badgeColor};background:color-mix(in srgb, ${badgeColor} 9%, transparent)">${isReviewSet() ? 'No class' : typeBadge}</div>`;
   }
 
   tooltip.innerHTML = `
@@ -9214,6 +9277,7 @@ function showPropertyTooltip(event, el, propId = el.dataset.propId, scroll = tru
   const prop = _propertyDataById[propId];
   if (!prop || !canSelectReviewTag('properties', propId, () => showPropertyTooltip(event, el, propId, scroll))) return false;
   if (!selectReviewQueueTag(el, prop, 'properties', scroll)) return;
+  _tooltipTrigger = el;
 
   const label = prop.folio_label || prop.property_text || '';
   const iri = prop.folio_iri || '';
@@ -10034,7 +10098,7 @@ function showTooltip(event, el) {
     : '';
 
   const branchBadge = branch
-    ? `<div class="tooltip-branch" style="color:${branchColor};background:${branchColor}18">${escapeHtml(branch)}</div>`
+    ? `<div class="tooltip-branch" style="color:${branchColor};background:color-mix(in srgb, ${branchColor} 9%, transparent)">${escapeHtml(branch)}</div>`
     : '';
 
   // Build "matched as" line when rdfs:label differs from document text
@@ -10067,8 +10131,8 @@ function showTooltip(event, el) {
       <span class="tooltip-conf-num ${confTier}">${confPct.toFixed(0)}%</span>
       <div class="tooltip-feedback" data-ann-id="${escapeAttr(annId)}">
         <div class="tooltip-feedback-row">
-          <button class="tooltip-feedback-btn${existingRating === 'up' ? ' active-up' : ''}" data-rating="up" onclick="submitFeedback(this, 'up')">${_thumbUpIcon}</button>
-          <button class="tooltip-feedback-btn${existingRating === 'down' ? ' active-down' : ''}" data-rating="down" onclick="submitFeedback(this, 'down')">${_thumbDownIcon}</button>
+          <button class="tooltip-feedback-btn${existingRating === 'up' ? ' active-up' : ''}" aria-label="Thumbs up" title="Thumbs up" aria-pressed="${existingRating === 'up'}" data-rating="up" onclick="submitFeedback(this, 'up')">${_thumbUpIcon}</button>
+          <button class="tooltip-feedback-btn${existingRating === 'down' ? ' active-down' : ''}" aria-label="Thumbs down" title="Thumbs down" aria-pressed="${existingRating === 'down'}" data-rating="down" onclick="submitFeedback(this, 'down')">${_thumbDownIcon}</button>
         </div>
       </div>
       <button class="tooltip-dismiss-icon" onclick="closeTagPopover()" title="Close" aria-label="Close">&times;</button>
@@ -10080,7 +10144,7 @@ function showTooltip(event, el) {
       ${bulkRemoveBtn}
     </div>
     <div class="tooltip-note-slide${noteOpen}" id="tooltipNoteSlide">
-      <div><textarea id="tooltipNoteInput" data-ann-id="${escapeAttr(annId)}" rows="1" placeholder="Add a note\u2026" onblur="syncTooltipNote(this)">${escapeHtml(existingNote)}</textarea></div>
+      <div><textarea id="tooltipNoteInput" aria-label="Note" data-ann-id="${escapeAttr(annId)}" rows="1" placeholder="Add a note\u2026" onblur="syncTooltipNote(this)">${escapeHtml(existingNote)}</textarea></div>
     </div>
   `;
 
@@ -10216,8 +10280,8 @@ function _showMultiBranchOverlay(tooltip, el, annIds) {
     // Always show a pill badge: label + branch badge when branch exists, label AS badge when not
     const pillLabelHtml = ab
       ? `<div class="multi-pill-label">${escapeHtml(conceptLabel)}</div>${pillMatchedAs}
-         <div class="multi-pill-branch" style="color:${aColor};background:${aColor}18">${escapeHtml(ab)}</div>`
-      : `<div class="multi-pill-branch" style="color:${aColor};background:${aColor}18">${escapeHtml(conceptLabel)}</div>${pillMatchedAs}`;
+         <div class="multi-pill-branch" style="color:${aColor};background:color-mix(in srgb, ${aColor} 9%, transparent)">${escapeHtml(ab)}</div>`
+      : `<div class="multi-pill-branch" style="color:${aColor};background:color-mix(in srgb, ${aColor} 9%, transparent)">${escapeHtml(conceptLabel)}</div>${pillMatchedAs}`;
 
     const aConfTier = aConf >= 80 ? 'conf-high' : aConf >= 50 ? 'conf-mid' : 'conf-low';
     // Count confirming stages: prefer dedup merge count, fall back to lineage
@@ -10227,14 +10291,14 @@ function _showMultiBranchOverlay(tooltip, el, annIds) {
       ? `<span class="pill-sources-badge">${pillSrcCount} sources agree</span>` : '';
 
     pillsHtml += `
-      <div class="multi-pill" style="border-color:${aColor}" data-pill-idx="${i}">
+      <div class="multi-pill" role="button" tabindex="0" data-key-click style="border-color:${aColor}" data-pill-idx="${i}">
         ${pillLabelHtml}
         ${pillSrcBadge}
         <div class="multi-pill-action-row">
           <span class="multi-pill-conf ${aConfTier}">${aConf.toFixed(0)}%</span>
           <div class="multi-pill-actions">
-            <button class="tooltip-feedback-btn${existingRating === 'up' ? ' active-up' : ''}" onclick="submitFeedback(this, 'up')" data-rating="up" data-ann-id="${escapeAttr(aid)}">${_thumbUpIcon}</button>
-            <button class="tooltip-feedback-btn${existingRating === 'down' ? ' active-down' : ''}" onclick="submitFeedback(this, 'down')" data-rating="down" data-ann-id="${escapeAttr(aid)}">${_thumbDownIcon}</button>
+            <button class="tooltip-feedback-btn${existingRating === 'up' ? ' active-up' : ''}" aria-label="Thumbs up" title="Thumbs up" aria-pressed="${existingRating === 'up'}" onclick="submitFeedback(this, 'up')" data-rating="up" data-ann-id="${escapeAttr(aid)}">${_thumbUpIcon}</button>
+            <button class="tooltip-feedback-btn${existingRating === 'down' ? ' active-down' : ''}" aria-label="Thumbs down" title="Thumbs down" aria-pressed="${existingRating === 'down'}" onclick="submitFeedback(this, 'down')" data-rating="down" data-ann-id="${escapeAttr(aid)}">${_thumbDownIcon}</button>
             ${aData.state === 'rejected' || _dismissedCache[aid]
               ? `<button class="multi-pill-dismiss" data-restore-tag="${escapeAttr(aid)}">Restore tag</button>`
               : `<button class="multi-pill-dismiss" data-remove-tag="${escapeAttr(aid)}" title="Remove this branch">Remove tag</button>`}
@@ -10316,13 +10380,44 @@ function _showMultiBranchOverlay(tooltip, el, annIds) {
  *  Centers horizontally on the source element; opens below if room, above otherwise.
  *  Returns 'below' | 'above' via a callback so overlay builders can flip layout. */
 function _positionTooltip(tooltip, el, onDirectionKnown) {
+  const annId = el.dataset.annId;
+  const segment = el.dataset.annSegment;
+  // A redraw replaces the marked words, so find the new copy of this one.
+  const anchor = () => el.isConnected ? el : (annId && annotationSpanForId(annId, segment)) || null;
+  _followTooltip = direction => _placeTooltip(tooltip, anchor(), direction);
+  _placeTooltip(tooltip, el, null, onDirectionKnown);
+}
+
+let _followTooltip = null;
+let _followFrame = 0;
+
+// Keep an open popover beside its words when the text scrolls or the layout changes width.
+function followOpenTooltip() {
+  if (_followFrame) return;
+  _followFrame = requestAnimationFrame(() => {
+    _followFrame = 0;
+    const tooltip = document.getElementById('tooltip');
+    if (tooltip.classList.contains('visible')) _followTooltip?.(tooltip.dataset.direction);
+  });
+}
+document.addEventListener('scroll', event => {
+  if (!event.target.closest?.('#tooltip')) followOpenTooltip();
+}, { capture: true, passive: true });
+window.addEventListener('resize', followOpenTooltip);
+new ResizeObserver(followOpenTooltip).observe(document.getElementById('annotatedText'));
+
+// `keepDirection` holds the popover on the side it opened on, which its layout depends on.
+function _placeTooltip(tooltip, el, keepDirection, onDirectionKnown) {
+  if (!el) return;
   const rect = el.getBoundingClientRect();
   const panelRight = el.closest('.panel-right');
   const panelRect = panelRight ? panelRight.getBoundingClientRect() : { left: 0, right: window.innerWidth, top: 0, bottom: window.innerHeight };
-  tooltip.style.left = '-9999px';
-  tooltip.style.top = '-9999px';
+  if (!keepDirection) {
+    tooltip.style.left = '-9999px';
+    tooltip.style.top = '-9999px';
+  }
 
-  requestAnimationFrame(() => {
+  const place = () => {
     const tw = tooltip.offsetWidth;
     const th = tooltip.offsetHeight;
 
@@ -10337,18 +10432,22 @@ function _positionTooltip(tooltip, el, onDirectionKnown) {
     // Vertical: prefer below, fall back to above
     let top = rect.bottom + 8;
     let direction = 'below';
-    if (top + th > window.innerHeight - 8) {
+    if (keepDirection ? keepDirection === 'above' : top + th > window.innerHeight - 8) {
       top = rect.top - th - 8;
       direction = 'above';
     }
+    if (keepDirection) top = Math.min(top, window.innerHeight - th - 8);
     if (top < 8) top = 8;
 
     tooltip.style.top = top + 'px';
     tooltip.style.left = left + 'px';
+    tooltip.dataset.direction = direction;
 
     // Notify caller of direction so overlay can flip layout
     if (onDirectionKnown) onDirectionKnown(direction);
-  });
+  };
+  if (keepDirection) place();
+  else requestAnimationFrame(place);
 }
 
 /** Multi-class graph overlay for individuals with 2+ class links.
@@ -10373,11 +10472,11 @@ function _showIndividualMultiClassOverlay(tooltip, el, ind, uniqueLinks, name, c
     // Always show a pill badge: label + branch badge when branch exists, label AS badge when not
     const pillLabelHtml = branch
       ? `<div class="multi-pill-label">${escapeHtml(label)}</div>
-         <div class="multi-pill-branch" style="color:${color};background:${color}18">${escapeHtml(branch)}</div>`
-      : `<div class="multi-pill-branch" style="color:${color};background:${color}18">${escapeHtml(label)}</div>`;
+         <div class="multi-pill-branch" style="color:${color};background:color-mix(in srgb, ${color} 9%, transparent)">${escapeHtml(branch)}</div>`
+      : `<div class="multi-pill-branch" style="color:${color};background:color-mix(in srgb, ${color} 9%, transparent)">${escapeHtml(label)}</div>`;
 
     pillsHtml += `
-      <div class="multi-pill" style="border-color:${color};cursor:pointer" ${navAction}>
+      <div class="multi-pill" role="button" tabindex="0" data-key-click style="border-color:${color};cursor:pointer" ${navAction}>
         ${pillLabelHtml}
         ${clConf ? `<div class="multi-pill-conf ${clConfTier}">${clConf}</div>` : ''}
       </div>`;
@@ -10442,7 +10541,7 @@ function _showIndividualMultiOverlay(tooltip, el, indIds) {
         const cl = iData.class_links.find(c => c.folio_label === lbl);
         const branch = cl?.branch || '';
         const bColor = getBranchColor(branch);
-        return `<div class="multi-pill-branch" style="color:${bColor};background:${bColor}18;font-size:9px;padding:1px 5px">${escapeHtml(lbl)}</div>`;
+        return `<div class="multi-pill-branch" style="color:${bColor};background:color-mix(in srgb, ${bColor} 9%, transparent);font-size:9px;padding:1px 5px">${escapeHtml(lbl)}</div>`;
       }).join('');
     }
 
@@ -10450,9 +10549,9 @@ function _showIndividualMultiOverlay(tooltip, el, indIds) {
     const iConfTier = iConf >= 80 ? 'conf-high' : iConf >= 50 ? 'conf-mid' : 'conf-low';
 
     pillsHtml += `
-      <div class="multi-pill" style="border-color:${color};cursor:pointer" data-pill-idx="${i}">
+      <div class="multi-pill" role="button" tabindex="0" data-key-click style="border-color:${color};cursor:pointer" data-pill-idx="${i}">
         <div class="multi-pill-label">${escapeHtml(iName)}</div>
-        <div class="multi-pill-branch" style="color:${color};background:${color}18">${typeBadge}</div>
+        <div class="multi-pill-branch" style="color:${color};background:color-mix(in srgb, ${color} 9%, transparent)">${typeBadge}</div>
         ${isReviewSet() ? `<div class="status-chip">${reviewVerdictLabel(iData)}</div>` : ''}
         ${classHtml}
         <div class="multi-pill-conf ${iConfTier}">${iConf.toFixed(0)}%</div>
@@ -10565,8 +10664,9 @@ function saveReviewNote() {
 }
 
 async function submitFeedback(btn, rating) {
-  const feedbackDiv = btn.closest('.tooltip-feedback');
-  const annId = feedbackDiv.dataset.annId;
+  // Overlapping tags share one popover, so each of their buttons names its own tag.
+  const feedbackDiv = btn.closest('.tooltip-feedback, .multi-pill-actions');
+  const annId = btn.dataset.annId || feedbackDiv.dataset.annId;
   if (!annId || !currentJobId || !canWriteCurrentJob()) return;
 
   // Read any existing note from the tooltip slide field
@@ -10579,6 +10679,7 @@ async function submitFeedback(btn, rating) {
   const showRating = value => feedbackDiv.querySelectorAll('.tooltip-feedback-btn').forEach(b => {
     b.classList.toggle('active-up', value === 'up' && b.dataset.rating === 'up');
     b.classList.toggle('active-down', value === 'down' && b.dataset.rating === 'down');
+    b.setAttribute('aria-pressed', value === b.dataset.rating);
   });
   showRating(rating);
   _feedbackCache[annId] = rating;
@@ -10805,9 +10906,41 @@ async function bulkDismiss(folioIri, job = currentJob) {
   }
   if (currentJobId !== jobId) return;
 
-  _updateAnnotationSpanState(data.rejected_ids || [], 'rejected');
+  const removed = data.rejected_ids || [];
+  _updateAnnotationSpanState(removed, 'rejected');
   cacheState();
-  _showUndoToast(`${data.updated_count} tag${data.updated_count > 1 ? 's' : ''} removed`, null, null, 0);
+  removed.forEach(_updateDetailDismissBtn);
+  _showUndoToast(`${data.updated_count} tag${data.updated_count > 1 ? 's' : ''} removed`, () => restoreAnnotations(removed), null, 0);
+}
+
+// Undo "Remove all". The server restores one tag per request and saves the job each time,
+// so send them one by one.
+async function restoreAnnotations(annIds) {
+  const job = currentJob;
+  const jobId = currentJobId;
+  _updateAnnotationSpanState(annIds, 'confirmed');
+  _hideTooltip();
+  _dismissUndoToast();
+
+  let done = 0;
+  while (done < annIds.length && await fetch(
+    `${API}/enrich/${jobId}/annotations/${encodeURIComponent(annIds[done])}/restore`, { method: 'POST' },
+  ).then(resp => resp.ok, () => false)) done++;
+  if (currentJobId !== jobId) return;
+
+  const left = annIds.slice(done);
+  if (currentJob !== job) _updateAnnotationSpanState(annIds, 'confirmed');
+  if (left.length) {
+    _updateAnnotationSpanState(left, 'rejected');
+    _showUndoToast(`${left.length} of ${annIds.length} tags were not restored`, () => restoreAnnotations(left), null, 0);
+  }
+  cacheState();
+  annIds.forEach(_updateDetailDismissBtn);
+  // As in restoreAnnotation: save the ratings and notes that restoring cleared.
+  for (const annId of annIds.slice(0, done)) {
+    if (currentJobId !== jobId) return;
+    if (['up', 'down'].includes(_feedbackCache[annId])) await saveNote(annId, _noteCache[annId] || '');
+  }
 }
 
 // The rendered tags, the job and the reload cache can hold separate copies of a tag.
@@ -10828,6 +10961,22 @@ function _updateAnnotationSpanState(annIds, newState) {
   _editTags(annIds, tag => { tag.state = newState; });
   _renderEditedTags();
   _applyAnnotationFilter();
+  _returnFocusToTag(annIds);
+}
+
+// The redraw replaces the tag, and its popover or toast closes. Put lost focus on the tag,
+// or on the next visible one when this one is hidden.
+function _returnFocusToTag(annIds) {
+  const focused = document.activeElement;
+  if (!annIds.length || (focused && focused !== document.body && !focused.closest('#tooltip, #undoToast'))) return;
+  const opened = _tooltipTrigger?.dataset.annId;
+  const id = annIds.includes(opened) ? opened : annIds[0];
+  const start = _annotationDataById[id]?.span.start;
+  const visible = [...document.querySelectorAll('#annotatedText .annotation-span')].filter(span => span.getClientRects().length);
+  const target = visible.find(span => spanIds(span.dataset.annIds).includes(id))
+    || visible.find(span => _annotationDataById[span.dataset.annId]?.span.start >= start)
+    || visible.at(-1);
+  target?.focus({ preventScroll: true });
 }
 
 function _renderEditedTags() {
@@ -10869,6 +11018,7 @@ function _showUndoToast(message, undoFn, bulkFn, bulkCount) {
   const toast = document.createElement('div');
   toast.className = 'undo-toast';
   toast.id = 'undoToast';
+  toast.setAttribute('role', 'status');
 
   let html = `<span>${escapeHtml(message)}</span>`;
   if (undoFn) html += `<button data-undo-tag>Undo</button>`;
@@ -10883,7 +11033,12 @@ function _showUndoToast(message, undoFn, bulkFn, bulkCount) {
   });
 
   document.body.appendChild(toast);
-  _undoToastTimer = setTimeout(() => _dismissUndoToast(), 8000);
+  // Stay while the reader is on it.
+  const expire = () => {
+    if (toast.matches(':hover, :focus-within')) _undoToastTimer = setTimeout(expire, 2000);
+    else _dismissUndoToast();
+  };
+  _undoToastTimer = setTimeout(expire, 8000);
 }
 
 function _dismissUndoToast(immediate = false) {
@@ -10916,7 +11071,11 @@ let _tooltipTrigger = null;
 function closeTagPopover() {
   if (reviewBusy()) return;
   _hideTooltip();
-  if (_tooltipTrigger?.isConnected) _tooltipTrigger.focus({ preventScroll: true });
+  if (!_tooltipTrigger) return;
+  // A redraw while the popover was open replaced the tag it belongs to.
+  const { annId, annSegment } = _tooltipTrigger.dataset;
+  const trigger = _tooltipTrigger.isConnected ? _tooltipTrigger : annId && annotationSpanForId(annId, annSegment);
+  trigger?.focus({ preventScroll: true });
 }
 
 // Preserve the original control on Cancel so its label, action and focus survive.
@@ -10938,6 +11097,7 @@ function confirmTagRemoval(button, identifier, bulk = false) {
       row._cancel();
       if (currentJob !== job || isReviewSet()) return;
       if (label === 'Remove') {
+        button.focus({ preventScroll: true });
         if (bulk) {
           if (typeof identifier === 'function') identifier();
           else bulkDismiss(identifier, job);
@@ -11006,6 +11166,7 @@ let _activeLayers = new Set(['concepts', 'individuals', 'properties']);
   document.querySelectorAll('.layer-chip[data-layer]').forEach(chip => {
     const layer = chip.dataset.layer;
     chip.classList.toggle('active', _activeLayers.has(layer));
+    chip.setAttribute('aria-pressed', _activeLayers.has(layer));
   });
 })();
 
@@ -11017,6 +11178,7 @@ function toggleLayer(layer, chipEl) {
     _activeLayers.add(layer);
     chipEl.classList.add('active');
   }
+  chipEl.setAttribute('aria-pressed', _activeLayers.has(layer));
   localStorage.setItem('activeLayers', JSON.stringify([..._activeLayers]));
   _applyLayerVisibility();
   // POS layer toggle requires re-rendering tags
@@ -11059,8 +11221,9 @@ function _syncViewMode() {
   document.querySelectorAll('.layer-chip').forEach(chip => {
     const layer = chip.dataset.layer;
     chip.classList.toggle('active', _activeLayers.has(layer));
+    chip.setAttribute('aria-pressed', _activeLayers.has(layer));
   });
-  _applyLayerVisibility();
+  _applyAnnotationFilter();
 }
 
 async function toggleLineage(annId) {
@@ -11308,7 +11471,8 @@ function closeCascadeModal() {
 
 function cascadeKeyHandler(e) {
   if (e.key === 'Escape') { closeCascadeModal(); e.preventDefault(); }
-  if (e.key === 'Enter') { applyCascadeSelections(); e.preventDefault(); }
+  // A focused button answers Enter itself, so Cancel must not apply the change.
+  if (e.key === 'Enter' && !e.target.closest('button')) { applyCascadeSelections(); e.preventDefault(); }
 }
 
 async function applyCascadeSelections() {
@@ -11346,11 +11510,7 @@ document.addEventListener('click', event => {
     else if (data.conceptTarget !== undefined) loadConceptDetail(data.conceptTarget);
     else if (data.ancestryToggle !== undefined) toggleAncestryNode(data.ancestryToggle, event);
     else if (data.conceptsToggle !== undefined) toggleConceptsTabNode(data.conceptsToggle, event);
-    else if (data.copyDetailIri !== undefined) {
-      navigator.clipboard.writeText(data.copyDetailIri);
-      control.textContent = 'Copied!';
-      setTimeout(() => { control.textContent = 'Copy'; }, 1500);
-    }
+    else if (data.copyDetailIri !== undefined) void copyText(control, data.copyDetailIri);
     return;
   }
   // The verdict handler refreshes an open review popover on conflict.
@@ -11458,12 +11618,19 @@ function collapseLeftPanel() {
   const main = document.getElementById('mainLayout');
   main.classList.add('left-collapsed');
   localStorage.setItem('leftPanelCollapsed', 'true');
+  // The pressed handle hides, so focus moves to the strip that takes its place. The strip
+  // fades in, and cannot take focus until it has begun to.
+  if (document.activeElement?.closest('.panel-left')) {
+    setTimeout(() => document.querySelector('.left-collapse-strip').focus({ preventScroll: true }), 50);
+  }
 }
 
 function expandLeftPanel() {
   const main = document.getElementById('mainLayout');
+  const handOver = document.activeElement?.matches('.left-collapse-strip');
   main.classList.remove('left-collapsed');
   localStorage.setItem('leftPanelCollapsed', 'false');
+  if (handOver) document.querySelector('.left-edge-handle').focus({ preventScroll: true });
 }
 
 function toggleLeftPanel() {
@@ -11476,6 +11643,7 @@ function toggleLeftPanel() {
 }
 
 function resetDetailPanel() {
+  document.getElementById('detailEmpty').textContent = 'Click an annotation to view concept details';
   document.getElementById('detailEmpty').style.display = 'block';
   document.getElementById('detailLoading').style.display = 'none';
   document.getElementById('detailContent').style.display = 'none';
@@ -11738,7 +11906,7 @@ function renderSingleAncestryTree(detail, annData) {
   const isRootCollapsed = !!_ancestryCollapsed[rootKey];
 
   let html = '<div class="ancestry-tree">';
-  html += `<div class="ancestry-branch-header" style="border-left-color:${branchColor};background:${branchColor}15;color:${branchColor}">`;
+  html += `<div class="ancestry-branch-header" style="border-left-color:${branchColor};background:color-mix(in srgb, ${branchColor} 8%, transparent);color:${branchColor}">`;
   html += `<button class="ancestry-toggle" style="color:${branchColor}" data-ancestry-toggle="${escapeAttr(rootKey)}">${isRootCollapsed ? '\u25B6' : '\u25BC'}</button>`;
   html += `<span>${escapeHtml(root.label).toUpperCase()}</span>`;
   html += '</div>';
@@ -11765,7 +11933,7 @@ function renderSingleAncestryNodes(nodes, startIdx, detail, branchColor, confPct
   if (isCurrent) {
     const confBg = confPct != null ? (confPct >= 80 ? 'var(--conf-high-bg)' : confPct >= 50 ? 'var(--conf-mid-bg)' : 'var(--conf-low-bg)') : '';
     const confFg = confPct != null ? (confPct >= 80 ? 'var(--conf-high)' : confPct >= 50 ? 'var(--conf-mid)' : 'var(--conf-low)') : '';
-    html += `<div class="ancestry-node current" style="--current-node-accent:${branchColor};--current-node-bg:${branchColor}10"${detailReviewTarget()}>`;
+    html += `<div class="ancestry-node current" style="--current-node-accent:${branchColor};--current-node-bg:color-mix(in srgb, ${branchColor} 6%, transparent)"${detailReviewTarget()}>`;
     html += `<span class="ancestry-toggle-spacer"></span>`;
     html += `<span class="ancestry-bullet-char" style="color:${branchColor}">\u25CF</span>`;
     html += `<span>${escapeHtml(entry.label)}</span>`;
@@ -11774,7 +11942,7 @@ function renderSingleAncestryNodes(nodes, startIdx, detail, branchColor, confPct
     }
     html += '</div>';
   } else if (hasChildren) {
-    html += `<div class="ancestry-node clickable" data-concept-target="${escapeAttr(entry.iri || entry.iri_hash)}">`;
+    html += `<div class="ancestry-node clickable" role="button" tabindex="0" data-key-click data-concept-target="${escapeAttr(entry.iri || entry.iri_hash)}">`;
     html += `<button class="ancestry-toggle" data-ancestry-toggle="${escapeAttr(nodeKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
     html += `<span>${escapeHtml(entry.label)}</span>`;
     html += '</div>';
@@ -11782,7 +11950,7 @@ function renderSingleAncestryNodes(nodes, startIdx, detail, branchColor, confPct
       html += renderSingleAncestryNodes(nodes, startIdx + 1, detail, branchColor, confPct, nodeKey);
     }
   } else {
-    html += `<div class="ancestry-node clickable" data-concept-target="${escapeAttr(entry.iri || entry.iri_hash)}">`;
+    html += `<div class="ancestry-node clickable" role="button" tabindex="0" data-key-click data-concept-target="${escapeAttr(entry.iri || entry.iri_hash)}">`;
     html += `<span class="ancestry-toggle-spacer"></span>`;
     html += `<span>${escapeHtml(entry.label)}</span>`;
     html += '</div>';
@@ -11854,7 +12022,7 @@ function renderMultiParentTree(detail, annData) {
     const rootKey = `mp::${branchIriHash}`;
     const isCollapsed = !!_ancestryCollapsed[rootKey];
 
-    html += `<div class="ancestry-branch-header" style="border-left-color:${branch.color};background:${branch.color}15;color:${branch.color}">`;
+    html += `<div class="ancestry-branch-header" style="border-left-color:${branch.color};background:color-mix(in srgb, ${branch.color} 8%, transparent);color:${branch.color}">`;
     html += `<button class="ancestry-toggle" style="color:${branch.color}" data-ancestry-toggle="${escapeAttr(rootKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
     html += `<span>${escapeHtml(branch.label).toUpperCase()}</span>`;
     html += '</div>';
@@ -11881,7 +12049,7 @@ function renderMultiParentNodes(children, parentKey, branchColor, confPct) {
       // Render current concept leaf
       const confBg = confPct != null ? (confPct >= 80 ? 'var(--conf-high-bg)' : confPct >= 50 ? 'var(--conf-mid-bg)' : 'var(--conf-low-bg)') : '';
       const confFg = confPct != null ? (confPct >= 80 ? 'var(--conf-high)' : confPct >= 50 ? 'var(--conf-mid)' : 'var(--conf-low)') : '';
-      html += `<div class="ancestry-node current" style="--current-node-accent:${branchColor};--current-node-bg:${branchColor}10"${detailReviewTarget()}>`;
+      html += `<div class="ancestry-node current" style="--current-node-accent:${branchColor};--current-node-bg:color-mix(in srgb, ${branchColor} 6%, transparent)"${detailReviewTarget()}>`;
       html += `<span class="ancestry-toggle-spacer"></span>`;
       html += `<span class="ancestry-bullet-char" style="color:${branchColor}">\u25CF</span>`;
       html += `<span>${escapeHtml(node.label)}</span>`;
@@ -11891,7 +12059,7 @@ function renderMultiParentNodes(children, parentKey, branchColor, confPct) {
       html += '</div>';
     } else if (hasChildren) {
       // Intermediate collapsible node
-      html += `<div class="ancestry-node clickable" data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
+      html += `<div class="ancestry-node clickable" role="button" tabindex="0" data-key-click data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
       html += `<button class="ancestry-toggle" data-ancestry-toggle="${escapeAttr(nodeKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
       html += `<span>${escapeHtml(node.label)}</span>`;
       html += '</div>';
@@ -11900,7 +12068,7 @@ function renderMultiParentNodes(children, parentKey, branchColor, confPct) {
       }
     } else {
       // Leaf non-target — clickable
-      html += `<div class="ancestry-node clickable" data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
+      html += `<div class="ancestry-node clickable" role="button" tabindex="0" data-key-click data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
       html += `<span class="ancestry-toggle-spacer"></span>`;
       html += `<span>${escapeHtml(node.label)}</span>`;
       html += '</div>';
@@ -11991,7 +12159,7 @@ function renderMergedAncestryTree(primaryDetail, annData) {
     const rootKey = `mt::${branchIriHash}`;
     const isCollapsed = !!_ancestryCollapsed[rootKey];
 
-    html += `<div class="ancestry-branch-header" style="border-left-color:${branch.color};background:${branch.color}15;color:${branch.color}">`;
+    html += `<div class="ancestry-branch-header" style="border-left-color:${branch.color};background:color-mix(in srgb, ${branch.color} 8%, transparent);color:${branch.color}">`;
     html += `<button class="ancestry-toggle" style="color:${branch.color}" data-ancestry-toggle="${escapeAttr(rootKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
     html += `<span>${escapeHtml(branch.label).toUpperCase()}</span>`;
     if (branch.conceptCount > 1) {
@@ -12033,7 +12201,7 @@ function renderMergedTreeNodes(children, parentKey) {
       }
     } else {
       // Intermediate node — collapsible
-      html += `<div class="ancestry-node clickable" data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
+      html += `<div class="ancestry-node clickable" role="button" tabindex="0" data-key-click data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
       html += `<button class="ancestry-toggle" data-ancestry-toggle="${escapeAttr(nodeKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
       html += `<span>${escapeHtml(node.label)}</span>`;
       html += '</div>';
@@ -12056,7 +12224,7 @@ function renderConceptLeaf(node, concept) {
   let html = '';
   if (concept.isPrimary) {
     // Primary: filled bullet, bold, solid badge, highlighted row (branch-tinted)
-    html += `<div class="ancestry-node current" style="--current-node-accent:${concept.branchColor};--current-node-bg:${concept.branchColor}10"${detailReviewTarget()}>`;
+    html += `<div class="ancestry-node current" style="--current-node-accent:${concept.branchColor};--current-node-bg:color-mix(in srgb, ${concept.branchColor} 6%, transparent)"${detailReviewTarget()}>`;
     html += `<span class="ancestry-toggle-spacer"></span>`;
     html += `<span class="ancestry-bullet-char" style="color:${concept.branchColor}">\u25CF</span>`;
     html += `<span>${escapeHtml(node.label)}</span>`;
@@ -12158,22 +12326,16 @@ async function buildConceptsTabTree(annotations, individuals) {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ iri_hashes: iris.slice(i, i + 100), ontology }),
         });
-        if (resp.ok) {
-          const data = await resp.json();
-          for (const [iri, detail] of Object.entries(data)) {
-            if (detail) _conceptDetailCache[detail.iri || fullConceptIri(iri)] = detail;
-          }
+        // Without its details a concept has no place in the tree. Let the caller list it instead.
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        for (const [iri, detail] of Object.entries(data)) {
+          if (detail) _conceptDetailCache[detail.iri || fullConceptIri(iri)] = detail;
         }
       }
     }));
   }
-  if (neededIdents.length > 0) {
-    try {
-      await fetchBatch(neededIdents);
-    } catch (e) {
-      console.error('Batch concept fetch failed:', e);
-    }
-  }
+  if (neededIdents.length > 0) await fetchBatch(neededIdents);
 
   // 4. Build unified branch trees (same insertPath pattern as buildMergedTree)
   const branches = new Map();  // branchRootIriHash → { label, color, children: Map, conceptCount }
@@ -12334,7 +12496,7 @@ function renderConceptsTabTree(treeData) {
     const rootKey = `ct::${branchIriHash}`;
     const isCollapsed = !!_conceptsTabCollapsed[rootKey];
 
-    html += `<div class="ancestry-branch-header" style="border-left-color:${branch.color};background:${branch.color}15;color:${branch.color}">`;
+    html += `<div class="ancestry-branch-header" style="border-left-color:${branch.color};background:color-mix(in srgb, ${branch.color} 8%, transparent);color:${branch.color}">`;
     html += `<button class="ancestry-toggle" style="color:${branch.color}" data-concepts-toggle="${escapeAttr(rootKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
     html += `<span>${escapeHtml(branch.label).toUpperCase()}</span>`;
     html += `<span class="ancestry-branch-count">(${branch.conceptCount})</span>`;
@@ -12371,7 +12533,7 @@ function renderConceptsTabNodes(children, parentKey) {
 
       const target = isReviewSet() ? `data-annotation-target="${escapeAttr(info.annotationId)}"`
         : `data-concept-target="${escapeAttr(node.iri || iriHash)}"`;
-      html += `<div class="ancestry-node current clickable" style="--current-node-accent:${branchColor};--current-node-bg:${branchColor}10" ${target}>`;
+      html += `<div class="ancestry-node current clickable" role="button" tabindex="0" data-key-click style="--current-node-accent:${branchColor};--current-node-bg:color-mix(in srgb, ${branchColor} 6%, transparent)" ${target}>`;
       if (hasChildren || hasIndividuals) {
         html += `<button class="ancestry-toggle" data-concepts-toggle="${escapeAttr(nodeKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
       } else {
@@ -12394,7 +12556,7 @@ function renderConceptsTabNodes(children, parentKey) {
       }
     } else if (isStub) {
       // Stub class node — dashed border, muted, for inferred individual classes
-      html += `<div class="ancestry-node current clickable ct-stub-node" style="--current-node-accent:var(--text-dim);--current-node-bg:var(--surface)" data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
+      html += `<div class="ancestry-node current clickable ct-stub-node" role="button" tabindex="0" data-key-click style="--current-node-accent:var(--text-dim);--current-node-bg:var(--surface)" data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
       if (hasChildren || hasIndividuals) {
         html += `<button class="ancestry-toggle" data-concepts-toggle="${escapeAttr(nodeKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
       } else {
@@ -12410,7 +12572,7 @@ function renderConceptsTabNodes(children, parentKey) {
       }
     } else {
       // Intermediate node — collapsible, clickable
-      html += `<div class="ancestry-node clickable" data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
+      html += `<div class="ancestry-node clickable" role="button" tabindex="0" data-key-click data-concept-target="${escapeAttr(node.iri || iriHash)}">`;
       html += `<button class="ancestry-toggle" data-concepts-toggle="${escapeAttr(nodeKey)}">${isCollapsed ? '\u25B6' : '\u25BC'}</button>`;
       html += `<span>${escapeHtml(node.label)}</span>`;
       html += '</div>';
@@ -12613,7 +12775,7 @@ function renderDetailInfo(detail) {
   }
   if (detail.related && detail.related.length) {
     const pills = detail.related.map(r =>
-      `<span class="detail-trans-pill detail-seealso-pill" data-concept-target="${escapeAttr(r.iri || r.iri_hash)}">${escapeHtml(r.label)}</span>`
+      `<span class="detail-trans-pill detail-seealso-pill" role="button" tabindex="0" data-key-click data-concept-target="${escapeAttr(r.iri || r.iri_hash)}">${escapeHtml(r.label)}</span>`
     ).join('');
     html += `<div class="detail-translations">
       <div class="detail-trans-header"><strong>See Also</strong><span class="detail-trans-count">(${detail.related.length})</span></div>
@@ -12811,7 +12973,7 @@ function _buildDagSvg(detail, showSiblings, showChildren) {
       const isFocus = item.type === 'focus';
       const isMore = item.type === 'more';
       const fill = isFocus ? branchColor : 'var(--surface)';
-      const textColor = isFocus ? 'var(--white)' : isMore ? 'var(--text-dim)' : 'var(--text)';
+      const textColor = isFocus ? 'var(--bg)' : isMore ? 'var(--text-dim)' : 'var(--text)';
       const stroke = isFocus ? branchColor : 'var(--border)';
       const clickable = !isFocus && !isMore && item.iri_hash;
       const linkTarget = clickable ? ` data-concept-target="${escapeAttr(item.iri || item.iri_hash)}" style="cursor:pointer"` : '';
@@ -12894,7 +13056,7 @@ function renderDetailIndividuals(annId) {
   for (const ind of linked) {
     const typeBadge = ind.individual_type === 'legal_citation' ? 'citation' : 'entity';
     const typeLabel = ind.individual_type === 'legal_citation' ? 'Citation' : 'Entity';
-    html += `<div class="ind-card" data-individual-target="${escapeAttr(ind.id)}" style="cursor:pointer">
+    html += `<div class="ind-card" role="button" tabindex="0" data-key-click data-individual-target="${escapeAttr(ind.id)}" style="cursor:pointer">
       <span class="ind-type-badge ${typeBadge}">${typeLabel}</span>
       <span class="ind-name">${escapeHtml(ind.name)}</span>
     </div>`;
@@ -12941,7 +13103,7 @@ function renderDetailNotes(iriHash, annId) {
 
   let html = '<div class="detail-section-title">Notes</div>';
   html += '<div class="detail-notes-label">Concept notes (persisted locally)</div>';
-  html += `<textarea class="detail-notes-textarea" id="detailConceptNote" placeholder="Add notes about this concept..."${review && job.reimport_required ? ' readonly' : ''}>${escapeHtml(existingNote)}</textarea>`;
+  html += `<textarea class="detail-notes-textarea" id="detailConceptNote" aria-label="Concept notes" placeholder="Add notes about this concept..."${review && job.reimport_required ? ' readonly' : ''}>${escapeHtml(existingNote)}</textarea>`;
 
   if (annId && (!review || expected)) {
     html += '<div class="detail-notes-label" style="margin-top:8px">Annotation feedback note</div>';
@@ -12952,7 +13114,7 @@ function renderDetailNotes(iriHash, annId) {
         <button type="button" class="secondary small" data-feedback-rating="down" aria-pressed="${rating === 'down'}">Thumbs down</button>
       </div>`;
     }
-    html += `<textarea class="detail-notes-textarea" id="detailFeedbackNote" placeholder="Annotation feedback note..."
+    html += `<textarea class="detail-notes-textarea" id="detailFeedbackNote" aria-label="Annotation feedback note" placeholder="Annotation feedback note..."
       style="min-height:40px"${writable && (!draft || sameCandidate) ? '' : ' readonly'}>${escapeHtml(draft && sameCandidate ? draft.value : feedbackNote)}</textarea>`;
     if (expected && writable) {
       if (sameCandidate && draft && draft.noteVersion !== (reviewFeedback?.note_version ?? 0)) {
@@ -13061,7 +13223,11 @@ function renderDetailGraphButton(iriHash, label) {
 // Entity Graph — ELK + HTML/SVG
 // ==============================================
 
+// Opening, closing, or reloading the graph makes every earlier answer stale.
+let _graphRequest = 0;
+
 async function openGraphModal(iriHash) {
+  const request = ++_graphRequest;
   const modal = document.getElementById('graphModal');
   modal.classList.add('visible');
   document.getElementById('graphModalTitle').textContent = 'Loading graph...';
@@ -13076,18 +13242,22 @@ async function openGraphModal(iriHash) {
   document.getElementById('graphDescBtn').textContent = 'Show Descendants';
 
   try {
-    _graphData = await loadGraphData(iriHash);
+    const data = await loadGraphData(iriHash);
+    if (request !== _graphRequest) return;
+    _graphData = data;
     document.getElementById('graphModalTitle').textContent = `Entity Graph: ${_graphData.focus_label}`;
     document.getElementById('graphStats').textContent = `${_graphData.nodes.length} nodes, ${_graphData.edges.length} edges`;
     await layoutAndRender();
-    initGraphPanZoom();
+    if (request === _graphRequest) initGraphPanZoom();
   } catch (e) {
+    if (request !== _graphRequest) return;
     console.error('Graph load error:', e);
     document.getElementById('graphModalTitle').textContent = e.message || 'Failed to load graph';
   }
 }
 
 function closeGraphModal() {
+  _graphRequest++;
   const modal = document.getElementById('graphModal');
   modal.classList.remove('visible');
   _graphData = null;
@@ -13158,8 +13328,10 @@ async function runELKLayout(data, direction) {
 
 async function layoutAndRender() {
   if (!_graphData) return;
-  const elkResult = await runELKLayout(_graphData, _graphDirection);
-  renderGraph(elkResult, _graphData);
+  const data = _graphData;
+  const elkResult = await runELKLayout(data, _graphDirection);
+  if (data !== _graphData) return;
+  renderGraph(elkResult, data);
   fitGraph();
 }
 
@@ -13389,48 +13561,56 @@ _themeObserver.observe(document.documentElement, {
 
 // --- Pan/zoom ---
 
-let _graphPanning = false;
-let _graphPanStart = { x: 0, y: 0 };
-let _graphPanStartTransform = { x: 0, y: 0 };
+// Where each pressed button or finger is, by pointer id. One moves the graph, two zoom it.
+const _graphPointers = new Map();
 
-function _graphOnWheel(e) {
-  e.preventDefault();
-  const vp = document.getElementById('graphViewport');
-  const rect = vp.getBoundingClientRect();
-  const mx = e.clientX - rect.left;
-  const my = e.clientY - rect.top;
-
+function _zoomGraphAt(clientX, clientY, factor) {
+  const rect = document.getElementById('graphViewport').getBoundingClientRect();
+  const mx = clientX - rect.left;
+  const my = clientY - rect.top;
   const oldScale = _graphTransform.scale;
-  const zoomFactor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-  const newScale = Math.max(0.1, Math.min(3.0, oldScale * zoomFactor));
+  const newScale = Math.max(0.1, Math.min(3.0, oldScale * factor));
 
   _graphTransform.x = mx - (mx - _graphTransform.x) * (newScale / oldScale);
   _graphTransform.y = my - (my - _graphTransform.y) * (newScale / oldScale);
   _graphTransform.scale = newScale;
+}
+
+function _graphOnWheel(e) {
+  e.preventDefault();
+  _zoomGraphAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.12 : 1 / 1.12);
   applyGraphTransform();
   renderMinimap();
 }
 
-function _graphOnMouseDown(e) {
+function _graphOnPointerDown(e) {
   if (e.button !== 0) return;
-  _graphPanning = true;
-  _graphPanStart = { x: e.clientX, y: e.clientY };
-  _graphPanStartTransform = { x: _graphTransform.x, y: _graphTransform.y };
+  _graphPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   document.getElementById('graphViewport').classList.add('grabbing');
 }
 
-function _graphOnMouseMove(e) {
-  if (!_graphPanning) return;
-  _graphTransform.x = _graphPanStartTransform.x + (e.clientX - _graphPanStart.x);
-  _graphTransform.y = _graphPanStartTransform.y + (e.clientY - _graphPanStart.y);
+// The middle of the pressed pointers, and how far apart the first two are.
+function _graphGrip() {
+  const points = [..._graphPointers.values()].slice(0, 2);
+  const [first, last] = [points[0], points[points.length - 1]];
+  return { x: (first.x + last.x) / 2, y: (first.y + last.y) / 2, spread: Math.hypot(first.x - last.x, first.y - last.y) };
+}
+
+function _graphOnPointerMove(e) {
+  if (!_graphPointers.has(e.pointerId)) return;
+  const before = _graphGrip();
+  _graphPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  const after = _graphGrip();
+  _graphTransform.x += after.x - before.x;
+  _graphTransform.y += after.y - before.y;
+  if (before.spread && after.spread) _zoomGraphAt(after.x, after.y, after.spread / before.spread);
   applyGraphTransform();
   renderMinimap();
 }
 
-function _graphOnMouseUp() {
-  _graphPanning = false;
-  const vp = document.getElementById('graphViewport');
-  if (vp) vp.classList.remove('grabbing');
+function _graphOnPointerUp(e) {
+  _graphPointers.delete(e.pointerId);
+  if (!_graphPointers.size) document.getElementById('graphViewport')?.classList.remove('grabbing');
 }
 
 function applyGraphTransform(animate) {
@@ -13449,19 +13629,23 @@ function initGraphPanZoom() {
   const vp = document.getElementById('graphViewport');
   if (!vp) return;
   vp.addEventListener('wheel', _graphOnWheel, { passive: false });
-  vp.addEventListener('mousedown', _graphOnMouseDown);
-  window.addEventListener('mousemove', _graphOnMouseMove);
-  window.addEventListener('mouseup', _graphOnMouseUp);
+  vp.addEventListener('pointerdown', _graphOnPointerDown);
+  window.addEventListener('pointermove', _graphOnPointerMove);
+  window.addEventListener('pointerup', _graphOnPointerUp);
+  window.addEventListener('pointercancel', _graphOnPointerUp);
 }
 
 function removeGraphPanZoom() {
   const vp = document.getElementById('graphViewport');
   if (vp) {
     vp.removeEventListener('wheel', _graphOnWheel);
-    vp.removeEventListener('mousedown', _graphOnMouseDown);
+    vp.removeEventListener('pointerdown', _graphOnPointerDown);
+    vp.classList.remove('grabbing');
   }
-  window.removeEventListener('mousemove', _graphOnMouseMove);
-  window.removeEventListener('mouseup', _graphOnMouseUp);
+  window.removeEventListener('pointermove', _graphOnPointerMove);
+  window.removeEventListener('pointerup', _graphOnPointerUp);
+  window.removeEventListener('pointercancel', _graphOnPointerUp);
+  _graphPointers.clear();
 }
 
 // --- Graph interaction ---
@@ -13470,17 +13654,21 @@ async function handleGraphNodeClick(iriHash) {
   if (!_graphExpandedNodes.has(iriHash) && iriHash !== _graphFocusIriHash) {
     // Expand: fetch 1-hop neighbors and merge
     _graphExpandedNodes.add(iriHash);
+    const request = _graphRequest;
     try {
       const newData = await fetch(conceptEndpoint(_graphNodeIri(iriHash), '/graph', 'ancestors_depth=1&descendants_depth=1'));
-      if (newData.ok) {
-        const extra = await newData.json();
-        mergeGraphData(extra);
-        document.getElementById('graphStats').textContent =
-          `${_graphData.nodes.length} nodes, ${_graphData.edges.length} edges`;
-        await layoutAndRender();
-      }
+      if (!newData.ok) throw new Error(`HTTP ${newData.status}`);
+      const extra = await newData.json();
+      if (request !== _graphRequest) return;
+      mergeGraphData(extra);
+      document.getElementById('graphStats').textContent =
+        `${_graphData.nodes.length} nodes, ${_graphData.edges.length} edges`;
+      await layoutAndRender();
     } catch (e) {
       console.error('Expand error:', e);
+      if (request !== _graphRequest) return;
+      _graphExpandedNodes.delete(iriHash);  // so the next click tries again
+      document.getElementById('graphStats').textContent = 'Related concepts did not load. Try again.';
     }
   } else {
     loadConceptDetail(_graphNodeIri(iriHash));
@@ -13542,19 +13730,28 @@ async function toggleGraphDirection() {
   await layoutAndRender();
 }
 
+function setGraphDescendants(show) {
+  _graphShowDescendants = show;
+  document.getElementById('graphDescBtn').textContent = show ? 'Hide Descendants' : 'Show Descendants';
+}
+
 async function toggleDescendants() {
-  _graphShowDescendants = !_graphShowDescendants;
-  document.getElementById('graphDescBtn').textContent =
-    _graphShowDescendants ? 'Hide Descendants' : 'Show Descendants';
+  const shown = _graphShowDescendants;
+  setGraphDescendants(!shown);
   if (_graphFocusIriHash) {
+    const request = ++_graphRequest;
     try {
-      _graphData = await loadGraphData(_graphFocusIriHash);
+      const data = await loadGraphData(_graphFocusIriHash);
+      if (request !== _graphRequest) return;
+      _graphData = data;
       // Re-merge any expanded nodes data
       for (const expandedId of _graphExpandedNodes) {
         if (expandedId !== _graphFocusIriHash) {
           try {
             const resp = await fetch(conceptEndpoint(_graphNodeIri(expandedId), '/graph', 'ancestors_depth=1&descendants_depth=1'));
-            if (resp.ok) mergeGraphData(await resp.json());
+            const extra = resp.ok ? await resp.json() : null;
+            if (request !== _graphRequest) return;
+            mergeGraphData(extra);
           } catch (_) {}
         }
       }
@@ -13563,6 +13760,9 @@ async function toggleDescendants() {
       await layoutAndRender();
     } catch (e) {
       console.error('Toggle descendants error:', e);
+      if (request !== _graphRequest) return;
+      setGraphDescendants(shown);
+      document.getElementById('graphStats').textContent = 'Descendants did not load. Try again.';
     }
   }
 }
@@ -13580,11 +13780,25 @@ const insightsLineageClasses = new Map([
   ['kept', 'act-kept'],
 ]);
 
+let _insightsRequest = 0;
+
 async function loadInsights() {
   const panel = document.getElementById('insightsPanel');
   if (!panel) return;
+  const request = ++_insightsRequest;
+  const jobId = currentJobId;
+  const stillWanted = () => request === _insightsRequest && currentJobId === jobId;
 
-  const url = _insightsScope === 'job' && currentJobId
+  if (_insightsScope === 'job' && !currentJobId) {
+    panel.innerHTML = `
+      <div class="insights-header">
+        <h3>Feedback &amp; Insights</h3>
+        <div class="insights-actions">${renderScopeToggle()}</div>
+      </div>
+      <div class="insights-empty">Open a document to see its feedback.</div>`;
+    return;
+  }
+  const url = _insightsScope === 'job'
     ? `${API}/feedback/insights/${currentJobId}`
     : `${API}/feedback/insights`;
 
@@ -13594,8 +13808,10 @@ async function loadInsights() {
     const resp = await fetch(url);
     if (!resp.ok) throw new Error('Failed to load');
     const data = await resp.json();
+    if (!stillWanted()) return;
     renderInsightsPanel(data);
   } catch (e) {
+    if (!stillWanted()) return;
     panel.innerHTML = '<div class="insights-empty">Failed to load insights</div>';
   }
 }
@@ -13822,8 +14038,8 @@ function renderInsightsPanel(data) {
 function renderScopeToggle() {
   const jobActive = _insightsScope === 'job';
   return `
-    <button class="small ${jobActive ? 'primary' : 'secondary'}" onclick="_insightsScope='job'; loadInsights()">This Job</button>
-    <button class="small ${!jobActive ? 'primary' : 'secondary'}" onclick="_insightsScope='all'; loadInsights()">All Jobs</button>
+    <button class="small ${jobActive ? 'primary' : 'secondary'}" aria-pressed="${jobActive}" onclick="_insightsScope='job'; loadInsights()">This Job</button>
+    <button class="small ${!jobActive ? 'primary' : 'secondary'}" aria-pressed="${!jobActive}" onclick="_insightsScope='all'; loadInsights()">All Jobs</button>
   `;
 }
 
@@ -13850,12 +14066,14 @@ async function exportFeedback(format) {
 
 async function clearAllFeedback() {
   if (reviewBusy()) return;
-  if (!confirm('Clear all feedback? This cannot be undone.')) return;
+  if (!confirm('Clear ratings and notes on every document? This cannot be undone.')) return;
   try {
     const resp = await fetch(`${API}/feedback`, { method: 'DELETE' });
     if (resp.status === 403) { _showInfoToast('Admin only on this server'); return; }
     if (!resp.ok) throw new Error('Clear failed');
     Object.keys(_feedbackCache).forEach(k => delete _feedbackCache[k]);
+    // The server deleted the notes too. Text it never accepted stays.
+    Object.keys(_noteCache).forEach(k => { if (!_unsavedNotes.has(k)) delete _noteCache[k]; });
     loadInsights();
   } catch (e) {
     alert('Failed to clear feedback');
@@ -13915,7 +14133,7 @@ function _renderConceptsFlatFallback(annotations, container) {
     const concepts = groups.get(branch).sort((a, b) => b.count - a.count);
     const branchColor = getBranchColor(branch);
     html += `<div class="concept-group">`;
-    html += `<div class="concept-group-header" style="color:${branchColor}">${escapeHtml(branch)}<span class="concept-group-count">${concepts.length} concepts</span></div>`;
+    html += `<div class="concept-group-header" style="color:${branchColor}">${escapeHtml(branch)}<span class="concept-group-count">${concepts.length} concept${concepts.length === 1 ? '' : 's'}</span></div>`;
     for (const c of concepts) {
       const confPct = c.confidence > 1 ? c.confidence : c.confidence * 100;
       const confTier = confPct >= 80 ? 'conf-high' : confPct >= 50 ? 'conf-mid' : 'conf-low';
@@ -13962,24 +14180,24 @@ function renderTriples(triples, isFirstClass) {
     let predBadges = '';
     if (isFirstClass) {
       for (const link of (t.subject_links || [])) {
-        if (link.entity_type === 'individual') subjBadges += `<span style="font-size:9px;background:var(--individual-citation);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Individual: ${escapeAttr(link.folio_label || '')}">IND</span>`;
-        else if (link.entity_type === 'concept') subjBadges += `<span style="font-size:9px;background:var(--accent);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Concept: ${escapeAttr(link.folio_label || '')}">CLS</span>`;
+        if (link.entity_type === 'individual') subjBadges += `<span style="font-size:9px;background:var(--individual-citation);color:var(--bg);padding:0 4px;border-radius:3px;margin-left:3px" title="Individual: ${escapeAttr(link.folio_label || '')}">IND</span>`;
+        else if (link.entity_type === 'concept') subjBadges += `<span style="font-size:9px;background:var(--accent);color:var(--on-accent);padding:0 4px;border-radius:3px;margin-left:3px" title="Concept: ${escapeAttr(link.folio_label || '')}">CLS</span>`;
       }
       for (const link of (t.object_links || [])) {
-        if (link.entity_type === 'individual') objBadges += `<span style="font-size:9px;background:var(--individual-citation);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Individual: ${escapeAttr(link.folio_label || '')}">IND</span>`;
-        else if (link.entity_type === 'concept') objBadges += `<span style="font-size:9px;background:var(--accent);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Concept: ${escapeAttr(link.folio_label || '')}">CLS</span>`;
+        if (link.entity_type === 'individual') objBadges += `<span style="font-size:9px;background:var(--individual-citation);color:var(--bg);padding:0 4px;border-radius:3px;margin-left:3px" title="Individual: ${escapeAttr(link.folio_label || '')}">IND</span>`;
+        else if (link.entity_type === 'concept') objBadges += `<span style="font-size:9px;background:var(--accent);color:var(--on-accent);padding:0 4px;border-radius:3px;margin-left:3px" title="Concept: ${escapeAttr(link.folio_label || '')}">CLS</span>`;
       }
       for (const link of (t.predicate_links || [])) {
-        if (link.entity_type === 'property') predBadges += `<span style="font-size:9px;background:var(--property-underline);color:white;padding:0 4px;border-radius:3px;margin-left:3px" title="Property: ${escapeAttr(link.folio_label || '')}">PROP</span>`;
+        if (link.entity_type === 'property') predBadges += `<span style="font-size:9px;background:var(--property-underline);color:var(--bg);padding:0 4px;border-radius:3px;margin-left:3px" title="Property: ${escapeAttr(link.folio_label || '')}">PROP</span>`;
       }
     }
 
-    const voiceBadge = t.voice === 'passive' ? `<span style="font-size:9px;background:var(--orange);color:white;padding:0 4px;border-radius:3px;margin-left:4px">passive</span>` : '';
+    const voiceBadge = t.voice === 'passive' ? `<span style="font-size:9px;background:color-mix(in srgb, var(--orange) 60%, var(--text));color:var(--bg);padding:0 4px;border-radius:3px;margin-left:4px">passive</span>` : '';
 
     html += `<div class="triple-item ${linkClass}" style="padding:8px;border:1px solid var(--border);border-radius:6px;margin-bottom:4px">
-      <span style="color:var(--cyan);font-weight:600">${escapeHtml(t.subject || '')}</span>${subjBadges}
+      <span style="color:color-mix(in srgb, var(--cyan) 60%, var(--text));font-weight:600">${escapeHtml(t.subject || '')}</span>${subjBadges}
       <span style="color:var(--text-dim)"> \u2192 </span>
-      <span style="color:var(--orange)">${escapeHtml(t.predicate || '')}</span>${predBadges}${voiceBadge}
+      <span style="color:color-mix(in srgb, var(--orange) 60%, var(--text))">${escapeHtml(t.predicate || '')}</span>${predBadges}${voiceBadge}
       <span style="color:var(--text-dim)"> \u2192 </span>
       <span style="color:var(--purple);font-weight:600">${escapeHtml(t.object || '')}</span>${objBadges}
       ${t.sentence ? `<div style="font-size:10px;color:var(--text-dim);margin-top:4px;font-style:italic">"${escapeHtml(t.sentence.slice(0,120))}${t.sentence.length > 120 ? '...' : ''}"</div>` : ''}
@@ -14179,7 +14397,7 @@ function renderMetadata(metadata, job) {
     populated.forEach(k => grouped.add(k));
 
     html += `<div class="meta-group">`;
-    html += `<div class="meta-group-header" onclick="this.classList.toggle('collapsed');this.nextElementSibling.classList.toggle('hidden')">`;
+    html += `<div class="meta-group-header" role="button" tabindex="0" data-key-click aria-expanded="true" onclick="this.setAttribute('aria-expanded', !this.classList.toggle('collapsed'));this.nextElementSibling.classList.toggle('hidden')">`;
     html += `<span class="chevron">&#9660;</span> ${escapeHtml(groupName)} <span style="color:var(--text-dim);font-weight:400">(${populated.length})</span>`;
     html += `</div>`;
     html += `<div class="meta-group-body"><div class="meta-grid">`;
@@ -14193,7 +14411,7 @@ function renderMetadata(metadata, job) {
   const ungrouped = Object.entries(fields).filter(([k, v]) => !grouped.has(k) && !isEmpty(v) && !k.startsWith('_'));
   if (ungrouped.length > 0) {
     html += `<div class="meta-group">`;
-    html += `<div class="meta-group-header" onclick="this.classList.toggle('collapsed');this.nextElementSibling.classList.toggle('hidden')">`;
+    html += `<div class="meta-group-header" role="button" tabindex="0" data-key-click aria-expanded="true" onclick="this.setAttribute('aria-expanded', !this.classList.toggle('collapsed'));this.nextElementSibling.classList.toggle('hidden')">`;
     html += `<span class="chevron">&#9660;</span> Other <span style="color:var(--text-dim);font-weight:400">(${ungrouped.length})</span>`;
     html += `</div>`;
     html += `<div class="meta-group-body"><div class="meta-grid">`;
@@ -14259,7 +14477,7 @@ function _renderIndividualCard(ind) {
       ind.class_links.map(cl => {
         const label = cl.folio_label || '';
         const annId = cl.annotation_id || '';
-        const linkTarget = annId ? `data-annotation-target="${escapeAttr(annId)}"` : '';
+        const linkTarget = annId ? `role="button" tabindex="0" data-key-click data-annotation-target="${escapeAttr(annId)}"` : '';
         return `<span class="ind-class-chip" ${linkTarget}>${escapeHtml(label)}</span>`;
       }).join('') + '</div>';
   }
@@ -14269,7 +14487,7 @@ function _renderIndividualCard(ind) {
     extra += `<div style="font-size:10px;color:var(--text-dim)">${escapeHtml(ind.normalized_form)}</div>`;
   }
 
-  return `<div class="ind-card" data-ind-id="${escapeAttr(ind.id || '')}">
+  return `<div class="ind-card" role="button" tabindex="0" data-key-click data-ind-id="${escapeAttr(ind.id || '')}">
     <span class="ind-type-badge ${typeBadge}">${typeLabel}</span>
     <span class="ind-name">${escapeHtml(ind.name)}</span>
     <span class="ind-conf ${confTier}">${confPct}</span>
@@ -14314,7 +14532,7 @@ function renderPropertiesTab(properties) {
     const confPct = (first.confidence > 1 ? first.confidence : first.confidence * 100).toFixed(0);
     const confTier = confPct >= 80 ? 'conf-high' : confPct >= 50 ? 'conf-mid' : 'conf-low';
 
-    html += `<div class="prop-card" data-prop-id="${escapeAttr(first.id || '')}">
+    html += `<div class="prop-card" role="button" tabindex="0" data-key-click data-prop-id="${escapeAttr(first.id || '')}">
       <span class="prop-label-badge">${escapeHtml(first.source || 'match')}</span>
       <span class="prop-text">${escapeHtml(key)}</span>
       ${count > 1 ? `<span style="font-size:10px;color:var(--text-dim)">&times;${count}</span>` : ''}
@@ -16117,8 +16335,31 @@ function exportFormat(format, ext) {
   const inclDismissed = document.getElementById('exportIncludeDismissed')?.checked ? '&include_dismissed=true' : '';
   // Name formats that share a file extension.
   const suffix = ext === `.${format}` ? '' : `-${format}`;
-  return downloadExport(`${API}/enrich/${currentJobId}/export?format=${format}${inclDismissed}`,
+  const download = () => downloadExport(`${API}/enrich/${currentJobId}/export?format=${format}${inclDismissed}`,
     `folio-enrich-${currentJobId.slice(0,8)}${suffix}${ext}`);
+  // A review set's export shows its own progress and Cancel button.
+  return isReviewSet() ? download() : showExportProgress(format, ext, download);
+}
+
+// Formats the server is still preparing. A second click would download a second copy.
+const _exporting = new Set();
+
+async function showExportProgress(format, ext, download) {
+  if (_exporting.has(format)) return;
+  _exporting.add(format);
+  const button = document.querySelector(`.export-btn[onclick^="exportFormat('${format}',"]`);
+  const hint = button?.querySelector('.ext');
+  button?.setAttribute('aria-busy', 'true');
+  // Most files arrive at once, and a label that flashes would only distract.
+  const slow = setTimeout(() => { if (hint) hint.textContent = 'Preparing…'; }, 400);
+  try {
+    await download();
+  } finally {
+    clearTimeout(slow);
+    _exporting.delete(format);
+    button?.removeAttribute('aria-busy');
+    if (hint) hint.textContent = ext;
+  }
 }
 
 const REVIEW_EXPORT_TIMEOUT_MS = 30000;
@@ -16215,12 +16456,19 @@ async function downloadExport(path, filename, verdict = false) {
 // Synthetic Document Generator
 // ==============================================
 
+let _syntheticRequest = null;
+
 async function openSynthetic() {
+  _syntheticRequest?.abort();
+  // The list below loads fresh, so nothing in it is chosen yet.
+  selectedDocType = null;
   document.getElementById('syntheticModal').classList.add('visible');
   await loadDocTypes();
 }
 
+// Closing the dialog abandons the document it asked for.
 function closeSynthetic() {
+  _syntheticRequest?.abort();
   document.getElementById('syntheticModal').classList.remove('visible');
 }
 
@@ -16235,7 +16483,7 @@ async function loadDocTypes() {
     let html = '';
     for (const [category, subtypes] of Object.entries(types)) {
       const catId = category.replace(/[^a-zA-Z]/g, '');
-      html += `<div class="doc-type-category" onclick="toggleDocCategory('${catId}', '${escapeAttr(category)}')">
+      html += `<div class="doc-type-category" onclick="toggleDocCategory('${catId}')">
         <span class="arrow" id="arrow-${catId}">&#9654;</span>
         <strong>${escapeHtml(category)}</strong>
       </div>`;
@@ -16249,14 +16497,21 @@ async function loadDocTypes() {
     }
 
     tree.innerHTML = html;
+    for (const row of tree.querySelectorAll('[onclick]')) {
+      row.setAttribute('role', 'button');
+      row.tabIndex = 0;
+      row.dataset.keyClick = '';
+      row.setAttribute(row.matches('.doc-type-category') ? 'aria-expanded' : 'aria-pressed', 'false');
+    }
   } catch (e) {
     tree.innerHTML = '<p style="color:var(--text-dim)">Failed to load document types. Make sure the backend is running.</p>';
   }
 }
 
-function toggleDocCategory(catId, category) {
+function toggleDocCategory(catId) {
   const subtypes = document.getElementById(`subtypes-${catId}`);
   const arrow = document.getElementById(`arrow-${catId}`);
+  subtypes.previousElementSibling.setAttribute('aria-expanded', !subtypes.classList.contains('open'));
 
   if (subtypes.classList.contains('open')) {
     subtypes.classList.remove('open');
@@ -16264,23 +16519,25 @@ function toggleDocCategory(catId, category) {
   } else {
     subtypes.classList.add('open');
     arrow.style.transform = 'rotate(90deg)';
-    // If clicking category directly (not expanding), select it
-    if (!selectedDocType) {
-      selectedDocType = category;
-    }
   }
 }
 
 function selectDocType(el, type) {
-  document.querySelectorAll('.doc-type-subtype').forEach(s => s.classList.remove('selected'));
-  el.classList.add('selected');
+  document.querySelectorAll('.doc-type-subtype').forEach(s => {
+    s.classList.toggle('selected', s === el);
+    s.setAttribute('aria-pressed', s === el);
+  });
   selectedDocType = type;
 }
 
 async function generateSynthetic() {
   if (reviewBusy()) return;
   const origin = isReviewSet() ? currentJob : null;
-  const stillDisplayed = () => !origin || (currentJob === origin && !reviewBusy());
+  const request = new AbortController();
+  // A click outside hides the dialog without calling closeSynthetic.
+  const stillDisplayed = () => !request.signal.aborted
+    && document.getElementById('syntheticModal').classList.contains('visible')
+    && (!origin || (currentJob === origin && !reviewBusy()));
   if (!selectedDocType) {
     alert('Please select a document type first.');
     return;
@@ -16290,6 +16547,7 @@ async function generateSynthetic() {
   const jurisdiction = document.getElementById('synJurisdiction').value;
   const btn = document.getElementById('generateBtn');
 
+  _syntheticRequest = request;
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner"></span> Generating...';
 
@@ -16298,6 +16556,7 @@ async function generateSynthetic() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ doc_type: selectedDocType, length, jurisdiction }),
+      signal: request.signal,
     });
 
     if (!stillDisplayed()) return;
@@ -16319,8 +16578,10 @@ async function generateSynthetic() {
   } catch (e) {
     if (stillDisplayed()) alert('Generation failed: ' + e.message);
   } finally {
-    btn.disabled = false;
-    btn.textContent = 'Generate & Annotate';
+    if (_syntheticRequest === request) {
+      btn.disabled = false;
+      btn.textContent = 'Generate & Annotate';
+    }
   }
 }
 
@@ -16347,6 +16608,7 @@ function activateTab(tabEl, name) {
     renderPropositionsTab();
     refreshPropositionAccessStatus();
   }
+  if (name === 'insights') void loadInsights();
 }
 
 function toggleUncertain() {
@@ -16355,7 +16617,7 @@ function toggleUncertain() {
   showUncertain = cb.checked;
   cb.setAttribute('aria-checked', String(cb.checked));
   // Re-render if we have results
-  if (currentJob) renderAnnotatedText(
+  if (currentJob) _renderAnnotatedTextWithPOS(
     currentJob.result?.canonical_text?.full_text || '',
     currentJob.result?.annotations || [],
     currentJob.result?.individuals || [],
@@ -16365,6 +16627,9 @@ function toggleUncertain() {
 
 function prefillSample(name) {
   if (reviewBusy()) return;
+  _demoChoice++;
+  // A demo's results describe the text this replaces.
+  if (isDemoMode) exitDemoMode({ clearResults: true });
   dropUpload();
   const ta = document.getElementById('docInput');
   ta.value = window.OVERLAP_SAMPLES?.[name] || window.CANON_SAMPLES?.[name] || SAMPLES[name] || '';
@@ -16391,12 +16656,7 @@ function loadCanonSample(slug) {
     loadDemoExemplar(slug);
     return;
   }
-  // Otherwise prefill the document input from the Canon source text (mirrors prefillSample).
-  dropUpload();
-  const ta = document.getElementById('docInput');
-  ta.value = (window.CANON_SAMPLES && window.CANON_SAMPLES[slug]) || '';
-  uploadedFilename = null;
-  applyDebugTruncation();
+  prefillSample(slug);
 }
 
 function clearAll() {
@@ -16404,6 +16664,7 @@ function clearAll() {
 }
 
 function clearWorkspace({ preserveUrl = false } = {}) {
+  _demoChoice++;
   reviewNoteDraft = null;
   clearCache();
   // Fully reset demo mode (Clear exits any active demo).
@@ -16443,11 +16704,6 @@ function clearWorkspace({ preserveUrl = false } = {}) {
   resetPropositionSessionState();
   renderPropositionsTab();
   resetPostJobState();
-  // Clear feedback, dismiss, and data caches
-  Object.keys(_feedbackCache).forEach(k => delete _feedbackCache[k]);
-  Object.keys(_noteCache).forEach(k => delete _noteCache[k]);
-  Object.keys(_dismissedCache).forEach(k => delete _dismissedCache[k]);
-  Object.keys(_propertyDataById).forEach(k => delete _propertyDataById[k]);
   // Reset concepts tab tree cache
   _conceptsTabTreeCache = null;
   Object.keys(_conceptsTabCollapsed).forEach(k => delete _conceptsTabCollapsed[k]);
@@ -16462,10 +16718,6 @@ function clearWorkspace({ preserveUrl = false } = {}) {
   renderProgressStages('pending');
 
   dropUpload();
-
-  // Reset detail panel
-  resetDetailPanel();
-  document.getElementById('detailToggleBtn').classList.remove('has-content');
 
   // Reset to first tab
   activateTab(document.querySelector('.tab[data-tab="annotated"]'), 'annotated');
@@ -16748,8 +17000,43 @@ function escapeAttr(s) {
 // Close modals on overlay click
 document.querySelectorAll('.modal-overlay').forEach(overlay => {
   overlay.addEventListener('click', (e) => {
-    if (e.target === overlay) overlay.classList.remove('visible');
+    if (e.target !== overlay) return;
+    if (overlay.id === 'cascadeModal') closeCascadeModal();  // also stops its Enter key
+    else overlay.classList.remove('visible');
   });
+});
+
+// Each dialog takes focus when it opens, keeps Tab inside, and gives focus back when it closes.
+// Several routes open and close them, so watch the class they all set.
+const dialogOverlays = [...document.querySelectorAll('.modal-overlay, .graph-modal-overlay')];
+const openDialogs = [];  // topmost last: { overlay, opener }
+const dialogWatcher = new MutationObserver(records => {
+  for (const { target: overlay } of records) {
+    const at = openDialogs.findIndex(dialog => dialog.overlay === overlay);
+    const open = overlay.classList.contains('visible');
+    if (open && at < 0) {
+      openDialogs.push({ overlay, opener: document.activeElement });
+      (overlay.matches('[role="dialog"]') ? overlay : overlay.querySelector('[role="dialog"]')).focus({ preventScroll: true });
+    } else if (!open && at >= 0) {
+      const [{ opener }] = openDialogs.splice(at, 1);
+      const focused = document.activeElement;
+      if (focused === document.body || overlay.contains(focused)) opener?.focus({ preventScroll: true });
+    }
+  }
+});
+for (const overlay of dialogOverlays) dialogWatcher.observe(overlay, { attributes: true, attributeFilter: ['class'] });
+document.addEventListener('keydown', event => {
+  const overlay = openDialogs.at(-1)?.overlay;
+  if (event.key !== 'Tab' || !overlay || document.querySelector('dialog[open]')) return;
+  const stops = [...overlay.querySelectorAll('button, a[href], input, select, textarea, summary, [tabindex="0"]')]
+    .filter(element => !element.disabled && element.getClientRects().length);
+  const [first, last] = [stops[0], stops.at(-1)];
+  const focused = document.activeElement;
+  const inside = overlay.contains(focused) && stops.includes(focused);
+  if (event.shiftKey ? !inside || focused === first : !inside || focused === last) {
+    event.preventDefault();
+    (event.shiftKey ? last : first)?.focus();
+  }
 });
 
 // Activate focused concept tags with the keyboard, matching their click behavior.
@@ -16759,6 +17046,13 @@ document.addEventListener('keydown', (e) => {
     showTooltip(e, e.target);
     document.querySelector('#tooltip button')?.focus();
   }
+});
+
+// Enter and Space press the controls that are not native buttons.
+document.addEventListener('keydown', event => {
+  if ((event.key !== 'Enter' && event.key !== ' ') || !event.target.matches('[data-key-click]')) return;
+  event.preventDefault();
+  event.target.click();
 });
 
 // Close modals on Escape
