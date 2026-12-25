@@ -6,6 +6,7 @@ from email.message import EmailMessage
 import pytest
 
 from app.models.document import DocumentFormat, DocumentInput
+from app.services.ingestion import email_ingestor
 from app.services.ingestion.registry import ingest
 from tests.test_email_ingestion import _FakeOle
 
@@ -107,3 +108,34 @@ def test_an_outlook_message_with_messages_attached(monkeypatch):
     )
     text = ingest(DocumentInput(content=base64.b64encode(b"x").decode(), format=DocumentFormat.EMAIL, filename="m.msg"))
     assert text.split() == f"Subject: Fwd See attached. Subject: Notice {NOTICE} Innermost. Subject: Reply".split()
+
+
+def _thread_of_files(depth: int) -> str:
+    message = f"Subject: First notice\n\n{NOTICE}\n"
+    for n in reversed(range(depth)):
+        message = (
+            f'Subject: Message {n}\nContent-Type: multipart/mixed; boundary="b{n}"\n\n'
+            f"--b{n}\nContent-Type: text/plain\n\nText {n}.\n"
+            f'--b{n}\nContent-Type: application/octet-stream; name="m.eml"\n\n{message}\n--b{n}--\n'
+        )
+    return message
+
+
+def test_a_long_thread_of_message_files_keeps_every_word(monkeypatch):
+    parsed = []
+    parse = email_ingestor._parse
+    monkeypatch.setattr(email_ingestor, "_parse", lambda source: parsed.append(len(source)) or parse(source))
+    monkeypatch.setattr(email_ingestor, "_PARSE_AGAIN_LEAST", 0)
+    source = _thread_of_files(60)
+    text = ingest(DocumentInput(content=source, format=DocumentFormat.EMAIL))
+    assert [line for line in text.splitlines() if line.startswith("Text ")] == [f"Text {n}." for n in range(60)]
+    assert text.count(NOTICE) == 1
+    assert sum(parsed) <= 5 * len(source.encode())
+
+
+def test_a_thread_too_deep_for_the_parser_is_kept_as_text():
+    source = f"Subject: First notice\n\n{NOTICE}\n"
+    for _ in range(3000):
+        source = f"Content-Type: message/rfc822\n\n{source}"
+    text = ingest(DocumentInput(content=source, format=DocumentFormat.EMAIL))
+    assert text.rstrip().endswith(NOTICE)
