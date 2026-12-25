@@ -17,7 +17,12 @@ from app.services.proposition.lexicon import (
     QUOTED_COURT_FRAME,
     ARGUENDO_FRAME,
     ARGUENDO_MARKERS,
+    COURT_LAW,
+    PARTY_FACT,
+    PARTY_LAW,
     REPORTING_VERBS,
+    SOURCE,
+    STIPULATION,
     PropositionFrame,
 )
 from app.services.proposition.identity import proposition_id
@@ -28,6 +33,8 @@ _PARTY_ROLES = (
     "plaintiff", "defendant", "appellant", "appellee", "petitioner", "respondent"
 )
 _COURT_SUBJECTS = {"we", "court", "panel", "judge", "justice"}
+# "We disagree that the clause is void" does not say the clause is void.
+_DENIALS = {"deny", "dispute", "contest", "disagree"}
 _COMPLEMENT_DEPS = {"ccomp", "xcomp", "acl"}
 _OPINION_HEADING = re.compile(
     r"^([A-Z][A-Z .'-]*),\s*(?:Ch\.\s*)?J\.\s*\(([^)\n]*)\):", re.MULTILINE
@@ -107,6 +114,7 @@ class PropositionExtractor:
                 if not content:
                     continue
                 role = self._subject_role(token, active_frame.asserter_role)
+                active_frame = self._speaker_frame(active_frame, role, lemma)
                 results.append(
                     build(sentence, start, end, content, active_frame, role, source_uri)
                 )
@@ -289,14 +297,14 @@ class PropositionExtractor:
         clause = governor.head if governor.pos_ == "NOUN" else governor
         start, end, _ = span
         for outer in clause.ancestors:
-            if self._clause_negators(outer) or outer.lemma_ in {"deny", "dispute", "contest"}:
+            if self._clause_negators(outer) or outer.lemma_ in _DENIALS:
                 # Widen only within the governing clause's own subtree.
                 # An outer negation would swallow a separate assertion.
                 return None
         negators = self._clause_negators(clause)
         if negators and all(start <= t.idx < end for t in negators):
             return span
-        if negators or governor.lemma_ in {"deny", "dispute", "contest"}:
+        if negators or governor.lemma_ in _DENIALS:
             subtree = list(clause.subtree)
             if any(negator not in subtree for negator in negators):
                 return None
@@ -330,8 +338,30 @@ class PropositionExtractor:
         return start, end, text[start:end]
 
     @staticmethod
+    def _speaker_frame(frame: PropositionFrame, role: str, lemma: str) -> PropositionFrame:
+        """Fit a verb's usual frame to the speaker who used it.
+
+        A frame describes the verb's usual speaker. Only a court rules, so "the
+        defendant noted that ..." is a party's claim, and only both parties
+        stipulate, so one party's "agrees" concedes and a court's concludes.
+        """
+        if role in _PARTY_ROLES:
+            if frame.asserter_role == "court" and frame is not ARGUENDO_FRAME:
+                return PARTY_LAW if frame is COURT_LAW else PARTY_FACT
+            if frame is SOURCE or (frame is STIPULATION and lemma == "agree"):
+                return PARTY_LAW
+        if role == "court" and frame is STIPULATION and lemma == "agree":
+            return COURT_LAW
+        return frame
+
+    @staticmethod
     def _subject_role(verb, fallback: str) -> str:
         subjects = [child for child in verb.children if child.dep_ in {"nsubj", "nsubjpass"}]
+        if fallback == "both_parties" and any(
+            sum(word.lemma_.lower() in _PARTY_ROLES for word in (subject, *subject.conjuncts)) > 1
+            for subject in subjects
+        ):
+            return fallback
         # The subject's own noun names the speaker. Failing that, a modifier can
         # ("the defendant's expert"), but not a clause about someone else ("the
         # doctor who treated the plaintiff").
