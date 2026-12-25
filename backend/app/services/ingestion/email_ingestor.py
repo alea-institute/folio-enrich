@@ -5,10 +5,15 @@ import binascii
 import email
 import email.policy
 import re
+from email.message import EmailMessage
 
 from app.models.document import DocumentInput
 from app.services.ingestion.base import IngestorBase
 from app.services.ingestion.html_ingestor import extract_html_text
+
+
+# Headers carried into the document text, in reading order.
+KEPT_HEADERS = ("From", "To", "Cc", "Bcc", "Subject", "Date")
 
 
 class EmailIngestor(IngestorBase):
@@ -37,7 +42,7 @@ class EmailIngestor(IngestorBase):
         parts = []
 
         # Add headers
-        for header in ("From", "To", "Subject", "Date"):
+        for header in KEPT_HEADERS:
             value = msg.get(header, "")
             if value:
                 parts.append(f"{header}: {value}")
@@ -48,7 +53,7 @@ class EmailIngestor(IngestorBase):
         # Extract body text
         body = msg.get_body(preferencelist=("plain", "html"))
         if body is not None:
-            body_content = body.get_content()
+            body_content = _body_text(body)
             if body.get_content_type() == "text/html":
                 body_content = extract_html_text(body_content)
             parts.append(body_content)
@@ -76,15 +81,18 @@ class EmailIngestor(IngestorBase):
         with olefile.OleFileIO(io.BytesIO(msg_bytes)) as ole:
             sender = _msg_str(ole, "0C1A")  # PidTagSenderName
             to = _msg_str(ole, "0E04")  # PidTagDisplayTo
+            cc = _msg_str(ole, "0E03")  # PidTagDisplayCc
             subject = _msg_str(ole, "0037")  # PidTagSubject
             date = _msg_date(ole)  # PidTagClientSubmitTime
-            body = _msg_str(ole, "1000")  # PidTagBody
+            body = _msg_str(ole, "1000") or _msg_html_body(ole)  # PidTagBody
 
         parts = []
         if sender:
             parts.append(f"From: {sender}")
         if to:
             parts.append(f"To: {to}")
+        if cc:
+            parts.append(f"Cc: {cc}")
         if subject:
             parts.append(f"Subject: {subject}")
         if date:
@@ -111,6 +119,30 @@ def _decode_b64_eml(content: str) -> bytes | None:
     if not _HEADER_LINE.match(first_line):
         return None
     return raw
+
+
+def _decode_unlabeled(raw: bytes) -> str:
+    """Decode bytes whose charset is missing or unknown."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", errors="replace")
+
+
+def _body_text(part: EmailMessage) -> str:
+    """The part's text, even when it names a charset Python does not know."""
+    try:
+        return part.get_content()
+    except LookupError:
+        return _decode_unlabeled(part.get_payload(decode=True))
+
+
+def _msg_html_body(ole) -> str | None:
+    """Text of an HTML-only message (PidTagHtml, PT_BINARY)."""
+    stream = "__substg1.0_10130102"
+    if not ole.exists(stream):
+        return None
+    return extract_html_text(_decode_unlabeled(ole.openstream(stream).read())) or None
 
 
 def _msg_str(ole, prop_id: str) -> str | None:
