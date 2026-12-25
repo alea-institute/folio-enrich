@@ -6,13 +6,16 @@ import logging
 import os
 import re
 import tempfile
+import time
 from _thread import LockType
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from collections.abc import AsyncIterator, Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
+from typing import TypeVar
 from uuid import UUID
 from weakref import WeakValueDictionary
 
@@ -24,8 +27,11 @@ except ImportError:  # Windows
 from app.config import settings
 from app.models.annotation import Annotation, StageEvent
 from app.models.job import Job, ReviewOperation
+from app.storage.job_json import dump_job, parse_job
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 # Newest post-job state written in this process, per job id. The pipeline and
 # the annotation routes save whole jobs from in-memory copies that may predate a
@@ -42,6 +48,10 @@ _TAG_EDITS: dict[str, dict[str, Annotation]] = {}
 # instances. Keep one lock per job path while a caller holds or awaits it.
 _JOB_LOCKS: WeakValueDictionary[Path, LockType] = WeakValueDictionary()
 _JOB_LOCKS_GUARD = Lock()
+
+# Writers of one job wait here, on the event loop, so that they write in the order
+# they asked and only one of them at a time holds a worker thread.
+_TURNS: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, Path], asyncio.Lock] = WeakValueDictionary()
 
 # IDs of the jobs whose pipeline runs in this process. A slow stage can go a long
 # time without a save, so age alone does not make them stale.
@@ -86,6 +96,28 @@ def _thread_lock(path: Path, locks: WeakValueDictionary[Path, LockType] = _JOB_L
         return lock
 
 
+# Pipeline stages can fill asyncio's own pool for seconds, and a click must not wait
+# for one of them to end.
+_JOB_THREADS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="job-file")
+
+
+def _in_job_thread(work: Callable[..., T], *args) -> asyncio.Future[T]:
+    return asyncio.get_running_loop().run_in_executor(_JOB_THREADS, work, *args)
+
+
+async def _finish_in_thread(work: Callable[..., T], *args) -> T:
+    """Run *work* in a worker thread, and wait for its end even when cancelled.
+
+    Otherwise the next writer could start while this one still writes.
+    """
+    running = _in_job_thread(work, *args)
+    try:
+        return await asyncio.shield(running)
+    except asyncio.CancelledError:
+        await asyncio.wait({running})
+        raise
+
+
 @contextmanager
 def _job_lock(path: Path) -> Iterator[None]:
     # Lock the stable store directory because atomic saves replace job inodes.
@@ -103,6 +135,20 @@ def _job_lock(path: Path) -> Iterator[None]:
             os.close(fd)
 
 
+def _replace(source: Path, target: Path) -> None:
+    """Replace *target*, and on Windows wait for a short read of it to end.
+
+    Saves run in a thread, so the event loop can be reading the file's first bytes.
+    """
+    for _ in range(20 if fcntl is None else 0):
+        try:
+            source.replace(target)
+            return
+        except PermissionError:
+            time.sleep(0.05)
+    source.replace(target)
+
+
 def _write_job_atomically(path: Path, data: str, *, overwrite: bool = True) -> None:
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     tmp_path = Path(tmp_name)
@@ -110,7 +156,7 @@ def _write_job_atomically(path: Path, data: str, *, overwrite: bool = True) -> N
         with open(fd, "w", encoding="utf-8") as f:
             f.write(data)
         if overwrite:
-            tmp_path.replace(path)
+            _replace(tmp_path, path)
         else:
             path.hardlink_to(tmp_path)
     finally:
@@ -162,8 +208,7 @@ class JobSnapshot:
 _SNAPSHOTS: WeakValueDictionary[Path, JobSnapshot] = WeakValueDictionary()
 
 # One parse at a time per job file, so that viewers who see a change together
-# share its snapshot. Apart from _JOB_LOCKS, because save() waits for those on
-# the event loop and must not wait for a parse.
+# share its snapshot. Apart from _JOB_LOCKS, so that a save never waits for a parse.
 _SNAPSHOT_LOCKS: WeakValueDictionary[Path, LockType] = WeakValueDictionary()
 
 
@@ -187,21 +232,59 @@ class JobStore:
     def _job_path(self, job_id: UUID) -> Path:
         return self.base_dir / f"{job_id}.json"
 
+    @asynccontextmanager
+    async def _turn(self, path: Path) -> AsyncIterator[None]:
+        key = (asyncio.get_running_loop(), path.parent.resolve() / path.name)
+        turn = _TURNS.get(key)
+        if turn is None:
+            turn = _TURNS[key] = asyncio.Lock()
+        async with turn:
+            yield
+
+    async def _write_in_turn(self, path: Path, work: Callable[..., T], *args) -> T:
+        async with self._turn(path):
+            return await _finish_in_thread(work, path, *args)
+
     async def save(self, job: Job) -> None:
+        """Write *job*, which other tasks may go on changing in the meantime."""
         path = self._job_path(job.id)
+        async with self._turn(path):
+            # Copy the lists here, where nothing else runs. The tags are shared, so
+            # the edits that the thread puts back into them reach *job* as well.
+            result = job.result
+            copy = job.model_copy(update={"result": result.model_copy(update={
+                "annotations": list(result.annotations),
+                "individuals": list(result.individuals),
+                "properties": list(result.properties),
+                "triples": list(result.triples),
+                "propositions": list(result.propositions),
+                "metadata": {
+                    key: list(value) if isinstance(value, list) else value
+                    for key, value in result.metadata.items()
+                },
+            })})
+            await _finish_in_thread(self._save_now, path, copy)
+            newest = copy.post_job
+            if newest is not None and (job.post_job is None or job.post_job.revision < newest.revision):
+                job.post_job = newest
+
+    def _save_now(self, path: Path, job: Job) -> None:
         with _job_lock(path):
             self._merge_post_job(job)
             self._merge_tag_edits(job)
-            _write_job_atomically(path, job.model_dump_json(indent=2))
+            _write_job_atomically(path, dump_job(job, indent=2))
 
     async def save_if_absent(self, job: Job) -> bool:
         """Publish a complete seed file without replacing an existing job."""
-        path = self._job_path(job.id)
+        return await self._write_in_turn(self._job_path(job.id), self._save_if_absent_now, job)
+
+    @staticmethod
+    def _save_if_absent_now(path: Path, job: Job) -> bool:
         with _job_lock(path):
             if path.exists():
                 return False
             try:
-                _write_job_atomically(path, job.model_dump_json(indent=2), overwrite=False)
+                _write_job_atomically(path, dump_job(job, indent=2), overwrite=False)
             except FileExistsError:
                 return False
         return True
@@ -251,7 +334,7 @@ class JobStore:
             data = path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return None
-        return Job.model_validate_json(data)
+        return parse_job(data)
 
     def _read_job_in_thread(self, path: Path) -> Job | None:
         # Windows refuses to replace or delete a file that another thread is
@@ -260,12 +343,10 @@ class JobStore:
             return self._read_job(path)
 
     async def load(self, job_id: UUID) -> Job | None:
-        """Return a copy of the job for a caller that changes it and saves it.
+        """Return a copy of the job, parsed on the event loop.
 
-        This parses on the event loop on purpose: it never yields, so no other
-        request can save the job between the read and the caller's change. A
-        large job takes a second, so use :meth:`load_to_read` when nothing is
-        saved afterwards.
+        A large job takes a second. Requests use :meth:`load_to_read` to read one
+        and :meth:`update` to change one.
         """
         return self._read_job(self._job_path(job_id))
 
@@ -274,7 +355,7 @@ class JobStore:
 
         Do not save it: another request can change the job in the meantime.
         """
-        return await asyncio.to_thread(self._read_job_in_thread, self._job_path(job_id))
+        return await _in_job_thread(self._read_job_in_thread, self._job_path(job_id))
 
     def exists(self, job_id: UUID) -> bool:
         return self._job_path(job_id).exists()
@@ -291,7 +372,7 @@ class JobStore:
             return None
         snapshot = _SNAPSHOTS.get(path)
         if snapshot is None or snapshot.stamp != stamp:
-            snapshot = await asyncio.to_thread(self._parse_snapshot, path)
+            snapshot = await _in_job_thread(self._parse_snapshot, path)
         return snapshot
 
     def _parse_snapshot(self, path: Path) -> JobSnapshot | None:
@@ -308,8 +389,13 @@ class JobStore:
             return snapshot
 
     async def update(self, job_id: UUID, mutate: Callable[[Job], bool]) -> Job | None:
-        """Read and update the current job under the same lock as save."""
-        path = self._job_path(job_id)
+        """Load, change, and save the current job as one step, in a worker thread.
+
+        Nothing is saved when *mutate* returns False or raises.
+        """
+        return await self._write_in_turn(self._job_path(job_id), self._update_now, mutate)
+
+    def _update_now(self, path: Path, mutate: Callable[[Job], bool]) -> Job | None:
         with _job_lock(path):
             job = self._read_job(path)
             if job is not None and mutate(job):
@@ -317,7 +403,7 @@ class JobStore:
                     job.review_export_revision += 1
                 self._merge_post_job(job)
                 self._merge_tag_edits(job)
-                _write_job_atomically(path, job.model_dump_json(indent=2))
+                _write_job_atomically(path, dump_job(job, indent=2))
             return job
 
     async def settle_review_operation(
@@ -328,7 +414,15 @@ class JobStore:
         """Atomically cancel a request or persist its response alongside the mutation."""
         if mutate is not None and request_digest is None:
             raise ValueError("A review write requires a request digest")
-        path = self._job_path(job_id)
+        return await self._write_in_turn(
+            self._job_path(job_id), self._settle_now, operation_id, authorize, mutate, request_digest, after_commit,
+        )
+
+    def _settle_now(
+        self, path: Path, operation_id: UUID, authorize: Callable[[Job], None],
+        mutate: Callable[[Job], dict] | None, request_digest: str | None,
+        after_commit: Callable[[], None] | None,
+    ) -> ReviewOperation | None:
         with _job_lock(path):
             job = self._read_job(path)
             if job is None:
@@ -364,7 +458,7 @@ class JobStore:
                         if key in retired.result
                     }
                 job.retired_review_operations[oldest] = retired
-            _write_job_atomically(path, job.model_dump_json(indent=2))
+            _write_job_atomically(path, dump_job(job, indent=2))
             if after_commit is not None:
                 after_commit()
             return operation
@@ -379,10 +473,13 @@ class JobStore:
         return jobs
 
     async def delete(self, job_id: UUID) -> bool:
-        path = self._job_path(job_id)
+        return await self._write_in_turn(self._job_path(job_id), self._delete_now)
+
+    @staticmethod
+    def _delete_now(path: Path) -> bool:
         with _job_lock(path):
-            _POST_JOB_LATEST.pop(str(job_id), None)
-            _TAG_EDITS.pop(str(job_id), None)
+            _POST_JOB_LATEST.pop(path.stem, None)
+            _TAG_EDITS.pop(path.stem, None)
             try:
                 path.unlink()
             except FileNotFoundError:
@@ -444,9 +541,14 @@ class JobStore:
         "Too many concurrent jobs". Reconcile them to ``failed`` so the active
         count reflects reality. Returns the number reconciled.
         """
+        return await _finish_in_thread(self._fail_orphaned_now)
+
+    def _fail_orphaned_now(self) -> int:
         reconciled = 0
         for path in self.base_dir.glob("*.json"):
             try:
+                if _job_header(path)[0] in _TERMINAL_STATUSES:
+                    continue
                 with _job_lock(path):
                     data = json.loads(path.read_text(encoding="utf-8"))
                     if data.get("status", "") in _TERMINAL_STATUSES:
@@ -464,6 +566,9 @@ class JobStore:
         if retention_days is None:
             retention_days = settings.job_retention_days
         cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
+        return await _finish_in_thread(self._cleanup_now, cutoff)
+
+    def _cleanup_now(self, cutoff: datetime) -> int:
         deleted = 0
         unexported_job_ids: set[str] = set()
 
@@ -480,6 +585,10 @@ class JobStore:
             if path.stem in PROTECTED_JOB_IDS or path.stem in unexported_job_ids:
                 continue
             try:
+                # The start of the file gives its age, so only an old job is parsed.
+                updated = _job_header(path)[1]
+                if not updated or datetime.fromisoformat(updated) >= cutoff:
+                    continue
                 with _job_lock(path):
                     data = json.loads(path.read_text(encoding="utf-8"))
                     if data.get("review_set"):
