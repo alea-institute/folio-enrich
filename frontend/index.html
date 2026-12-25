@@ -2402,6 +2402,7 @@
   .proposition-toolbar, .proposition-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
   .proposition-toolbar { padding-bottom:10px; border-bottom:1px solid var(--border); }
   .proposition-mode-control { display:flex; align-items:center; gap:7px; font-weight:650; }
+  .proposition-mode-control[hidden] { display:none; }
   .proposition-status { font-size:11px; color:var(--text-dim); }
   .proposition-session-tools { margin-left:auto; position:relative; }
   .proposition-session-tools > summary { cursor:pointer; list-style:none; padding:5px 9px; border:1px solid var(--border); border-radius:6px; color:var(--text-dim); font-size:11px; font-weight:650; }
@@ -4785,6 +4786,8 @@ let propositionDraft = null;
 let propositionSettings = null;
 let propositionCompleteness = null;
 let propositionSessionRead = null;
+// The session a validation link names: { jobId, sessionId }. It applies to that job only.
+let propositionPinnedSession = null;
 let propositionCompletenessRead = null;
 // folio-insights corpus status, cached per job id: { loading, data, error }.
 const insightsStatusCache = new Map();
@@ -4866,6 +4869,7 @@ function resetPropositionSessionState() {
   propositionDraft = null;
   propositionCompleteness = null;
   propositionSessionRead = null;
+  propositionPinnedSession = null;
   propositionCompletenessRead = null;
   propositionReviewId = null;
   propositionReviewScrollPending = false;
@@ -5845,6 +5849,8 @@ async function loadJobForTransition(params, { snapshot, keepUrl = false } = {}) 
 
     // A pinned validation session enables review without enabling extraction.
     // Lookup-only must never create a session on a miss.
+    const pinnedSessionId = params.get('gold_session');
+    if (pinnedSessionId) propositionPinnedSession = { jobId: currentJobId, sessionId: pinnedSessionId };
     await ensurePropositionSession(false, { lookupOnly: true });
     if (currentJobId !== job.id) return false;
 
@@ -14056,15 +14062,29 @@ function propositionOutcomeLabel(record) {
   return record.draft ? 'Draft — not saved' : PROPOSITION_OUTCOME_LABELS[record.outcome || 'unreviewed'] || 'Needs review';
 }
 
+// A document enriched with both ontologies has no gold session, so nothing may offer one.
+function propositionAnnotationAvailable() {
+  return currentJob?.result?.ontology_id !== 'both';
+}
+
 function renderPropositionEmptyState() {
   let heading, message, action = '';
-  if (!currentJob) {
+  if (!currentJob && currentJobId && jobInFlight()) {
+    heading = 'Document is still processing';
+    message = 'Propositions will appear when enrichment finishes.';
+  } else if (!currentJob) {
     heading = 'Open a document to begin';
     message = 'Run an enrichment or open a completed document to read its propositions.';
   } else if (currentJob.status !== 'completed') {
     const failed = ['failed', 'error', 'cancelled'].includes(currentJob.status);
     heading = failed ? 'Document unavailable for review' : 'Document is still processing';
     message = failed ? 'Review becomes available after a successful enrichment.' : 'Propositions will appear when enrichment finishes.';
+  } else if (!propositionRecords().length && !propositionAnnotationAvailable()) {
+    heading = 'No propositions in this document';
+    message = 'Annotation is not available for documents enriched with both ontologies.';
+  } else if (!propositionRecords().length && !propositionSession && isReviewSet()) {
+    heading = 'No propositions in this review set';
+    message = 'Use the review queue on the Annotated Text tab to review its tags.';
   } else if (!propositionSession && !propositionRecords().length) {
     heading = 'No annotation session';
     message = propositionAnnotationMode ? 'Start an annotation session in Session tools to review this document.' : 'Enable annotation mode to start reviewing this document.';
@@ -14179,7 +14199,7 @@ async function propositionValidationAccess(session) {
 }
 
 async function ensurePropositionSession(force, { lookupOnly = false } = {}) {
-  if (currentJob?.result?.ontology_id === 'both' || (!propositionAnnotationMode && !lookupOnly) || !currentJobId || currentJob?.status !== 'completed') {
+  if (!propositionAnnotationAvailable() || (!propositionAnnotationMode && !lookupOnly) || !currentJobId || currentJob?.status !== 'completed') {
     renderPropositionsTab();
     return;
   }
@@ -14188,7 +14208,7 @@ async function ensurePropositionSession(force, { lookupOnly = false } = {}) {
   const priorQueue = propositionSaveQueue();
   const priorRevision = priorQueue?.revision;
   const writesPending = Boolean(priorQueue?.pending.length);
-  const requestedSessionId = new URLSearchParams(location.search).get('gold_session');
+  const requestedSessionId = propositionPinnedSession?.jobId === activeJobId ? propositionPinnedSession.sessionId : null;
   const read = { jobId: activeJobId, status: 'loading', retrying: propositionSessionRead?.status === 'error',
     retryFocused: document.activeElement?.id === 'retryPropositionSessionBtn' };
   propositionSessionRead = read;
@@ -14252,6 +14272,7 @@ async function ensurePropositionSession(force, { lookupOnly = false } = {}) {
       }),
     });
     if (!isCurrent()) return;
+    propositionPinnedSession = null;
     reconcilePropositionSession(session);
     read.status = 'ready';
     if (!await refreshPropositionCompleteness(activeJobId, session.session_id)) return;
@@ -15036,7 +15057,7 @@ function renderPropositionsTab() {
   if (document.getElementById('tab-propositions')?.classList.contains('active')) ensureInsightsStatus(false);
   renderInsightsBanner();
   const toggle = document.getElementById('propositionModeToggle');
-  toggle.closest('label').hidden = currentJob?.result?.ontology_id === 'both';
+  toggle.closest('label').hidden = !propositionAnnotationAvailable();
   toggle.checked = propositionAnnotationMode;
   const validationBanner = document.getElementById('propositionValidationBanner');
   validationBanner.style.display = propositionSession?.validation_of ? '' : 'none';
@@ -15047,11 +15068,14 @@ function renderPropositionsTab() {
     ? `On · ${propositionSession?.validation_of ? 'gold validation' : propositionSession?.baseline ? 'lexicon-only baseline' : llm?.provider && llm?.model ? `lexicon + ${llm.provider}/${llm.model}` : 'lexicon only'}` : 'Off';
   const complete = currentJob?.status === 'completed';
   const readOnly = document.getElementById('propositionReadOnlyStatus');
-  readOnly.hidden = !complete || Boolean(propositionSession && propositionAnnotationMode);
-  readOnly.textContent = !propositionSession
+  readOnly.hidden = !complete || Boolean(propositionSession && propositionAnnotationMode)
+    || (isReviewSet() && !propositionSession && !propositionRecords().length);
+  readOnly.textContent = !propositionAnnotationAvailable()
+    ? 'Read-only · Annotation is not available for documents enriched with both ontologies.'
+    : !propositionSession
     ? 'No annotation session loaded · Read-only extracted propositions. Enable annotation mode or use Session tools to start reviewing.'
     : 'Read-only · Enable annotation mode to review this session.';
-  document.getElementById('startPropositionSessionBtn').style.display = currentJob?.result?.ontology_id !== 'both' && propositionAnnotationMode && complete && !propositionSession ? '' : 'none';
+  document.getElementById('startPropositionSessionBtn').style.display = propositionAnnotationAvailable() && propositionAnnotationMode && complete && !propositionSession ? '' : 'none';
   document.getElementById('addPropositionSpanBtn').disabled = !propositionAnnotationMode || !propositionSession;
   document.getElementById('blindSegmentBtn').disabled = !propositionAnnotationMode || !propositionSession || Boolean(propositionSession?.blind_segment);
   document.getElementById('exportGoldBtn').disabled = !propositionAnnotationMode || !propositionSession;
@@ -15217,7 +15241,7 @@ function renderPropositionCard(record) {
     actions = '<button class="primary small" data-advance="true" onclick="savePropositionOutcome(this, \'accepted\')">Approve &amp; next <kbd>A</kbd></button><button class="secondary small" data-advance="true" onclick="savePropositionOutcome(this, \'edited\')">Save edits &amp; next</button><button class="secondary small" data-advance="true" onclick="savePropositionOutcome(this, \'deleted\')">Discard <kbd>D</kbd></button>';
   }
   return `<div class="proposition-card ${outcome === 'deleted' ? 'deleted' : ''}" tabindex="-1" data-candidate-id="${escapeAttr(id)}" data-draft="${isDraft}" data-dirty="false">
-    <div class="proposition-card-head"><div><span class="proposition-review-eyebrow">Classification</span><span class="proposition-quote">“${escapeHtml(p.text || '')}”</span></div><span class="proposition-outcome ${escapeAttr(outcome)}" aria-label="Review outcome">${escapeHtml(propositionOutcomeLabel(record))}</span></div>
+    <div class="proposition-card-head"><div><span class="proposition-review-eyebrow">Classification</span><span class="proposition-quote">“${escapeHtml(p.text || '')}”</span></div><span class="proposition-outcome ${escapeAttr(outcome)}" role="group" aria-label="Review outcome: ${escapeAttr(propositionOutcomeLabel(record))}">${escapeHtml(propositionOutcomeLabel(record))}</span></div>
     ${isDraft ? '' : renderPropositionCorpusRow(p)}
     <div class="proposition-swipe-hint" aria-live="polite"></div>
     <details class="proposition-type-keys" open><summary>Number keys · set type &amp; next</summary><ol>${PROPOSITION_TYPES.slice(0, 9).map(type => `<li>${escapeHtml(type)}</li>`).join('')}</ol><span>Other types are available in the type editor.</span></details>
@@ -15633,7 +15657,7 @@ async function exportGoldRecord() {
 }
 
 function resumePropositionReview() {
-  reconcilePropositionSession(propositionSession);
+  if (propositionSession) reconcilePropositionSession(propositionSession);
   propositionReviewFilter = 'needs-review';
   propositionReviewId = orderedPropositionRecords().find(record => record.outcome === 'unreviewed')?.proposition.id || null;
   propositionReviewScrollPending = true;

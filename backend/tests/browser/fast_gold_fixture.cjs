@@ -15,6 +15,18 @@ async function run(browser, width) {
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   const errors = [];
+  let requestsOpen = 0;
+  page.on('request', () => { requestsOpen++; });
+  for (const event of ['requestfinished', 'requestfailed']) page.on(event, () => { requestsOpen--; });
+  // Playwright's networkidle fires once per page load, so later waits need their own
+  // check: no open request, then time for the page to handle the last response.
+  const settled = async () => {
+    for (let quiet = 0, i = 0; quiet < 3; i++) {
+      if (i > 300) throw new Error('page requests did not settle');
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 20)));
+      quiet = requestsOpen === 0 ? quiet + 1 : 0;
+    }
+  };
   page.on('pageerror', error => errors.push(error.message));
   const session = { session_id: 'synthetic-session', job_id: job.id, annotator: 'tester', baseline: false, validation_of: 'synthetic-record',
     validated_annotator: 'synthetic annotator', blind_pending: 0, hand_added: [], candidates: job.result.propositions.map(proposition => ({
@@ -24,6 +36,10 @@ async function run(browser, width) {
   let failNext = false, holdNext = null, completenessCalls = 0;
   let lookupCalls = 0, creates = 0, failLookup = scenario === 'lookup', noSession = false, holdLookup = null;
   let pinnedCalls = 0, failPinned = scenario === 'pinned-lookup';
+  const otherJob = { ...clone(job), id: 'synthetic-other-job' };
+  const served = clone(job);
+  if (scenario === 'both-ontologies') served.result.ontology_id = 'both';
+  if (scenario === 'review-set') { served.result.propositions = []; served.review_capability = { is_review_set: true, enabled: true, can_write: true }; }
   let failCompleteness = false, holdCompleteness = null, complete = false;
   await page.route('**/*', async route => {
     const request = route.request(), url = new URL(request.url()), method = request.method();
@@ -36,7 +52,8 @@ async function run(browser, width) {
       return route.fulfill({ status: 404, body: '' });
     }
     if (url.pathname === '/gold/access') return json({ authenticated: true, via: 'local' });
-    if (url.pathname === `/enrich/${job.id}`) return json(job);
+    if (url.pathname === `/enrich/${job.id}`) return json(served);
+    if (url.pathname === `/enrich/${otherJob.id}`) return json(otherJob);
     if (url.pathname.endsWith('/insights-status')) return json({ state: 'not_configured', connected: false, results: {}, propositions: {} });
     if (url.pathname === '/gold/sessions') {
       if (method === 'POST') { creates++; return json(session); }
@@ -103,7 +120,37 @@ async function run(browser, width) {
   }, { type, pointerId, x });
   try {
     await page.goto(`${base}/?job=${job.id}&tab=propositions${scenario === 'pinned-lookup' ? '&gold_session=synthetic-session' : ''}`);
+    if (scenario === 'review-set') {
+      const heading = page.locator('#propositionEmptyHeading');
+      await page.waitForFunction(() => isReviewSet());
+      await page.locator('#tabbtn-propositions').click();
+      await heading.waitFor();
+      assert.match(await heading.innerText(), /No propositions in this review set/);
+      assert.match(await page.locator('#propositionCandidates').innerText(), /review queue on the Annotated Text tab/);
+      assert.equal(await page.locator('#propositionReadOnlyStatus').isVisible(), false);
+      assert.equal(await page.locator('#propositionSessionStatus').isVisible(), false);
+      assert.equal(lookupCalls + creates, 0, 'a review set opens without a gold session');
+      await page.locator('#tabbtn-annotated').click();
+      assert.equal(await page.locator('#reviewQueue').isVisible(), true);
+      assert.deepEqual(errors, []);
+      return;
+    }
     await card.waitFor();
+    if (scenario === 'both-ontologies') {
+      assert.match(await page.locator('#propositionReadOnlyStatus').innerText(), /not available for documents enriched with both ontologies/);
+      assert.equal(await page.locator('#propositionModeToggle').isVisible(), false);
+      await card.focus(); await page.keyboard.press('ArrowRight');
+      assert.equal(await id(), 'prop-1', 'read-only records stay browsable by keyboard');
+      await page.keyboard.press('n');
+      assert.equal(await id(), 'prop-0', 'Next unreviewed works without a session');
+      assert.equal(await card.evaluate(node => node === document.activeElement), true);
+      await page.evaluate(() => { accumulatedPropositions = []; renderPropositionsTab(); });
+      assert.match(await page.locator('#propositionEmptyHeading').innerText(), /No propositions in this document/);
+      assert.doesNotMatch(await page.locator('#propositionCandidates').innerText(), /Enable annotation mode/);
+      assert.equal(lookupCalls + creates, 0);
+      assert.deepEqual(errors, []);
+      return;
+    }
     if (scenario === 'pinned-lookup') {
       const retry = page.getByRole('button', { name: 'Retry session lookup', exact: true });
       await retry.waitFor();
@@ -114,6 +161,21 @@ async function run(browser, width) {
       assert.equal(lookupCalls, 0, 'pinned retry never selects another session');
       assert.equal(creates, 0);
       assert.equal(await card.getAttribute('data-candidate-id'), 'prop-0');
+      // The link's session belongs to its own job, even while the address still names it.
+      await page.evaluate(async other => {
+        setCurrentJobId(other.id); resetPropositionSessionState(); currentJob = other;
+        await ensurePropositionSession(false, { lookupOnly: true });
+      }, { ...otherJob });
+      assert.match(page.url(), /gold_session=synthetic-session/);
+      assert.equal(pinnedCalls, 2, 'another job never reads the pinned session');
+      assert.equal(lookupCalls, 1);
+      // Back and Forward name the session before the address bar does.
+      await page.evaluate(async ({ jobId }) => {
+        history.replaceState(null, '', '/');
+        await loadJobForTransition(new URLSearchParams({ job: jobId, gold_session: 'synthetic-session', tab: 'propositions' }), { keepUrl: true });
+      }, { jobId: job.id });
+      assert.equal(pinnedCalls, 3, 'the session comes from the opened link');
+      assert.equal(await page.evaluate(() => propositionSession.session_id), 'synthetic-session');
       assert.deepEqual(errors, []);
       return;
     }
@@ -262,7 +324,7 @@ async function run(browser, width) {
       await capture('error');
       assert.equal(writes.length, 0, 'invalid edits never send a mutation');
       await page.evaluate(() => { refreshPropositionCompleteness(); });
-      await page.waitForLoadState('networkidle');
+      await settled();
       assert.equal(await error.isVisible(), true);
       await card.locator('[data-field="explicit_unresolved"]').check();
       assert.equal(await error.isVisible(), false);
@@ -273,13 +335,13 @@ async function run(browser, width) {
       await until(() => completenessCalls === 2);
       complete = false; failCompleteness = true;
       await page.evaluate(() => refreshPropositionCompleteness());
-      gate.release(); await page.waitForLoadState('networkidle');
+      gate.release(); await settled();
       assert.match(await page.locator('#propositionCompletenessStatus').innerText(), /Synthetic completeness failure/);
       holdLookup = deferred(); const lookupGate = holdLookup; failLookup = true;
       await page.evaluate(() => { ensurePropositionSession(false, { lookupOnly: true }); });
       await until(() => lookupCalls === 2);
       await page.evaluate(() => { currentJobId = 'other-job'; resetPropositionSessionState(); renderPropositionsTab(); });
-      lookupGate.release(); await page.waitForLoadState('networkidle');
+      lookupGate.release(); await settled();
       assert.doesNotMatch(await page.locator('#propositionSessionStatus').innerText(), /Synthetic lookup failure/);
       assert.doesNotMatch(await page.locator('#propositionCompletenessStatus').innerText(), /Synthetic completeness failure/);
     } else if (scenario === 'states') {
@@ -340,7 +402,7 @@ async function run(browser, width) {
       assert.equal(await card.evaluate(node => node === document.activeElement), true, 'boundary retains focus');
       holdNext = deferred(); const gate = holdNext;
       await page.keyboard.press('a');
-      gate.release(); await saved(); await page.waitForLoadState('networkidle');
+      gate.release(); await saved(); await settled();
       assert.equal(await card.evaluate(node => node === document.activeElement), true, 'background save retains focus');
       const filter = page.locator('#propositionReviewFilter');
       await filter.focus(); await filter.selectOption('all');

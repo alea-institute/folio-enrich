@@ -10,6 +10,14 @@ execution: code
 
 # Annotation UI Polish - Plan
 
+> **Landing note (2026-12-25).** Pull request 78 closed unmerged. This branch replays its source and test
+> changes on a `main` that had gained review sets, the review queue, and overlap ("both ontologies")
+> documents. Three adaptations follow from that: a validation link's session applies only to the job it
+> names, overlap documents never offer annotation, and an imported review set points to its review queue.
+> The plan's screenshot captures went stale with the page, so they are not committed; the
+> `FAST_ANNOTATION_SCREENSHOTS` option regenerates them. Starting-state and campaign-delivery passages
+> below describe October 2026, not this branch.
+
 ## Goal Capsule
 
 - **Objective:** An annotator can move through propositions by keyboard, understand each review and save state, and recover from an empty view or failed request without losing their place or edits.
@@ -105,7 +113,7 @@ No tests, builds, application starts, or browser probes ran during planning. Run
 - KTD5. **Use synthetic acceptance and optional evidence capture.** Extend the existing route-intercepted browser harness and its pytest scenario registration. Add opt-in screenshots to synthetic mode using the existing `FAST_ANNOTATION_SCREENSHOTS` convention, with distinct scenario/viewport/state filenames. Ordinary tests create no committed artifacts; the evidence run writes to the named evidence directory. Governs R7.
 - KTD6. **Use the campaign delivery boundary.** (session-settled: user-directed — chosen over holding expansions for human review: guarded expansions proceed through the campaign gate.) Governs R7, R8.
 - KTD7. **Keep the selected execution model.** (session-settled: user-directed — Astra chosen over the Sol-first ladder: the campaign explicitly fixes the model.) Governs R8.
-- KTD8. **Do not wait for discretionary input.** (session-settled: user-directed — chosen over waiting for Damien through 2026-10-30: the campaign reserves zero time.) Resolve routine implementation choices from evidence; report only essential human dependencies under R8.
+- KTD8. **Do not wait for discretionary input.** (session-settled: user-directed — chosen over waiting for the owner through 2026-10-30: the campaign reserves zero time.) Resolve routine implementation choices from evidence; report only essential human dependencies under R8.
 - KTD9. **Do not expand beyond the assigned item.** (session-settled: user-directed — durable hygiene chosen over speculative features once planned work and worthwhile expansions run out: finish bounded work.) This branch remains limited to `fe-4` under R6, R8.
 
 ### High-Level Technical Design
