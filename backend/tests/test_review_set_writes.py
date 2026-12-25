@@ -241,6 +241,7 @@ async def test_review_set_write_requires_scoped_access(action, enabled, seeded_r
     allowed = await client.request(method, route, json=review_operation(payload), headers={"Origin": "http://test"})
     assert allowed.status_code == (201 if action == "feedback" else 200), allowed.text
     client.cookies.clear()
+    await enrich.post_job_flow.drain()  # A push changes the revision that the export checks.
 
     ordinary = (await seeded_reviews.load(UUID(JOB_ID))).model_copy(update={"id": uuid4(), "review_set": None})
     await seeded_reviews.save(ordinary)
@@ -1341,3 +1342,27 @@ async def test_new_no_op_records_revision_and_replay_preserves_it(seeded_reviews
     assert response.json()["review_export_revision"] == 1
     assert (await client.post(url, json=displayed)).json() == response.json()
     assert await get_layer_tag(client, "properties") == tag
+
+
+async def test_a_queued_push_never_reads_as_interrupted(seeded_reviews, client, monkeypatch):
+    """The save shows "pending" before the push is scheduled, so readers wait for both."""
+    from app.models.job import PostJobState
+
+    job = await seeded_reviews.load(UUID(JOB_ID))
+    job.post_job = PostJobState(push="requested", push_status="failed")
+    await seeded_reviews.save(job)
+    push_result = enrich.insights_client.PushResult(state="not_configured", message="Synthetic push result.")
+    monkeypatch.setattr(enrich.insights_client, "push_record", AsyncMock(return_value=push_result))
+    flow, readers = enrich.post_job_flow, []
+    schedule = flow.schedule_push
+
+    def schedule_later(store, job_id):
+        readers.append(flow.job_lock(job_id).locked())
+        schedule(store, job_id)
+
+    monkeypatch.setattr(flow, "schedule_push", schedule_later)
+    reply = await client.post(f"{JOB_URL}/insights-push", json=review_operation({}))
+    assert reply.status_code == 200, reply.text
+    assert readers == [True]
+    await flow.drain()
+    assert (await seeded_reviews.load(UUID(JOB_ID))).post_job.push_status == "not_configured"

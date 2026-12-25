@@ -24,7 +24,7 @@ from app.pipeline.orchestrator import PipelineOrchestrator
 from app.pipeline.stages.base import PipelineStage
 from app.services import insights_client
 from app.services.post_job import flow
-from app.storage.job_store import JobStore
+from app.storage.job_store import RUNNING_JOBS, JobStore
 from folio_propositions import ActorRef, Disposition, Proposition
 
 from tests.helpers import make_job
@@ -136,7 +136,8 @@ async def settle(store: JobStore, job_id: str) -> dict:
     for _ in range(500):
         job = await store.load(uuid.UUID(job_id))
         if job is not None and job.status in (JobStatus.COMPLETED, JobStatus.FAILED) \
-                and job.post_job is not None and job.post_job.review_status != "pending_job":
+                and job.post_job is not None and job.post_job.review_status != "pending_job" \
+                and job_id not in RUNNING_JOBS:  # It schedules the push after that save.
             break
         await asyncio.sleep(0.01)
     else:  # pragma: no cover - diagnostic

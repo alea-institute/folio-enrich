@@ -144,7 +144,7 @@ async def commit_review_operation(
     store: JobStore, job_id: UUID, operation_id: UUID | None, request: Request, mutate, *, after_commit=None,
 ) -> dict:
     if operation_id is None:
-        job = await store.load(job_id)
+        job = await store.load_to_read(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found")
         authorize_review_operation(job, request)
