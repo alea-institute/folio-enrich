@@ -245,6 +245,23 @@ class PercentageExtractor(EntityExtractor):
         return results
 
 
+# A proper name's words, case-sensitive even inside an IGNORECASE pattern:
+# "Hennepin County", "the Northern District of California", "St. Louis County".
+# Only a linking word lets the name run onto the next line, so a caption's next
+# line (a party, a docket number) stays out.
+_NAME_WORD = r"(?:(?:St|Ste|Mt|Ft)\.[^\S\n]*)?[A-Z][\w'’-]*"
+_PLACE_NAME = (
+    r"(?-i:(?:the\s+)?(?:(?:state|county|city|town|commonwealth)\s+of\s+(?:the\s+)?)?"
+    rf"{_NAME_WORD}"
+    rf"(?:(?:\s+(?:of|for)\s+(?:the\s+)?|[^\S\n]+){_NAME_WORD})*)"
+)
+# States with more than one federal district, as reporters abbreviate them.
+_DISTRICT_STATE = (
+    r"(?:Ala|Ark|Cal|Fla|Ga|Ill|Ind|Iowa|Ky|La(?=\.)|Mich|Miss|Mo|N\.\s?C|N\.\s?Y|"
+    r"Ohio|Okla|Pa|Tenn|Tex|Va|W\.\s?Va|Wash|Wis)(?:\.|\b)"
+)
+
+
 class CourtExtractor(EntityExtractor):
     @property
     def name(self) -> str:
@@ -259,14 +276,15 @@ class CourtExtractor(EntityExtractor):
         return 0.91
 
     _PATTERN = re.compile(
-        r"(?:Supreme Court of (?:the United States|[A-Z][a-z]+(?: [A-Z][a-z]+)*))|"
+        rf"(?:Supreme Court of {_PLACE_NAME})|"
         r"(?:United States (?:District|Circuit|Bankruptcy|Tax) Court)|"
         r"(?:(?:First|Second|Third|Fourth|Fifth|Sixth|Seventh|Eighth|Ninth|Tenth|"
         r"Eleventh|D\.?C\.?) Circuit)|"
-        r"(?:[SNWCE]\.D\.\s*[A-Z][a-z]+\.?)|"  # S.D.N.Y., N.D. Cal.
-        r"(?:Court of (?:Appeals?|Common Pleas|Claims|Chancery)(?:\s+(?:for|of)\s+[\w\s]+)?)|"
+        rf"(?-i:\b[SNWCEM]\.\s?D\.\s*{_DISTRICT_STATE})|"  # S.D.N.Y., N.D. Cal.
+        r"(?:Court of (?:Appeals?|Common Pleas|Claims|Chancery)"
+        rf"(?:\s+(?:for|of)\s+{_PLACE_NAME})?)|"
         r"(?:(?:Superior|District|Circuit|Appellate|Family|Probate|Surrogate(?:'s)?|"
-        r"Municipal|Juvenile|Small Claims) Court(?:\s+(?:of|for)\s+[\w\s]+)?)",
+        rf"Municipal|Juvenile|Small Claims) Court(?:\s+(?:of|for)\s+{_PLACE_NAME})?)",
         re.IGNORECASE,
     )
 
@@ -461,7 +479,14 @@ class CopyrightExtractor(EntityExtractor):
 
     _PATTERN = re.compile(
         r"(?:©|Copyright\s*(?:\(c\)|©)?)\s*\d{4}(?:\s*[-–]\s*\d{4})?"
-        r"(?:\s+[A-Z][\w\s,&.]+)?",
+        # The owner: capitalized words, ending at a sentence's or line's end.
+        r"(?:\s+(?-i:(?:by\s+)?(?:the\s+)?(?!All\s+[Rr]ights)[a-z]?[A-Z][\w&'’-]*"
+        r"(?:(?:\.?,?[^\S\n]+(?:(?:Inc|LLC|LLP|LP|Ltd|Corp|Co|Company)\b)"
+        # "Smith, Jones & Co.": a comma continues a name only on the way to an "&".
+        r"|,[^\S\n]+(?=(?:[A-Z][\w'’-]*,?[^\S\n]+){1,6}&)[A-Z][\w'’-]*"
+        r"|(?<=\b[A-Z])\.[^\S\n]*[A-Z][\w'’-]*"
+        r"|[^\S\n]+(?:(?:of|and|the|for|&)[^\S\n]+)*(?!All\s+[Rr]ights)[A-Z][\w&'’-]*)"
+        r")*(?:(?<=Inc)\.|(?<=Ltd)\.|(?<=Corp)\.|(?<=Co)\.)?))?",
         re.IGNORECASE,
     )
 
