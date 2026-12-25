@@ -469,6 +469,12 @@ class PropositionExtractor:
         tokens = sorted(root.subtree, key=lambda item: item.i)
         start = tokens[0].idx
         end = tokens[-1].idx + len(tokens[-1].text)
+        # The parser hangs the "and" before the sentence's next clause on this one.
+        # Ask the parse, because "may do so" and "not paid yet" end with an adverb.
+        while tokens and (tokens[-1].dep_ == "cc" or tokens[-1].text in {",", ";"}):
+            tokens.pop()
+        if tokens:
+            end = tokens[-1].idx + len(tokens[-1].text)
         return PropositionExtractor._trim_span(text, start, end)
 
     @staticmethod
