@@ -3196,6 +3196,8 @@
   }
 
   .modal-overlay.visible { display: flex; }
+  /* The dialog itself takes focus on opening; its border already marks it. */
+  .modal:focus, .graph-modal-overlay:focus { outline: none; }
 
   .modal {
     background: var(--modal-bg);
@@ -4505,9 +4507,9 @@
 
 <!-- Ollama Setup Wizard Modal -->
 <div class="modal-overlay" id="ollamaWizardModal">
-  <div class="modal" style="max-width:480px">
+  <div role="dialog" aria-modal="true" aria-labelledby="ollamaWizardModalTitle" tabindex="-1" class="modal" style="max-width:480px">
     <div class="settings-header">
-      <h3>Set Up Local LLM</h3>
+      <h3 id="ollamaWizardModalTitle">Set Up Local LLM</h3>
       <div class="settings-header-actions">
         <button class="btn-cancel" onclick="closeOllamaWizard()">Close</button>
       </div>
@@ -4549,9 +4551,9 @@
 
 <!-- Settings Modal -->
 <div class="modal-overlay" id="settingsModal">
-  <div class="modal" style="max-width:560px">
+  <div role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle" tabindex="-1" class="modal" style="max-width:560px">
     <div class="settings-header">
-      <h3>Settings</h3>
+      <h3 id="settingsModalTitle">Settings</h3>
       <div class="settings-header-actions">
         <button class="btn-cancel" onclick="closeSettings()">Cancel</button>
         <button class="btn-save" onclick="saveSettings()">Save &amp; Close</button>
@@ -4607,9 +4609,9 @@
 
 <!-- FOLIO Ontology Modal -->
 <div class="modal-overlay" id="folioModal">
-  <div class="modal" style="max-width:520px">
+  <div role="dialog" aria-modal="true" aria-labelledby="folioModalTitle" tabindex="-1" class="modal" style="max-width:520px">
     <div class="settings-header">
-      <h3>FOLIO Ontology</h3>
+      <h3 id="folioModalTitle">FOLIO Ontology</h3>
       <div class="settings-header-actions">
         <button class="btn-cancel" onclick="closeFolioModal()">&times;</button>
       </div>
@@ -4680,8 +4682,8 @@
 
 <!-- Synthetic Document Generator Modal -->
 <div class="modal-overlay" id="syntheticModal">
-  <div class="modal" style="max-width:600px">
-    <h3>Generate Synthetic Legal Document</h3>
+  <div role="dialog" aria-modal="true" aria-labelledby="syntheticModalTitle" tabindex="-1" class="modal" style="max-width:600px">
+    <h3 id="syntheticModalTitle">Generate Synthetic Legal Document</h3>
     <p style="font-size:12px;color:var(--text-dim);margin-bottom:16px">Select a document type to generate a realistic legal document for testing.</p>
     <div class="doc-type-tree" id="docTypeTree"></div>
     <div style="margin-top:16px">
@@ -4715,7 +4717,7 @@
 
 <!-- Cascade Promote Modal -->
 <div class="modal-overlay" id="cascadeModal">
-  <div class="modal" style="max-width:600px">
+  <div role="dialog" aria-modal="true" aria-labelledby="cascadeTitle" tabindex="-1" class="modal" style="max-width:600px">
     <h3 id="cascadeTitle">Update related annotations</h3>
     <p id="cascadeDesc" style="font-size:12px;color:var(--text-dim);margin-bottom:12px"></p>
     <label class="cascade-select-all">
@@ -4730,7 +4732,7 @@
 </div>
 
 <!-- Entity Graph Modal -->
-<div class="graph-modal-overlay" id="graphModal">
+<div role="dialog" aria-modal="true" aria-labelledby="graphModalTitle" tabindex="-1" class="graph-modal-overlay" id="graphModal">
   <div class="graph-modal-header">
     <h3 id="graphModalTitle">Entity Graph</h3>
     <span class="graph-stats" id="graphStats"></span>
@@ -16932,6 +16934,39 @@ document.querySelectorAll('.modal-overlay').forEach(overlay => {
     if (overlay.id === 'cascadeModal') closeCascadeModal();  // also stops its Enter key
     else overlay.classList.remove('visible');
   });
+});
+
+// Each dialog takes focus when it opens, keeps Tab inside, and gives focus back when it closes.
+// Several routes open and close them, so watch the class they all set.
+const dialogOverlays = [...document.querySelectorAll('.modal-overlay, .graph-modal-overlay')];
+const openDialogs = [];  // topmost last: { overlay, opener }
+const dialogWatcher = new MutationObserver(records => {
+  for (const { target: overlay } of records) {
+    const at = openDialogs.findIndex(dialog => dialog.overlay === overlay);
+    const open = overlay.classList.contains('visible');
+    if (open && at < 0) {
+      openDialogs.push({ overlay, opener: document.activeElement });
+      (overlay.matches('[role="dialog"]') ? overlay : overlay.querySelector('[role="dialog"]')).focus({ preventScroll: true });
+    } else if (!open && at >= 0) {
+      const [{ opener }] = openDialogs.splice(at, 1);
+      const focused = document.activeElement;
+      if (focused === document.body || overlay.contains(focused)) opener?.focus({ preventScroll: true });
+    }
+  }
+});
+for (const overlay of dialogOverlays) dialogWatcher.observe(overlay, { attributes: true, attributeFilter: ['class'] });
+document.addEventListener('keydown', event => {
+  const overlay = openDialogs.at(-1)?.overlay;
+  if (event.key !== 'Tab' || !overlay || document.querySelector('dialog[open]')) return;
+  const stops = [...overlay.querySelectorAll('button, a[href], input, select, textarea, summary, [tabindex="0"]')]
+    .filter(element => !element.disabled && element.getClientRects().length);
+  const [first, last] = [stops[0], stops.at(-1)];
+  const focused = document.activeElement;
+  const inside = overlay.contains(focused) && stops.includes(focused);
+  if (event.shiftKey ? !inside || focused === first : !inside || focused === last) {
+    event.preventDefault();
+    (event.shiftKey ? last : first)?.focus();
+  }
 });
 
 // Activate focused concept tags with the keyboard, matching their click behavior.
