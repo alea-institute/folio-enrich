@@ -68,4 +68,55 @@ async function failedExpansionCanBeRetried(browser) {
   assert.match(await stats.textContent(), /3 nodes/);
 }
 
-run({ newestGraphStays, failedDescendantsKeepTheButton, failedExpansionCanBeRetried });
+async function doubleClickMovesToThatConcept(browser) {
+  const slow = gate();
+  const { page, errors, title, nodes } = await openGraphs(browser, async url => {
+    if (url.includes('descendants_depth=1')) { await slow.opened; return { json: graph('Contract', 'Sublease', 'License') }; }
+    return { json: url.includes('Contract') ? graph('Contract', 'Deed') : graph('Lease', 'Contract') };
+  });
+  await page.evaluate(() => { void openGraphModal('https://example.org/Lease'); });
+  await nodes.getByText('Contract').dblclick();
+  await nodes.getByText('Deed').waitFor();
+  slow.open();
+  await page.waitForTimeout(300);
+  assert.equal(await title.textContent(), 'Entity Graph: Contract');
+  assert.deepEqual(await nodes.allTextContents(), ['Contract', 'Deed']);
+  assert.deepEqual(errors, []);
+}
+
+// Expanding a concept redraws the graph, and the concept moves away from the pointer.
+async function doubleClickAcrossARedraw(browser, duringSecondClick) {
+  const slow = gate();
+  const children = Array.from({ length: 30 }, (_, i) => `Child ${i}`);
+  const { page, errors, title, nodes } = await openGraphs(browser, async url => {
+    if (url.includes('descendants_depth=1')) { await slow.opened; return { json: graph('Contract', ...children) }; }
+    return { json: url.includes('Contract') ? graph('Contract', 'Deed') : graph('Lease', 'Contract') };
+  });
+  await page.evaluate(() => { void openGraphModal('https://example.org/Lease'); });
+  await nodes.getByText('Contract').waitFor();
+  await page.waitForTimeout(450);  // The graph slides into place.
+  const box = await nodes.getByText('Contract').boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down({ clickCount: 1 });
+  await page.mouse.up({ clickCount: 1 });
+  if (duringSecondClick) await page.mouse.down({ clickCount: 2 });
+  slow.open();
+  if (duringSecondClick) await page.waitForTimeout(300);
+  else {
+    await nodes.getByText('Child 29').waitFor();
+    await page.mouse.down({ clickCount: 2 });
+  }
+  await page.mouse.up({ clickCount: 2 });
+  await nodes.getByText('Deed').waitFor();
+  assert.equal(await title.textContent(), 'Entity Graph: Contract');
+  assert.deepEqual(await nodes.allTextContents(), ['Contract', 'Deed']);
+  assert.deepEqual(errors, []);
+}
+
+const aRedrawBetweenTheClicks = browser => doubleClickAcrossARedraw(browser, false);
+const aRedrawDuringTheSecondClick = browser => doubleClickAcrossARedraw(browser, true);
+
+run({
+  newestGraphStays, failedDescendantsKeepTheButton, failedExpansionCanBeRetried, doubleClickMovesToThatConcept,
+  aRedrawBetweenTheClicks, aRedrawDuringTheSecondClick,
+});

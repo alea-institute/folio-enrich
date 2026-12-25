@@ -41,7 +41,7 @@ async function layerButtonsWork(browser) {
 
 async function everyMarkOpensItsPopover(browser) {
   const { page, errors, press } = await openJob(browser);
-  for (const [name, text] of [['Ada Lovelace, individual', 'Ada Lovelace'], ['paid by, property', 'paid by']]) {
+  for (const [name, text] of [['Ada Lovelace, individual', 'Ada Lovelace'], ['pays: paid by, property', 'paid by']]) {
     await press(page.getByRole('button', { name }));
     await page.locator('#tooltip.visible').getByText(text).first().waitFor();
     await page.keyboard.press('Escape');
