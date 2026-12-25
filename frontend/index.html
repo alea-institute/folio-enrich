@@ -1339,6 +1339,11 @@
     .graph-modal-legend { flex-wrap: wrap; gap: 6px 14px; padding: 8px 12px; }
   }
   .graph-legend-item { display: flex; align-items: center; gap: 6px; }
+  .graph-touch-hint { display: none; }
+  @media (pointer: coarse) {
+    .graph-mouse-hint { display: none; }
+    .graph-touch-hint { display: inline; }
+  }
   .graph-legend-line {
     width: 20px; height: 2px; display: inline-block;
   }
@@ -4763,7 +4768,7 @@
     <div class="graph-legend-item"><span style="display:inline-block;width:12px;height:12px;border-radius:50%;border:3px solid var(--accent);background:var(--bg)"></span> Focus</div>
     <div class="graph-legend-item"><span style="display:inline-block;width:12px;height:12px;border-radius:50%;border:3px solid var(--red);background:var(--bg)"></span> Ultimate Ancestor</div>
     <div class="graph-legend-item"><span style="display:inline-block;width:12px;height:12px;border-radius:50%;border:3px solid #6b7280;background:var(--bg)"></span> Ancillary Ancestor</div>
-    <div class="graph-legend-item" style="margin-left:auto;color:var(--text-dim)">Click to expand &bull; Double-click to navigate &bull; Scroll to zoom &bull; Drag to pan</div>
+    <div class="graph-legend-item" style="margin-left:auto;color:var(--text-dim)"><span class="graph-mouse-hint">Click to expand &bull; Double-click to navigate &bull; Scroll to zoom &bull; Drag to pan</span><span class="graph-touch-hint">Tap to expand &bull; Double-tap to navigate &bull; Pinch to zoom &bull; Drag to pan</span></div>
   </div>
 </div>
 
