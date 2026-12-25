@@ -16335,8 +16335,31 @@ function exportFormat(format, ext) {
   const inclDismissed = document.getElementById('exportIncludeDismissed')?.checked ? '&include_dismissed=true' : '';
   // Name formats that share a file extension.
   const suffix = ext === `.${format}` ? '' : `-${format}`;
-  return downloadExport(`${API}/enrich/${currentJobId}/export?format=${format}${inclDismissed}`,
+  const download = () => downloadExport(`${API}/enrich/${currentJobId}/export?format=${format}${inclDismissed}`,
     `folio-enrich-${currentJobId.slice(0,8)}${suffix}${ext}`);
+  // A review set's export shows its own progress and Cancel button.
+  return isReviewSet() ? download() : showExportProgress(format, ext, download);
+}
+
+// Formats the server is still preparing. A second click would download a second copy.
+const _exporting = new Set();
+
+async function showExportProgress(format, ext, download) {
+  if (_exporting.has(format)) return;
+  _exporting.add(format);
+  const button = document.querySelector(`.export-btn[onclick^="exportFormat('${format}',"]`);
+  const hint = button?.querySelector('.ext');
+  button?.setAttribute('aria-busy', 'true');
+  // Most files arrive at once, and a label that flashes would only distract.
+  const slow = setTimeout(() => { if (hint) hint.textContent = 'Preparing…'; }, 400);
+  try {
+    await download();
+  } finally {
+    clearTimeout(slow);
+    _exporting.delete(format);
+    button?.removeAttribute('aria-busy');
+    if (hint) hint.textContent = ext;
+  }
 }
 
 const REVIEW_EXPORT_TIMEOUT_MS = 30000;
