@@ -229,12 +229,13 @@ class PercentageExtractor(EntityExtractor):
 # line (a party, a docket number) stays out.
 _NAME_WORD = r"(?:(?:St|Ste|Mt|Ft)\.[^\S\n]*)?[A-Z][\w'’-]*"
 _PLACE_NAME = (
-    rf"(?-i:(?:the\s+)?{_NAME_WORD}"
+    r"(?-i:(?:the\s+)?(?:(?:state|county|city|town|commonwealth)\s+of\s+(?:the\s+)?)?"
+    rf"{_NAME_WORD}"
     rf"(?:(?:\s+(?:of|for)\s+(?:the\s+)?|[^\S\n]+){_NAME_WORD})*)"
 )
 # States with more than one federal district, as reporters abbreviate them.
 _DISTRICT_STATE = (
-    r"(?:Ala|Ark|Cal|Fla|Ga|Ill|Ind|Iowa|Ky|La|Mich|Miss|Mo|N\.\s?C|N\.\s?Y|"
+    r"(?:Ala|Ark|Cal|Fla|Ga|Ill|Ind|Iowa|Ky|La(?=\.)|Mich|Miss|Mo|N\.\s?C|N\.\s?Y|"
     r"Ohio|Okla|Pa|Tenn|Tex|Va|W\.\s?Va|Wash|Wis)(?:\.|\b)"
 )
 
@@ -457,8 +458,10 @@ class CopyrightExtractor(EntityExtractor):
     _PATTERN = re.compile(
         r"(?:©|Copyright\s*(?:\(c\)|©)?)\s*\d{4}(?:\s*[-–]\s*\d{4})?"
         # The owner: capitalized words, ending at a sentence's or line's end.
-        r"(?:\s+(?-i:(?:by\s+)?(?!All\s+[Rr]ights)[A-Z][\w&'’-]*"
+        r"(?:\s+(?-i:(?:by\s+)?(?:the\s+)?(?!All\s+[Rr]ights)[a-z]?[A-Z][\w&'’-]*"
         r"(?:(?:\.?,?[^\S\n]+(?:(?:Inc|LLC|LLP|LP|Ltd|Corp|Co|Company)\b)"
+        # "Smith, Jones & Co.": a comma continues a name only on the way to an "&".
+        r"|,[^\S\n]+(?=(?:[A-Z][\w'’-]*,?[^\S\n]+){1,6}&)[A-Z][\w'’-]*"
         r"|(?<=\b[A-Z])\.[^\S\n]*[A-Z][\w'’-]*"
         r"|[^\S\n]+(?:(?:of|and|the|for|&)[^\S\n]+)*(?!All\s+[Rr]ights)[A-Z][\w&'’-]*)"
         r")*(?:(?<=Inc)\.|(?<=Ltd)\.|(?<=Corp)\.|(?<=Co)\.)?))?",
