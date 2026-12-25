@@ -25,9 +25,17 @@ _LIGATURES = str.maketrans({
     "\ufb05": "st", "\ufb06": "st",
 })
 
+# Codes 80-9F are controls in Unicode and quotation marks, dashes, and "€" in
+# Windows-1252. Text labeled Latin-1 almost always means the latter, as the HTML
+# standard also assumes. 85 stays a line break, which Unicode text does use.
+_WINDOWS_1252 = str.maketrans({
+    code: bytes([code]).decode("cp1252", "replace").replace("\ufffd", " ")
+    for code in range(0x80, 0xA0) if code != 0x85
+})
+
 
 def normalize_whitespace(text: str) -> str:
-    text = _INVISIBLE_CHARS.sub("", text).translate(_LIGATURES)
+    text = _INVISIBLE_CHARS.sub("", text).translate(_LIGATURES).translate(_WINDOWS_1252)
     text = _CONTROL_CHARS.sub(" ", text)
     # Collapse runs of whitespace (except newlines) to single space
     text = re.sub(r"[^\S\n]+", " ", text)
