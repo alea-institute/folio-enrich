@@ -10,6 +10,7 @@ import tempfile
 from _thread import LockType
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
@@ -122,6 +123,18 @@ def _job_header(path: Path) -> tuple[str, str | None]:
     return status, updated
 
 
+@dataclass(eq=False)
+class JobSnapshot:
+    """A parsed job file, shared between readers. Do not change its job."""
+
+    stamp: tuple[int, int, int]
+    job: Job
+
+
+# Held weakly, so a snapshot lives only while a stream is watching the job.
+_SNAPSHOTS: WeakValueDictionary[Path, JobSnapshot] = WeakValueDictionary()
+
+
 class ReviewOperationMismatch(Exception):
     """An operation receipt cannot be replayed for this request."""
 
@@ -172,6 +185,27 @@ class JobStore:
 
     async def load(self, job_id: UUID) -> Job | None:
         return self._read_job(self._job_path(job_id))
+
+    async def load_snapshot(self, job_id: UUID) -> JobSnapshot | None:
+        """Return the current job for reading only.
+
+        Callers get the same object until the file changes. Every save replaces
+        the file, so its stamp shows a change without a parse.
+        """
+        path = self._job_path(job_id)
+        try:
+            st = path.stat()
+        except FileNotFoundError:
+            return None
+        stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+        snapshot = _SNAPSHOTS.get(path)
+        if snapshot is None or snapshot.stamp != stamp:
+            job = self._read_job(path)
+            if job is None:
+                return None
+            snapshot = JobSnapshot(stamp, job)
+            _SNAPSHOTS[path] = snapshot
+        return snapshot
 
     async def update(self, job_id: UUID, mutate: Callable[[Job], bool]) -> Job | None:
         """Read and update the current job under the same lock as save."""
