@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
+from pathlib import Path
 
 import pytest
 
 from app.api.routes import enrich, export
 from app.models.annotation import Annotation, Span
 from app.models.job import Job, JobResult, JobStatus
+from app.storage import job_store
 from app.storage.job_store import JobStore
 
 
@@ -69,3 +72,33 @@ async def test_missing_job_is_still_not_found(client, job):
     missing = "00000000-0000-4000-8000-000000000000"
     for path in ("", "/stream", "/export", "/annotations/kept/lineage"):
         assert (await client.get(f"/enrich/{missing}{path}")).status_code == 404
+
+
+@pytest.mark.parametrize("read", ["load_to_read", "load_snapshot"])
+async def test_a_save_waits_for_a_read_on_windows(job, monkeypatch, read):
+    """Windows refuses to replace a file while another thread has it open."""
+    monkeypatch.setattr(job_store, "fcntl", None)
+    store = enrich._job_store
+    reading, release, still_open = threading.Event(), threading.Event(), []
+    read_text, replace = Path.read_text, Path.replace
+
+    def slow_read(path, *args, **kwargs):
+        reading.set()
+        release.wait(10)
+        text = read_text(path, *args, **kwargs)
+        reading.clear()
+        return text
+
+    def checked_replace(path, target):
+        still_open.append(reading.is_set())
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "read_text", slow_read)
+    monkeypatch.setattr(Path, "replace", checked_replace)
+    loading = asyncio.create_task(getattr(store, read)(job.id))
+    assert await asyncio.to_thread(reading.wait, 10)
+    saving = asyncio.create_task(asyncio.to_thread(lambda: asyncio.run(store.save(job))))
+    await asyncio.sleep(0.2)
+    release.set()
+    await asyncio.gather(loading, saving)
+    assert still_open == [False]
