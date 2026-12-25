@@ -1325,6 +1325,12 @@
     background: var(--surface); border-top: 1px solid var(--border);
     font-size: 11px; color: var(--text-dim); flex-shrink: 0;
   }
+  @media (max-width:760px) {
+    .graph-modal-header { flex-wrap: wrap; gap: 8px; padding: 10px 12px; }
+    .graph-modal-header h3 { flex: 1 0 100%; overflow-wrap: anywhere; }
+    .graph-modal-header .graph-stats { flex: 1 0 100%; }
+    .graph-modal-legend { flex-wrap: wrap; gap: 6px 14px; padding: 8px 12px; }
+  }
   .graph-legend-item { display: flex; align-items: center; gap: 6px; }
   .graph-legend-line {
     width: 20px; height: 2px; display: inline-block;
