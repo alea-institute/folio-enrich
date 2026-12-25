@@ -87,3 +87,66 @@ def test_three_kinds_at_once():
         "https://x/Deposit": "Security deposit", "https://x/Cover": "covers a breach",
         "name": "The Security deposit covers a", "https://x/covers": "deposit covers",
     }
+
+
+class _Beside(HTMLParser):
+    """The small links and notes after the words, each with the text that comes before it."""
+
+    def __init__(self, job):
+        super().__init__(convert_charrefs=True)
+        self.text = ""
+        self.found: list[tuple[str, str | None, str]] = []
+        self.links = 0
+        out = HTMLExporter().export(job)
+        self.styled = ".folio-also::after" in out
+        self.feed(out[out.index("<pre"):out.index("</pre>")])
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        self.links += tag == "a"
+        assert self.links <= 1, "a link inside a link"
+        if attrs.get("class") == "folio-also":
+            assert attrs["aria-label"] == attrs["title"]
+            self.found.append((self.text, attrs.get("href"), attrs["title"]))
+
+    def handle_endtag(self, tag):
+        self.links -= tag == "a"
+
+    def handle_data(self, data):
+        self.text += data
+
+
+def test_two_tags_on_the_same_words_both_keep_link_and_tooltip():
+    job = make_job(text=TEXT, annotations=[_tag("contract", "Contract"), _tag("contract", "Agreement")])
+    beside = _Beside(job)
+    assert beside.found == [
+        ("The Security deposit covers a breach of contract", "https://x/Agreement/html", "Agreement - No definition")]
+    assert beside.text == TEXT and beside.styled
+    assert _Reader(job).links == {"https://x/Contract/html": "contract"}
+
+
+def test_every_kind_on_the_same_words_keeps_its_tooltip():
+    prop = PropertyAnnotation(property_text="Tenant", folio_iri="https://x/has", folio_label="has", span=_span("Tenant"))
+    beside = _Beside(make_job(
+        text=TEXT, annotations=[_tag("Tenant", "Tenant"), _tag("Tenant", "Lessee", iri=False)],
+        individuals=[_name("Tenant")], properties=[prop]))
+    assert [(href, title) for _, href, title in beside.found] == [
+        (None, "Lessee - No definition"), (None, "Tenant (named_entity)"), (None, "has — OWL ObjectProperty")]
+    assert beside.text == TEXT
+
+
+def test_a_tag_that_smaller_ones_fill_ends_inside_a_wider_link():
+    beside = _Beside(make_job(text=TEXT, annotations=[
+        _tag("covers a breach of contract", "Wide"), _tag("breach of", "Filled"), _tag("breach", "Left"),
+        _tag("of", "Right")]))
+    assert [(text[-6:], href) for text, href, _ in beside.found] == [("ach of", "https://x/Filled/html")]
+    assert beside.text == TEXT
+
+
+@pytest.mark.parametrize("annotations", [
+    [("breach of contract", "Breach"), ("contract", "Contract")],
+    [("contract", "Contract"), ("contract", "Contract")],
+], ids=["nested", "the-same-tag-twice"])
+def test_nothing_is_added_when_every_tag_can_be_reached(annotations):
+    beside = _Beside(make_job(text=TEXT, annotations=[_tag(*item) for item in annotations]))
+    assert beside.found == [] and not beside.styled

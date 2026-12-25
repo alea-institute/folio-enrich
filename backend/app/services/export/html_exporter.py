@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import json
 from collections import defaultdict
+from collections.abc import Iterable
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
@@ -18,6 +19,13 @@ def _esc(value: str) -> str:
     return html.escape(strip_xml_illegal(value))
 
 
+# Added only when a mark needs it.
+_ALSO_CSS = """\
+.folio-also { padding: 0 3px; color: #1a4f8a; font-size: 0.75em; vertical-align: super; line-height: 1; text-decoration: none; cursor: pointer; }
+.folio-also::after { content: "+"; }
+"""
+
+
 class _Mark(NamedTuple):
     """One highlight: the characters it covers and the tags that show it."""
 
@@ -26,6 +34,7 @@ class _Mark(NamedTuple):
     seq: int
     open_tag: str
     link: str
+    tooltip: str
 
 
 def _weave(chars: list[str], marks: list[_Mark]) -> str:
@@ -35,6 +44,8 @@ def _weave(chars: list[str], marks: list[_Mark]) -> str:
     allows neither crossed tags nor a link inside a link, and a browser "repairs"
     both by moving a highlight to other words. So a highlight that would cross
     another is split where the other ends, and text links to its innermost tag.
+    A tag that is innermost nowhere, as when two cover the same words, could be
+    neither read nor followed, so a small link of its own comes after its words.
     """
     starts: dict[int, list[_Mark]] = defaultdict(list)
     ends: set[int] = set()
@@ -43,6 +54,7 @@ def _weave(chars: list[str], marks: list[_Mark]) -> str:
             starts[mark.start].append(mark)
             ends.add(mark.end)
 
+    covered = _covered(chars, starts, ends)
     parts: list[str] = []
     active: list[_Mark] = []  # from the outermost to the innermost
     shown: list[tuple[int, str]] = []  # the open tags, each with its mark's number
@@ -50,9 +62,14 @@ def _weave(chars: list[str], marks: list[_Mark]) -> str:
     for offset in sorted({*starts, *ends}):
         parts.extend(chars[done:offset])
         done = offset
+        if offset in covered:
+            # A link cannot hold another, so any link around this place stops here.
+            keep = next((i for i, (_, tag) in enumerate(shown) if tag.startswith("<a ")), len(shown))
+            parts.extend(_closing(shown[keep:]))
+            shown = shown[:keep]
+            parts.extend(map(_beside, covered[offset]))
         active = [mark for mark in active if mark.end > offset]
-        # The longest goes outermost. Of two equal spans, a later one wraps an earlier.
-        active += sorted(starts.get(offset, ()), key=lambda mark: (-mark.end, -mark.seq))
+        active += _outermost_first(starts.get(offset, ()))
 
         linked = next((mark for mark in reversed(active) if mark.link), None)
         tags = [
@@ -62,11 +79,48 @@ def _weave(chars: list[str], marks: list[_Mark]) -> str:
         same = 0
         while same < min(len(tags), len(shown)) and tags[same] == shown[same]:
             same += 1
-        parts.extend("</a>" if tag.startswith("<a ") else "</span>" for _, tag in reversed(shown[same:]))
+        parts.extend(_closing(shown[same:]))
         parts.extend(tag for _, tag in tags[same:])
         shown = tags
     parts.extend(chars[done:])
     return "".join(parts)
+
+
+def _outermost_first(marks: Iterable[_Mark]) -> list[_Mark]:
+    """The longest goes outermost. Of two equal spans, a later one wraps an earlier."""
+    return sorted(marks, key=lambda mark: (-mark.end, -mark.seq))
+
+
+def _closing(shown: list[tuple[int, str]]) -> list[str]:
+    return ["</a>" if tag.startswith("<a ") else "</span>" for _, tag in reversed(shown)]
+
+
+def _covered(chars: list[str], starts: dict[int, list[_Mark]], ends: set[int]) -> dict[int, list[_Mark]]:
+    """The marks that others cover, but for spaces, by the place where their words end."""
+    active: list[_Mark] = []
+    innermost: set[int] = set()
+    offsets = sorted({*starts, *ends})
+    for offset, end in zip(offsets, offsets[1:]):
+        active = [mark for mark in active if mark.end > offset] + _outermost_first(starts.get(offset, ()))
+        if active and any(not char.isspace() for char in chars[offset:end]):
+            innermost.add(active[-1].seq)
+    every = sorted((mark for marks in starts.values() for mark in marks), key=lambda mark: mark.seq)
+    told = {(mark.start, mark.end, mark.link, mark.tooltip) for mark in every if mark.seq in innermost}
+    covered: dict[int, list[_Mark]] = defaultdict(list)
+    for mark in every:
+        key = (mark.start, mark.end, mark.link, mark.tooltip)
+        if key not in told:
+            told.add(key)
+            covered[mark.end].append(mark)
+    return dict(covered)
+
+
+def _beside(mark: _Mark) -> str:
+    """A link or note for a covered mark. CSS draws its sign, so the document's text stays as it is."""
+    label = f'aria-label="{mark.tooltip}"'
+    if mark.link:
+        return f"{mark.link[:-1]} {label}></a>".replace('class="folio-link"', 'class="folio-also"')
+    return f'<span class="folio-also" role="img" title="{mark.tooltip}" {label}></span>'
 
 
 class HTMLExporter(ExporterBase):
@@ -91,8 +145,8 @@ class HTMLExporter(ExporterBase):
         chars = [_esc(c) for c in full_text]
         marks: list[_Mark] = []
 
-        def add_mark(start: int, end: int, open_tag: str, link: str = "") -> None:
-            marks.append(_Mark(max(0, start), min(end, n), len(marks), open_tag, link))
+        def add_mark(start: int, end: int, open_tag: str, tooltip: str, link: str = "") -> None:
+            marks.append(_Mark(max(0, start), min(end, n), len(marks), open_tag, link, tooltip))
 
         for ann in job.result.annotations:
             if not ann.concepts:
@@ -143,7 +197,7 @@ class HTMLExporter(ExporterBase):
             else:
                 open_tag += f' title="{tooltip}">'
 
-            add_mark(ann.span.start, ann.span.end, open_tag, link)
+            add_mark(ann.span.start, ann.span.end, open_tag, tooltip, link)
 
         # Individual spans (top border style)
         for ind in job.result.individuals:
@@ -160,7 +214,7 @@ class HTMLExporter(ExporterBase):
                 f'data-individual-type="{_esc(ind.individual_type)}" '
                 f'title="{tooltip}">'
             )
-            add_mark(ind.span.start, ind.span.end, open_tag)
+            add_mark(ind.span.start, ind.span.end, open_tag, tooltip)
 
         # Property spans (purple wavy underline)
         for prop in job.result.properties:
@@ -174,9 +228,10 @@ class HTMLExporter(ExporterBase):
                 f'data-iri="{_esc(prop.folio_iri or "#")}" '
                 f'title="{tooltip}">'
             )
-            add_mark(prop.span.start, prop.span.end, open_tag)
+            add_mark(prop.span.start, prop.span.end, open_tag, tooltip)
 
         body = _weave(chars, marks)
+        also_css = _ALSO_CSS if 'class="folio-also"' in body else ""
 
         # Build triples table HTML
         triples_html = ""
@@ -222,7 +277,7 @@ class HTMLExporter(ExporterBase):
 .folio-property {{ text-decoration: underline wavy #9C27B0; cursor: pointer; }}
 .folio-property:hover {{ background-color: rgba(156,39,176,0.15); }}
 .folio-link {{ color: inherit; text-decoration: none; }}
-body {{ font-family: 'Georgia', serif; line-height: 1.6; max-width: 800px; margin: 40px auto; padding: 0 20px; }}
+{also_css}body {{ font-family: 'Georgia', serif; line-height: 1.6; max-width: 800px; margin: 40px auto; padding: 0 20px; }}
 </style>
 </head>
 <body>
