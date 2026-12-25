@@ -5,6 +5,7 @@ import re
 
 from app.models.document import DocumentInput, TextElement
 from app.services.ingestion.base import IngestorBase
+from app.services.ingestion.line_numbers import strip_line_numbers
 from app.services.ingestion.pdf_notes import NOTES_START, Piece, set_notes_apart
 
 logger = logging.getLogger(__name__)
@@ -66,6 +67,11 @@ def _pages_in_step(offsets: dict[int, set[int]], page: int, offset: int) -> int:
             count += 1
             neighbor += step
     return count
+
+
+def join_text_pages(pages: list[str]) -> str:
+    """Join the pages of a text file as a PDF's, without the numbers and headers that cut a sentence."""
+    return _join_pages(_strip_page_furniture(list(enumerate(pages, start=1))))
 
 
 def _strip_page_furniture(pages: list[tuple[int, str]]) -> list[tuple[int, str]]:
@@ -318,7 +324,7 @@ class PDFIngestor(IngestorBase):
             # Without every piece, the page's own text is the better answer.
             whole = "".join(piece.text for piece in drawn) == text
             pieces.append(drawn if whole else [Piece(text, 0.0, 0.0)])
-        return list(enumerate(set_notes_apart(pieces), start=1))
+        return list(enumerate(strip_line_numbers(set_notes_apart(pieces)), start=1))
 
     def _scanned_pages(self, doc: DocumentInput, empty: list[int], short: list[int]) -> tuple[list[int], list[int]]:
         """The *empty* pages that hold an image, and the *short* ones that a scan fills."""
