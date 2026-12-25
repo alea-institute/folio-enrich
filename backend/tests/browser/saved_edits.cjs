@@ -187,6 +187,19 @@ async function removedTagKeepsItsNoteAfterReload(browser) {
   assert.deepEqual(errors, []);
 }
 
+// The note is the reader's. The reason is the app's, so it is not shown as a quote.
+async function insightsTellsNoteFromReason(browser) {
+  const stub = server();
+  const entry = { id: 'fb', rating: 'dismissed', comment: 'Wrong court', removal_reason: 'Removed as false positive', annotation_text: 'court', folio_label: 'Court', lineage: [] };
+  const { page, errors } = await openApp(browser, call => !call.path.startsWith('/feedback/insights') ? stub.api(call) : { json: {
+    total_feedback: 1, thumbs_up: 0, thumbs_down: 0, total_dismissed: 1, by_stage: {}, most_downvoted_concepts: [], most_dismissed_concepts: [], recent_feedback: [entry],
+  } }, { query: `?job=${JOB}` });
+  await page.locator('#tabbtn-insights').click();
+  await page.locator('#tab-insights').getByText('Removed as false positive', { exact: true }).waitFor();
+  assert.deepEqual(await page.locator('#tab-insights .insights-comment').allTextContents(), ['Wrong court']);
+  assert.deepEqual(errors, []);
+}
+
 async function lateFailureLeavesNewJobAlone(browser) {
   let release;
   const gate = new Promise(resolve => { release = resolve; });
@@ -243,7 +256,7 @@ async function removalSurvivesRefetch(browser) {
 }
 
 run({
-  removedTagKeepsItsNoteAfterReload,
+  removedTagKeepsItsNoteAfterReload, insightsTellsNoteFromReason,
   undoKeepsRatingAndNote, removalSurvivesRefetch,
   removedTagSurvivesReload, swapSurvivesNextEditAndReload, ratingAndNoteSurviveReload,
   failedEditsSaySo, failedNoteIsRetried, unratedNoteAsksForRating, lateFailureLeavesNewJobAlone,
