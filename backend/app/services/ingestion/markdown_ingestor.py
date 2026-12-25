@@ -6,7 +6,7 @@ from markdown_it.token import Token
 from app.models.document import DocumentInput
 from app.services.ingestion.base import IngestorBase
 
-_MARKDOWN = MarkdownIt("commonmark", {"html": False})
+_MARKDOWN = MarkdownIt("commonmark", {"html": False}).enable("table")
 
 
 def _inline_text(tokens: list[Token]) -> str:
