@@ -71,11 +71,13 @@ class PropositionExtractor:
         quote_ranges = self._quote_ranges(text, doc)
         attributed_quotes = set()
         for sentence in doc.sents:
-            # Each "assume" the court qualifies, with the clause it assumes.
-            assumed = {
-                token: clause for token in sentence if token.lemma_.lower() == "assume"
-                and (clause := self._assumed_clause(token, sentence)) is not None
-            }
+            # Each qualified "assume" ("assume without deciding"), with its clause.
+            assumed = {}
+            for token in sentence:
+                if token.lemma_.lower() == "assume":
+                    qualified, clause = self._assumption(token, sentence)
+                    if qualified:
+                        assumed[token] = clause
             even_if = re.search(r"\beven\s+if\b", sentence.text, re.IGNORECASE)
             emitted_arguendo = False
             emitted_reporting = False
@@ -162,21 +164,22 @@ class PropositionExtractor:
         return results
 
     @staticmethod
-    def _assumed_clause(verb, sentence):
-        """The clause a qualified "assume" governs: "assume without deciding that ..."
+    def _assumption(verb, sentence):
+        """Whether "assume" is qualified ("assume without deciding that ..."), and
+        the clause it governs.
 
         The parser often hangs that clause on "deciding" or "sake", so read the
-        words up to "that" instead. None if "assume" is unqualified.
+        words up to "that" instead. The clause is None if they do not lead to one.
         """
         qualified = sentence.start < verb.i and verb.nbor(-1).lower_ == "even"
         for token in sentence.doc[verb.i + 1 : sentence.end]:
             if token.lower_ == "that":
-                return token.head if qualified and token.dep_ == "mark" else None
+                return qualified, token.head if token.dep_ == "mark" else None
             if token.lower_ in ARGUENDO_WORDS:
                 qualified = True
             elif not token.is_punct and not token.is_space:
-                return None
-        return None
+                break
+        return qualified, None
 
     def _even_if_spans(self, sentence, text):
         """Yield each "even if" clause of *sentence*, which the parse bounds."""
