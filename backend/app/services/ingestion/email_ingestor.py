@@ -38,10 +38,8 @@ class EmailIngestor(IngestorBase):
         # Lenient b64decode drops non-alphabet chars, so raw RFC 822 text often
         # "decodes" into garbage; decode strictly and keep only real headers.
         raw_eml = _decode_b64_eml(content)
-        if raw_eml is None:
-            msg = email.message_from_string(content, policy=email.policy.default)
-        else:
-            msg = email.message_from_bytes(raw_eml, policy=email.policy.default)
+        source = content.encode("utf-8", "replace") if raw_eml is None else raw_eml
+        msg = email.message_from_bytes(source, policy=email.policy.default)
         parts = []
 
         # Add headers
@@ -56,7 +54,7 @@ class EmailIngestor(IngestorBase):
         # Extract body text
         body = msg.get_body(preferencelist=("plain", "html"))
         if body is not None:
-            body_content = _body_text(body)
+            body_content = _body_text(body, decoded=raw_eml is None)
             if body.get_content_type() == "text/html":
                 body_content = extract_html_text(body_content)
             parts.append(body_content)
@@ -64,7 +62,6 @@ class EmailIngestor(IngestorBase):
             # A multipart message whose boundary is missing or wrong has no
             # parts. Take everything after the headers, from the source, because
             # the parser has already replaced any accented bytes.
-            source = content.encode("utf-8", "replace") if raw_eml is None else raw_eml
             rest = re.split(rb"\r?\n\r?\n", source, maxsplit=1)[-1]
             opening = _PART_START.search(rest)
             if opening:
@@ -72,7 +69,7 @@ class EmailIngestor(IngestorBase):
                 header = b'Content-Type: multipart/mixed; boundary="' + opening[1] + b'"\n\n'
                 inner = email.message_from_bytes(header + rest, policy=email.policy.default)
                 part = inner.get_body(preferencelist=("plain", "html"))
-                text = "" if part is None else _body_text(part)
+                text = "" if part is None else _body_text(part, decoded=raw_eml is None)
                 is_html = part is not None and part.get_content_type() == "text/html"
             else:
                 text = _decode_unlabeled(rest)
@@ -151,12 +148,23 @@ def _decode_unlabeled(raw: bytes) -> str:
         return raw.decode("cp1252", errors="replace")
 
 
-def _body_text(part: EmailMessage) -> str:
-    """The part's text, even when it names a charset Python does not know."""
+def _body_text(part: EmailMessage, *, decoded: bool) -> str:
+    """The part's text, even when its charset label is missing, unknown, or stale.
+
+    *decoded* says that the upload came as text, so its accents were read once
+    already. The label then describes only a part that is still encoded in ASCII.
+    """
+    raw = part.get_payload(decode=True)
+    in_ascii = str(part.get("Content-Transfer-Encoding", "")).strip().lower() in ("quoted-printable", "base64")
+    if decoded and not in_ascii:
+        return raw.decode("utf-8", errors="replace")
+    charset = part.get_content_charset("us-ascii")
+    if charset in ("us-ascii", "ascii"):  # An accent proves this label wrong.
+        return _decode_unlabeled(raw)
     try:
-        return part.get_content()
+        return raw.decode(charset, errors="replace")
     except LookupError:
-        return _decode_unlabeled(part.get_payload(decode=True))
+        return _decode_unlabeled(raw)
 
 
 def _msg_html_body(ole) -> str | None:
