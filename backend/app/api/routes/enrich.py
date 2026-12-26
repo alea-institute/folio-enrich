@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -63,6 +63,9 @@ class EnrichRequest(BaseModel):
     # proposition content IRIs shared with folio-insights; otherwise a
     # deterministic urn:sha256: URI of the canonical text is used.
     source_uri: str | None = None
+    # The notices that /enrich/extract returned with this text, kept with the job.
+    # A long scan can name thousands of pages, and a refused notice would refuse the run.
+    notices: list[Annotated[str, Field(max_length=100_000)]] = Field(default_factory=list, max_length=10)
     # Post-job flow (None = use the server default from settings):
     # wait for a human review after the pipeline finishes, and/or push the
     # job's propositions record to folio-insights (after review, if any).
@@ -178,7 +181,7 @@ async def create_enrichment(req: EnrichRequest, request: Request) -> dict:
     fmt = req.format or detect_format(req.filename, req.content).value
     doc = DocumentInput(
         content=req.content, format=fmt, filename=req.filename,
-        ontology=req.ontology, source_uri=req.source_uri,
+        ontology=req.ontology, source_uri=req.source_uri, notices=req.notices,
     )
     job = Job(
         input=doc,

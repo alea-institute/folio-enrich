@@ -3415,6 +3415,8 @@
   .input-notice { font-size: 12px; color: var(--text-dim); overflow-wrap: anywhere; }
   .input-notice:not(:empty) { margin-bottom: 12px; }
   .input-notice.error { color: var(--red); }
+  .input-notice.warning { color: var(--conf-mid); background: var(--conf-mid-bg); }
+  .input-notice.warning:not(:empty) { padding: 6px 8px; border-radius: 6px; }
 
   /* Scrollbar */
   ::-webkit-scrollbar { width: 5px; height: 5px; }
@@ -4093,6 +4095,7 @@
       </div>
       <input type="file" id="fileInput" accept=".pdf,.docx,.html,.htm,.md,.txt,.rtf,.eml,.msg" onchange="handleFileUpload(event)" hidden>
       <div class="input-notice" id="inputNotice" role="status"></div>
+      <div class="input-notice warning" id="unreadNotice" role="status"></div>
 
       <!-- Text input -->
       <textarea id="docInput" aria-label="Document text" placeholder="Paste your legal document text here..."></textarea>
@@ -5101,6 +5104,7 @@ function cacheState() {
       activity: activityEntries,
       docInput: document.getElementById('docInput')?.value || '',
       filename: uploadedFilename,
+      notices: _unreadNotices,
       ontology: activeOntology,
       ...(isDemoMode && currentDemoMeta ? { _demoMeta: currentDemoMeta } : {}),
     }));
@@ -5118,7 +5122,7 @@ function cacheState() {
 const RUN_KEY = 'folio_enrich_running';
 
 function rememberRun() {
-  const record = { jobId: currentJobId, filename: uploadedFilename, ontology: activeOntology };
+  const record = { jobId: currentJobId, filename: uploadedFilename, ontology: activeOntology, notices: _unreadNotices };
   const docInput = document.getElementById('docInput').value;
   for (const value of [{ ...record, docInput }, record]) {
     try {
@@ -5132,10 +5136,11 @@ function forgetRun() {
   try { sessionStorage.removeItem(RUN_KEY); } catch { /* storage is unavailable */ }
 }
 
-function resumeRun({ jobId, filename, ontology, docInput }) {
+function resumeRun({ jobId, filename, ontology, docInput, notices }) {
   if (ontology) applyOntology(ontology, { push: false, persist: false });
   setCurrentJobId(jobId);
   uploadedFilename = filename || null;
+  setUnreadNotice(notices);
   const input = document.getElementById('docInput');
   if (docInput) input.value = docInput;
   else void fetchJob(jobId).then(job => {
@@ -5193,6 +5198,8 @@ async function restoreState() {
     if (cache.docInput) {
       document.getElementById('docInput').value = cache.docInput;
     }
+    // The box can hold a newer file than the job. An older cache has no notices of its own.
+    setUnreadNotice(cache.notices || currentJob.input?.notices);
 
     renderResults(currentJob);
     renderProgressStages('completed');
@@ -6131,7 +6138,10 @@ async function loadJobForTransition(params, { snapshot, keepUrl = false, stillWa
     uploadedFilename = job.input?.filename || null;
 
     _seedFeedbackCaches(accumulatedAnnotations);
-    if (job.input?.content) document.getElementById('docInput').value = job.input.content;
+    if (job.input?.content) {
+      document.getElementById('docInput').value = job.input.content;
+      setUnreadNotice(job.input.notices);
+    }
 
     renderResults(job);
     renderProgressStages('completed');
@@ -6197,6 +6207,7 @@ function hydrateFromDemo(cache, slug) {
   normalizedText = cache.normalizedText || null;
   activityEntries = cache.activity || [];
   uploadedFilename = cache.filename || null;
+  setUnreadNotice();
 
   _seedFeedbackCaches(accumulatedAnnotations);
 
@@ -6367,12 +6378,13 @@ async function init() {
   const docInputEl = document.getElementById('docInput');
   if (docInputEl) {
     // Text that replaces the whole document did not come from the uploaded file.
+    const forgetUpload = () => { uploadedFilename = null; setUnreadNotice(); };
     docInputEl.addEventListener('beforeinput', () => {
       const { value, selectionStart, selectionEnd } = docInputEl;
-      if (value && !value.slice(0, selectionStart).trim() && !value.slice(selectionEnd).trim()) uploadedFilename = null;
+      if (value && !value.slice(0, selectionStart).trim() && !value.slice(selectionEnd).trim()) forgetUpload();
     });
     docInputEl.addEventListener('input', () => {
-      if (!docInputEl.value.trim()) uploadedFilename = null;
+      if (!docInputEl.value.trim()) forgetUpload();
       if (!_upload) setInputNotice('');
       if (isDemoMode) {
         exitDemoMode({ clearResults: true });
@@ -7705,12 +7717,22 @@ function setInputNotice(text, isError = false) {
   el.textContent = text;
 }
 
+// What the server could not read in the uploaded file. It stays while that file's text
+// does, unlike the input notice, because an edit does not bring the missing pages back.
+let _unreadNotices = [];
+
+function setUnreadNotice(notices = []) {
+  _unreadNotices = notices;
+  document.getElementById('unreadNotice').textContent = notices.join(' ');
+}
+
 // The file being read, or null. A newer upload, a sample, or Clear replaces it.
 let _upload = null;
 
 function dropUpload() {
   _upload = null;
   setInputNotice('');
+  setUnreadNotice();
 }
 
 // FastAPI sends a string for its own errors and a list for a rejected request body.
@@ -7757,9 +7779,10 @@ async function readFileAsText(file) {
   return text;
 }
 
+// Resolves to the file's text and to what the server could not read in it.
 async function readUpload(file) {
   const ext = file.name.split('.').pop().toLowerCase();
-  if (!needsServerExtraction(file.name)) return readFileAsText(file);
+  if (!needsServerExtraction(file.name)) return { text: await readFileAsText(file) };
   // Binary formats go as base64; markup formats (HTML/EML) go as raw text —
   // their ingestors expect raw markup, not base64.
   const content = EXTRACT_BINARY_EXTS.includes(ext) ? await readFileAsBase64(file) : await readFileAsText(file);
@@ -7769,7 +7792,8 @@ async function readUpload(file) {
     body: JSON.stringify({ content, filename: file.name }),
   });
   if (!r.ok) throw new Error(errorDetail(await r.json().catch(() => ({})), `the server answered ${r.status}`));
-  return (await r.json()).text || '';
+  const { text, notices } = await r.json();
+  return { text: text || '', notices };
 }
 
 // What the reader can do about a file that did not load.
@@ -7790,7 +7814,7 @@ async function processFile(file) {
   const before = ta.value;
   setInputNotice(`Reading ${file.name}…`);
   try {
-    const text = await readUpload(file);
+    const { text, notices } = await readUpload(file);
     if (_upload !== upload) return;
     if (!text.trim()) throw new Error('no text found in the file');
     if (ta.value !== before) throw new Error('the text below changed while the file was read');
@@ -7798,6 +7822,7 @@ async function processFile(file) {
     ta.value = text;
     uploadedFilename = file.name;
     applyDebugTruncation();
+    setUnreadNotice(notices);
     setInputNotice(`Loaded ${file.name} (${(file.size/1024).toFixed(1)} KB). You can edit the text before enriching.`);
   } catch (e) {
     if (_upload !== upload) return;
@@ -7944,6 +7969,7 @@ async function submitEnrichmentForTransition() {
       // that plain text as the original binary/markup (→ empty job).
       if (needsServerExtraction(uploadedFilename)) body.format = 'plain_text';
     }
+    if (_unreadNotices.length) body.notices = _unreadNotices;
     // Capture-at-submit: the job runs under whatever ontology is active right now.
     body.ontology = activeOntology;
     // Post-job choices for this job (prefilled from this browser's preferences).

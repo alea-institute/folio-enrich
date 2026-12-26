@@ -1,6 +1,6 @@
 // Driven by backend/tests/test_input_feedback_browser.py.
 const assert = require('node:assert/strict');
-const { openApp, makeJob, run } = require('./page_harness.cjs');
+const { ORIGIN, openApp, makeJob, run } = require('./page_harness.cjs');
 
 const JOB = '22222222-2222-4222-8222-222222222222';
 const pdf = name => ({ name, mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 stub') });
@@ -247,8 +247,124 @@ async function failedExportSaysWhatToDo(browser) {
   ]);
 }
 
+const UNREAD = 'Page 2 of 3 gave no text. It holds an image and may need text recognition (OCR).';
+const partlyRead = name => ({ json: { ...extracted(name).json, notices: [UNREAD, 'Second sentence.'] } });
+const unread = page => page.getByRole('status').filter({ hasText: 'Page 2 of 3' });
+
+// The notice names the lost pages, reaches a screen reader, and outlives an edit and a run.
+async function unreadPagesAreNamed(browser) {
+  const app = await open(browser, partlyRead, ({ method, path }) =>
+    method === 'POST' && path === '/enrich' ? { status: 500, json: { detail: 'stop' } } : undefined);
+  assert.equal(await app.page.locator('#unreadNotice').getAttribute('role'), 'status');
+  await app.upload(pdf('brief.pdf'));
+  await app.says('Loaded brief.pdf');
+  assert.equal(await unread(app.page).textContent(), `${UNREAD} Second sentence.`);
+  const colors = await unread(app.page).evaluate(el => {
+    const probe = document.body.appendChild(document.createElement('i'));
+    probe.style.color = 'var(--conf-mid)';
+    return [getComputedStyle(el).color, getComputedStyle(probe).color];
+  });
+  assert.equal(colors[0], colors[1]);
+  await app.box.press('End');
+  await app.box.pressSequentially(' more');
+  assert.ok(await unread(app.page).isVisible());
+  await app.page.evaluate(() => { _llmBannerDismissed = true; });
+  await app.page.locator('#enrichBtn').click();
+  await app.settled();
+  assert.equal(app.submitted().length, 1);
+  assert.ok(await unread(app.page).isVisible());
+  assert.deepEqual(app.errors, []);
+}
+
+// It describes one file's text, so it goes when that text does.
+async function unreadNoticeLeavesWithItsText(browser) {
+  const app = await open(browser, name => name === 'scan.pdf' ? partlyRead(name) : extracted(name));
+  const gone = async () => assert.equal(await app.page.locator('#unreadNotice').textContent(), '');
+  const load = async () => { await app.upload(pdf('scan.pdf')); await unread(app.page).waitFor(); };
+  await gone();
+  await load();
+  await app.upload(pdf('whole.pdf'));
+  await app.says('Loaded whole.pdf');
+  await gone();
+  await load();
+  await app.box.fill('');
+  await gone();
+  await load();
+  await app.box.press('ControlOrMeta+a');
+  await app.box.pressSequentially('Mine');
+  await gone();
+  await load();
+  await app.page.getByRole('button', { name: 'Clear', exact: true }).first().click();
+  await gone();
+  await load();
+  await app.page.evaluate(() => prefillSample(Object.keys(SAMPLES)[0]));
+  await gone();
+}
+
+// A file that fails to load keeps the earlier text, so its notice stays too.
+async function failedUploadKeepsTheUnreadNotice(browser) {
+  const app = await open(browser, name =>
+    name === 'scan.pdf' ? partlyRead(name) : { status: 422, json: { detail: 'broken file' } });
+  await app.upload(pdf('scan.pdf'));
+  await unread(app.page).waitFor();
+  await app.upload(pdf('broken.pdf'));
+  await app.says('Could not load broken.pdf');
+  assert.ok(await unread(app.page).isVisible());
+}
+
+// The job carries the notice, so a reload, during the run or after it, and a link show it again.
+async function unreadNoticeStaysWithTheJob(browser) {
+  const other = '33333333-3333-4333-8333-333333333333';
+  const text = extracted('scan.pdf').json.text;
+  const jobs = { [JOB]: { ...makeJob(JOB, text), status: 'matching' }, [other]: makeJob(other, 'Another text.') };
+  const app = await open(browser, partlyRead, ({ method, path }) => {
+    if (method === 'POST' && path === '/enrich') return { status: 202, json: { job_id: JOB, status: 'pending' } };
+    if (path === `/enrich/${JOB}/stream`) return 'abort';
+    const id = path.split('/')[2];
+    return path === `/enrich/${id}` && jobs[id] ? { json: jobs[id] } : undefined;
+  });
+  await app.page.evaluate(() => { _llmBannerDismissed = true; });
+  await app.upload(pdf('scan.pdf'));
+  await unread(app.page).waitFor();
+  await app.page.locator('#enrichBtn').click();
+  await app.page.waitForFunction(id => currentJobId === id, JOB);
+  const [sent] = app.submitted();
+  assert.deepEqual(sent.body.notices, [UNREAD, 'Second sentence.']);
+
+  await app.page.reload();
+  await unread(app.page).waitFor();
+  jobs[JOB] = makeJob(JOB, text);
+  jobs[JOB].input.notices = sent.body.notices;
+  await app.page.goto(`${ORIGIN}/?job=${JOB}`);
+  await app.page.waitForFunction(id => currentJob?.id === id, JOB);
+  assert.equal(await unread(app.page).textContent(), `${UNREAD} Second sentence.`);
+  await app.page.evaluate(() => forgetRun());
+  await app.page.goto(`${ORIGIN}/`);
+  await app.page.waitForFunction(id => currentJob?.id === id, JOB);
+  assert.ok(await unread(app.page).isVisible());
+  await app.page.goto(`${ORIGIN}/?job=${other}`);
+  await app.page.waitForFunction(id => currentJob?.id === id, other);
+  assert.equal(await app.page.locator('#unreadNotice').textContent(), '');
+}
+
+// A job on screen, a newer file in the box: an edit saves both, and a reload shows the file's own notice.
+async function unreadNoticeStaysWithANewerFile(browser) {
+  const job = makeJob(JOB, 'An older text.');
+  const app = await open(browser, partlyRead, ({ path }) => path === `/enrich/${JOB}` ? { json: job } : undefined);
+  await app.page.goto(`${ORIGIN}/?job=${JOB}`);
+  await app.page.waitForFunction(id => currentJob?.id === id, JOB);
+  await app.upload(pdf('scan.pdf'));
+  await unread(app.page).waitFor();
+  await app.page.evaluate(() => cacheEdit());
+  await app.page.goto(`${ORIGIN}/`);
+  await app.page.waitForFunction(id => currentJob?.id === id, JOB);
+  assert.equal(await app.page.locator('#docInput').inputValue(), 'Text of scan.pdf');
+  assert.equal(await app.page.locator('#unreadNotice').textContent(), `${UNREAD} Second sentence.`);
+}
+
 run({
   failedUploadSaysWhy, droppedConnectionSaysWhy, emptyFileSaysSo, emptyEnrichSaysSo, lastUploadWins,
   enrichWaitsForUpload, typingDuringUploadIsKept, clearCancelsUpload, sameFileLoadsAgain, keyboardOpensFilePicker,
   rejectedRequestIsReadable, strayDropsKeepThePage, unreadableTypesAreRefused, windowsTextKeepsItsQuotes,
-  uploadLeavesTheDemo, failedUploadSaysWhatToDo, failedRunSaysWhatToDo, failedExportSaysWhatToDo });
+  uploadLeavesTheDemo, unreadPagesAreNamed,
+  unreadNoticeLeavesWithItsText, failedUploadKeepsTheUnreadNotice, unreadNoticeStaysWithTheJob, unreadNoticeStaysWithANewerFile, failedUploadSaysWhatToDo, failedRunSaysWhatToDo, failedExportSaysWhatToDo });

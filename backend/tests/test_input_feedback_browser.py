@@ -10,7 +10,9 @@ from tests.browser_support import run_browser_scenario
     "failedUploadSaysWhy", "droppedConnectionSaysWhy", "emptyFileSaysSo", "emptyEnrichSaysSo", "lastUploadWins",
     "enrichWaitsForUpload", "typingDuringUploadIsKept", "clearCancelsUpload", "sameFileLoadsAgain",
     "keyboardOpensFilePicker", "rejectedRequestIsReadable", "strayDropsKeepThePage", "unreadableTypesAreRefused",
-    "windowsTextKeepsItsQuotes", "uploadLeavesTheDemo", "failedUploadSaysWhatToDo",
+    "windowsTextKeepsItsQuotes", "uploadLeavesTheDemo", "unreadPagesAreNamed",
+    "unreadNoticeLeavesWithItsText", "failedUploadKeepsTheUnreadNotice",
+    "unreadNoticeStaysWithTheJob", "unreadNoticeStaysWithANewerFile", "failedUploadSaysWhatToDo",
     "failedRunSaysWhatToDo", "failedExportSaysWhatToDo",
 ])
 def test_input_feedback_browser(scenario):
