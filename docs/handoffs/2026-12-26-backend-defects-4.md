@@ -15,7 +15,7 @@ Nine new pull requests are open against `main`. They build on round three and on
 | Order | Area | Pull requests |
 |---|---|---|
 | 1 | PDF, after #274 | #289 footnotes, then #291 margin line numbers and #295 citations cut by a page break |
-| 2 | Page and jobs, after #252 | #288 keeps the notice about unread pages |
+| 2 | Page and jobs, in place of #252 | #288 keeps the notice about unread pages |
 | 3 | HTML, after #273 | #287 outline numbers |
 | 4 | Names, after #264 | #290 headings |
 | 5 | Citations, after #269 | #292 series of sections |
@@ -38,6 +38,7 @@ A complaint, a deposition, a statute, a contract with exhibits, a two-column bri
 
 ## Constraints
 
+- **Merge #288 instead of #252.** #252 conflicts with `main` in two browser test files. #288 contains it, with that conflict resolved.
 - **#284 and #288 add tests at the same place.** The later one conflicts in two browser test files. #288's side holds both.
 - **Text changes.** A PDF read again can have other offsets than in an old job. Saved jobs do not change.
 - **No paid model ran.** Tests use the repository's fakes.
