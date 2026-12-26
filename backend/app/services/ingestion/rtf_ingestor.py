@@ -35,6 +35,47 @@ def _cells_to_lines(rtf: str) -> str:
         lambda m: {None: m[0], "cell": r"\line ", "row": ""}[m[1]], rtf
     )
 
+
+_REMOVED = re.compile(r"\\(?:deleted|mvf|v)(?![a-zA-Z])(?!0(?![0-9]))")
+_RTF_TOKEN = re.compile(
+    r"\\(?P<word>[a-zA-Z]+)(?P<number>-?[0-9]+)? ?"
+    r"|\\'[0-9a-fA-F]{2}|\\[^a-zA-Z]|(?P<brace>[{}])|[^\\{}]+"
+)
+# Control words that print a character. Every other one is layout or formatting.
+_CHARACTER_WORDS = {
+    "u", "tab", "emdash", "endash", "emspace", "enspace", "qmspace", "bullet",
+    "lquote", "rquote", "ldblquote", "rdblquote",
+}
+
+
+def _drop_removed_text(rtf: str) -> str:
+    """Leave out tracked deletions, the old place of moved text, and hidden text.
+
+    striprtf prints all three, so a redline read as both versions at once. A
+    setting lasts until the end of its group, or until the same word with a 0.
+    """
+    if not _REMOVED.search(rtf):
+        return rtf
+    out: list[str] = []
+    off: frozenset[str] = frozenset()  # the settings that now leave text out
+    outer: list[frozenset[str]] = []
+    for token in _RTF_TOKEN.finditer(rtf):
+        word, brace = token["word"], token["brace"]
+        if brace == "{":
+            outer.append(off)
+        elif brace == "}":
+            off = outer.pop() if outer else frozenset()
+        elif word in ("deleted", "mvf", "v"):
+            off = off - {word} if token["number"] == "0" else off | {word}
+            continue
+        elif word == "plain":
+            off -= {"v"}  # It resets the font's settings, but not a revision.
+        elif off and (word is None or word in _CHARACTER_WORDS):
+            continue
+        out.append(token[0])
+    return "".join(out)
+
+
 _GROUP_OR_NOTE = re.compile(r"\\[^a-zA-Z]|(\\footnote(?![a-zA-Z]))|([{}])")
 
 
@@ -82,7 +123,7 @@ def _decode_rtf_source(source: bytes) -> str:
 def _to_text(rtf: str) -> str:
     from striprtf.striprtf import rtf_to_text
 
-    return rtf_to_text(_cells_to_lines(_notes_to_end(rtf)))
+    return rtf_to_text(_cells_to_lines(_notes_to_end(_drop_removed_text(rtf))))
 
 
 class RTFIngestor(IngestorBase):

@@ -51,6 +51,18 @@ COPYRIGHT = CopyrightExtractor()
         (COPYRIGHT, "© 2024 J. K. Rowling. Used with permission.", ["© 2024 J. K. Rowling"]),
         (COPYRIGHT, "© 2024 Acme Widgets\nAll Rights Reserved", ["© 2024 Acme Widgets"]),
         (COPYRIGHT, "© 2024 all rights reserved", ["© 2024"]),
+        (COPYRIGHT, "© 2024 Acme Widget\nCorporation. The tenant pays.", ["© 2024 Acme Widget\nCorporation"]),
+        (COPYRIGHT, "© 2024 Acme Holdings,\n  Inc. All rights reserved", ["© 2024 Acme Holdings,\n  Inc."]),
+        (COPYRIGHT, "© 2019-2020 Smith &\nJones LLP", ["© 2019-2020 Smith &\nJones LLP"]),
+        (COPYRIGHT, "© 2020 The Regents of the\nUniversity of California. All rights", ["© 2020 The Regents of the\nUniversity of California"]),
+        (COPYRIGHT, "© 2020 The Regents\nof the University", ["© 2020 The Regents\nof the University"]),
+        (COPYRIGHT, "© 2024 Acme\nWidget Works. All rights reserved.", ["© 2024 Acme\nWidget Works"]),
+        (COPYRIGHT, "© 2024 Acme\nIntroduction to Law", ["© 2024 Acme"]),
+        (COPYRIGHT, "© 2024 Jane Doe\nAcme Corp. agrees to pay", ["© 2024 Jane Doe"]),
+        (COPYRIGHT, "© 2024 Acme\nCompany Policies", ["© 2024 Acme"]),
+        (COPYRIGHT, "© 2024 Acme Corp.\nAll rights reserved.", ["© 2024 Acme Corp."]),
+        (COPYRIGHT, "© 2024 Smith &\n\nJones", ["© 2024 Smith"]),
+        (COPYRIGHT, "© 2024 Acme and\nthe licensee pays", ["© 2024 Acme"]),
     ],
 )
 def test_mention_is_the_whole_name_and_no_more(extractor, text, expected):
