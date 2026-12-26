@@ -21,7 +21,26 @@ async function badgesStayInside(browser, viewport) {
   assert.deepEqual(errors, []);
 }
 
+// A phrase links to each tag it covers. Ten tags for one concept are one badge, not ten.
+async function eachConceptShowsOnce(browser) {
+  const link = (entity_type, label, iri) => ({ entity_type, folio_label: label, folio_iri: iri, entity_id: `${Math.random()}` });
+  const many = (...link_) => Array.from({ length: 10 }, () => link(...link_));
+  const triple = {
+    subject: 'Tenant', predicate: 'pays', object: 'rent', sentence: TEXT,
+    subject_links: [...many('concept', 'Lessee', 'https://example.org/lessee'), ...many('individual', 'Tenant', null),
+      link('concept', 'Lessee', 'https://example.org/other-lessee')],
+    predicate_links: many('property', 'paid', 'https://example.org/paid'),
+    object_links: many('concept', 'Lessee', 'https://example.org/lessee'),
+  };
+  const job = makeJob(JOB_ID, TEXT, { annotations: [makeTag(TEXT, 'Tenant', 'tag', ['Lessee'])], triples: [triple] });
+  const { page } = await openApp(browser, ({ path }) => (path === `/enrich/${JOB_ID}` ? { json: job } : undefined), { query: `?job=${JOB_ID}` });
+  await page.locator('.annotation-span').first().waitFor();
+  await page.locator('.tab[data-tab="triples"]').click();
+  assert.deepEqual(await page.locator('.triple-item span[title]').evaluateAll(all => all.map(badge => badge.title)),
+    ['Concept: Lessee', 'Individual: Tenant', 'Concept: Lessee', 'Property: paid', 'Concept: Lessee']);
+}
+
 const desktopBadgesStayInside = browser => badgesStayInside(browser, { width: 1280, height: 800 });
 const phoneBadgesStayInside = browser => badgesStayInside(browser, { width: 390, height: 844 });
 
-run({ desktopBadgesStayInside, phoneBadgesStayInside });
+run({ eachConceptShowsOnce, desktopBadgesStayInside, phoneBadgesStayInside });
