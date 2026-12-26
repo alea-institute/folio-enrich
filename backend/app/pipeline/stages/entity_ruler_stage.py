@@ -580,9 +580,12 @@ class EntityRulerStage(PipelineStage):
         """Resolve overlapping spans: allow containment, resolve partial overlaps (longer wins)."""
         annotations = sorted(annotations, key=lambda a: (a.span.start, -(a.span.end - a.span.start)))
         deduped: list[Annotation] = []
+        open_places: list[int] = []  # Where *deduped* holds a span that a later one can still overlap.
         for ann in annotations:
             dominated = False
-            for i, kept in enumerate(deduped):
+            open_places = [i for i in open_places if deduped[i].span.end > ann.span.start]
+            for i in open_places:
+                kept = deduped[i]
                 if ann.span.start >= kept.span.end or ann.span.end <= kept.span.start:
                     continue  # no overlap
                 # Identical span — skip
@@ -602,6 +605,7 @@ class EntityRulerStage(PipelineStage):
                 dominated = True
                 break
             if not dominated:
+                open_places.append(len(deduped))
                 deduped.append(ann)
         deduped.sort(key=lambda a: (a.span.start, -(a.span.end - a.span.start)))
         return deduped

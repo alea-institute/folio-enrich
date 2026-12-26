@@ -184,7 +184,7 @@ class LLMPropertyStage(PipelineStage):
         """Penalize Aho-Corasick properties where span POS mismatches verb sense."""
         from app.config import settings
         from app.models.annotation import StageEvent
-        from app.services.nlp.pos_lookup import get_majority_pos
+        from app.services.nlp.pos_lookup import SentenceIndex, get_majority_pos
 
         if not settings.pos_confidence_enabled or not settings.pos_tagging_enabled:
             return 0
@@ -193,6 +193,7 @@ class LLMPropertyStage(PipelineStage):
         if not sentence_pos:
             return 0
 
+        sentences = SentenceIndex(sentence_pos)
         penalty = settings.pos_property_mismatch_penalty
         adjusted = 0
 
@@ -205,7 +206,7 @@ class LLMPropertyStage(PipelineStage):
             if " " in prop.property_text.strip():
                 continue
 
-            pos = get_majority_pos(prop.span.start, prop.span.end, sentence_pos)
+            pos = get_majority_pos(prop.span.start, prop.span.end, sentences)
             if pos is None:
                 continue
 

@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from functools import partial
+from itertools import accumulate
 from uuid import uuid4
 
 from app.models.annotation import Individual, IndividualClassLink, Span, StageEvent
@@ -323,9 +324,12 @@ def _normalize_with_citeurl(text: str, individuals: list[Individual]) -> list[In
         return individuals
 
     # Try to normalize existing eyecite individuals
+    read: dict[str, object] = {}  # A document repeats its citations, and each reading is slow.
     for ind in individuals:
         try:
-            cite = citator.cite(ind.mention_text)
+            if ind.mention_text not in read:
+                read[ind.mention_text] = citator.cite(ind.mention_text)
+            cite = read[ind.mention_text]
             if cite:
                 if cite.URL:
                     ind.url = cite.URL
@@ -337,8 +341,12 @@ def _normalize_with_citeurl(text: str, individuals: list[Individual]) -> list[In
             pass  # CiteURL couldn't parse this particular citation
 
     # Also run CiteURL's own extraction for anything eyecite missed, per chunk
-    existing_spans = [(ind.span.start, ind.span.end) for ind in individuals]
-    citeurl_spans: list[tuple[int, int]] = []
+    # Looked up by place: comparing each hit with every other one is quadratic in their number.
+    by_start = sorted(individuals, key=lambda ind: ind.span.start)
+    starts = [ind.span.start for ind in by_start]
+    reach = list(accumulate((ind.span.end for ind in by_start), max))  # The farthest end up to each start.
+    citeurl_starts: list[int] = []  # In order, and no two of these spans overlap.
+    citeurl_ends: list[int] = []
     # Eyecite individuals superseded by a longer CiteURL span. Eyecite often emits a
     # bare "§" for Minn. Stat. cites; left in place, the deduplicator (eyecite
     # outranks citeurl) folds every statute hit into that "§" record.
@@ -346,7 +354,8 @@ def _normalize_with_citeurl(text: str, individuals: list[Individual]) -> list[In
 
     def _covered(start: int, end: int) -> bool:
         # Skip only when an existing span contains this one and is at least as long.
-        return any(s <= start and end <= e for s, e in existing_spans)
+        count = bisect_right(starts, start)
+        return count > 0 and end <= reach[count - 1]
 
     extra: list[Individual] = []
     for own_start, own_end, scan_end in _chunk_text(text):
@@ -359,7 +368,9 @@ def _normalize_with_citeurl(text: str, individuals: list[Individual]) -> list[In
             logger.debug("CiteURL list_cites failed on chunk at %d", own_start, exc_info=True)
             continue
 
-        full_names = [cite.name for cite in citeurl_citations if cite.parent is None and cite.name]
+        full_names = list(dict.fromkeys(
+            cite.name for cite in citeurl_citations if cite.parent is None and cite.name
+        ))
         series_end: int | None = None
         for cite in citeurl_citations:
             try:
@@ -383,15 +394,12 @@ def _normalize_with_citeurl(text: str, individuals: list[Individual]) -> list[In
                     continue
                 # A forced split can leave a fragment of a cite already matched
                 # by the previous chunk's lookahead; never emit overlapping hits
-                if any(s < end and start < e for s, e in citeurl_spans):
+                place = bisect_left(citeurl_starts, end)
+                if place and start < citeurl_ends[place - 1]:
                     continue
 
-                for ind in individuals:
-                    if (
-                        start <= ind.span.start
-                        and ind.span.end <= end
-                        and end - start > ind.span.end - ind.span.start
-                    ):
+                for ind in by_start[bisect_left(starts, start):bisect_right(starts, end)]:
+                    if ind.span.end <= end and end - start > ind.span.end - ind.span.start:
                         superseded.add(ind.id)
 
                 matched = text[start:end]
@@ -425,8 +433,8 @@ def _normalize_with_citeurl(text: str, individuals: list[Individual]) -> list[In
                     ],
                 )
                 extra.append(individual)
-                existing_spans.append((start, end))
-                citeurl_spans.append((start, end))
+                citeurl_starts.insert(place, start)
+                citeurl_ends.insert(place, end)
             except Exception:
                 logger.debug("Skipping unparseable CiteURL citation", exc_info=True)
                 continue

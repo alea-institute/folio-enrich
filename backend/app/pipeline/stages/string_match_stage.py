@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left, insort
 from datetime import datetime, timezone
 
 from app.models.annotation import Annotation, ConceptMatch, stamp_union_concept, stamp_union_dict, Span, StageEvent
@@ -366,21 +367,26 @@ class StringMatchStage(PipelineStage):
             group.sort(key=lambda a: (-(a.span.end - a.span.start), -a.concepts[0].confidence))
 
             survivors: list[Annotation] = []
+            places: list[tuple[int, int, int]] = []  # Start, end, and index of each survivor. None overlap.
             for ann in group:
-                merged = False
-                for survivor in survivors:
-                    # Check overlap: two spans overlap if start < other_end and end > other_start
-                    if ann.span.start < survivor.span.end and ann.span.end > survivor.span.start:
-                        # Merge: survivor is already the longer/higher-conf span
-                        survivor.lineage.extend(ann.lineage)
-                        record_lineage(
-                            survivor, "string_matching", "dedup_merged",
-                            detail=f"Absorbed overlapping span [{ann.span.start},{ann.span.end}] "
-                                   f"conf={ann.concepts[0].confidence:.2f} for IRI {iri}",
-                        )
-                        merged = True
-                        break
-                if not merged:
+                start, end = ann.span.start, ann.span.end
+                # Two spans overlap if start < other_end and end > other_start
+                place = bisect_left(places, (end,))
+                overlapping = []
+                while place and places[place - 1][1] > start:
+                    place -= 1
+                    overlapping.append(places[place][2])
+                if overlapping:
+                    # Merge: survivor is already the longer/higher-conf span
+                    survivor = survivors[min(overlapping)]
+                    survivor.lineage.extend(ann.lineage)
+                    record_lineage(
+                        survivor, "string_matching", "dedup_merged",
+                        detail=f"Absorbed overlapping span [{ann.span.start},{ann.span.end}] "
+                               f"conf={ann.concepts[0].confidence:.2f} for IRI {iri}",
+                    )
+                else:
+                    insort(places, (start, end, len(survivors)))
                     survivors.append(ann)
 
             kept.extend(survivors)
