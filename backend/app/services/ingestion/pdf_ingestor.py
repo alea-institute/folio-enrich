@@ -244,9 +244,29 @@ def _is_stamped_scan(page) -> bool:
                     inner = [float(value) for value in item.get("/Matrix", (1, 0, 0, 1, 0, 0))]
                     walk(item, item.get("/Resources", resources), _times(inner, matrix))
 
+    # Reading a drawing's operators takes long, and most drawings hold no picture.
+    if not _holds_image(page.get("/Resources"), set()) and not _holds_inline_image(page):
+        return False
     if page.get_contents() is not None:
         walk(page.get_contents(), page.get("/Resources"), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
     return not was_read and covered > float(page.cropbox.width * page.cropbox.height) / 2
+
+
+def _holds_inline_image(page) -> bool:
+    """Whether the page's own content, or a form it can draw, may hold a picture written in place."""
+    seen: set[int] = set()
+
+    def forms(resources):
+        objects = resources.get_object().get("/XObject") if resources is not None else None
+        for item in (objects.get_object() if objects is not None else {}).values():
+            item = item.get_object()
+            if item.get("/Subtype") == "/Form" and id(item) not in seen:
+                seen.add(id(item))
+                yield item
+                yield from forms(item.get("/Resources"))
+
+    streams = [page.get_contents(), *forms(page.get("/Resources"))]
+    return any(re.search(rb"\bBI\b", stream.get_data()) for stream in streams if stream is not None)
 
 
 def _times(first: list[float], second: list[float]) -> list[float]:

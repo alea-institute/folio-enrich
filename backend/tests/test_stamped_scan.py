@@ -87,3 +87,20 @@ def test_empty_and_stamped_pages_get_their_own_sentence():
 def test_a_stamp_stays_in_the_text():
     text, _, _ = ingest_with_notices(_pdf((PROSE, ""), ("EXHIBIT A", FULL)))
     assert text.endswith("EXHIBIT A")
+
+
+def test_a_picture_written_into_the_page_or_a_form_is_named():
+    inline = "q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \x00 EI Q"
+    assert _notices(ECF, inline) == [NOTICE]
+
+
+def test_a_drawing_without_a_picture_is_not_read_again(monkeypatch):
+    from pypdf import PdfReader
+
+    from app.services.ingestion import pdf_ingestor
+
+    data = base64.b64decode(_pdf((ECF, "0 0 m 9 9 l S")).content)
+    page = PdfReader(io.BytesIO(data)).pages[0]
+    del page["/Resources"]["/XObject"]
+    monkeypatch.setattr("pypdf.generic.ContentStream", lambda *args: pytest.fail("The drawing was read."))
+    assert not pdf_ingestor._is_stamped_scan(page)
