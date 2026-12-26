@@ -248,6 +248,61 @@ def _names_authority(cite, full_names: list[str], series_end: int | None, text: 
     return bool(_SECTION_WORD.match(short)) and bool(re.search(r"\d{3}", short)) and "." not in cite.text
 
 
+# The next number of "28 U.S.C. §§ 1331, 1332(a), and 1343(a)(3)".
+_NEXT_SECTION = re.compile(
+    r"(?:\s*[,;]\s*(?:and|or|&)?|\s*&|\s+(?:and|or|to|through))\s*"
+    r"(?P<section>\d[\w:]*(?:[.\-\u2011]\w+)*(?:\((?:\d{1,2}|[A-Za-z]|[ivx]{2,5})\)(?:\s?\((?:\d{1,2}|[A-Za-z]|[ivx]{2,5})\))*)?)"
+    # Not the volume of the next citation, a date, or an amount.
+    r"(?![\w%/]|[.,]\d|\s+(?:[A-Z]|\((?:18|19|20)\d\d\)\s*[A-Z]|percent\b|dollars\b|days?\b|weeks?\b|months?\b|years?\b|hours?\b|times\b"
+    r"|other\b|others\b|more\b|(?:business|calendar)\b))"
+)
+_SECTIONS = re.compile(r"(?P<code>.*?)\s*§§\s*(?P<first>\S+.*)", re.DOTALL)
+
+
+def _rest_of_series(text: str, found: list[Individual], citator) -> list[Individual]:
+    """The sections after the first in "28 U.S.C. §§ 1331 and 1343", which name no code of their own."""
+    ends = {ind.span.start: ind.span.end for ind in found}
+    more: list[Individual] = []
+    for ind in found:
+        series = _SECTIONS.fullmatch(ind.mention_text)
+        if series is None or not series["code"]:
+            continue
+        end = ind.span.end
+        while following := _NEXT_SECTION.match(text, end):
+            start, end = following.span("section")
+            if start in ends:  # CiteURL read this one itself.
+                end = max(end, ends[start])
+                continue
+            section = text[start:end]
+            cite = citator.cite(f"{series['code']} § {section}")
+            if cite is None or not cite.name:
+                break
+            ends[start] = end
+            more.append(Individual(
+                id=str(uuid4()),
+                name=section,
+                mention_text=section,
+                individual_type="legal_citation",
+                span=Span(start=start, end=end, text=section),
+                class_links=[
+                    IndividualClassLink(folio_label="Legal Citation", relationship="instance_of", confidence=0.90)
+                ],
+                confidence=0.90,
+                source="citeurl",
+                normalized_form=cite.name,
+                url=cite.URL,
+                lineage=[
+                    StageEvent(
+                        stage="individual_extraction",
+                        action="created",
+                        detail=f"citeurl: next section after {ind.mention_text}",
+                        confidence=0.90,
+                    )
+                ],
+            ))
+    return more
+
+
 def _normalize_with_citeurl(text: str, individuals: list[Individual]) -> list[Individual]:
     """Run CiteURL normalization on existing individuals + find additional citations."""
     citator = _get_citator()
@@ -372,7 +427,8 @@ def _normalize_with_citeurl(text: str, individuals: list[Individual]) -> list[In
 
     # A "§" that no longer citation replaced names nothing.
     kept = [ind for ind in individuals if ind.id not in superseded and ind.mention_text.strip(" §")]
-    return kept + extra
+    found = kept + extra
+    return found + _rest_of_series(text, found, citator)
 
 
 # One line break with the spaces around it, or other space that is not one plain space.
