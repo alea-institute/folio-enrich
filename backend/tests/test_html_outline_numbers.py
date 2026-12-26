@@ -79,3 +79,25 @@ def test_a_page_with_very_many_lists_reads_quickly():
     css = "".join(f".k{i}>li:before{{content:counter(c{i}) '. '}}.k{i}>li{{counter-increment:c{i}}}" for i in lists)
     text = _read("".join(f"<ol class=k{i}><li>x</li><li>y</li></ol>" for i in lists), f"ol{{list-style:none}}{css}")
     assert text == ["1. x", "2. y"] * 3000
+
+
+def test_a_large_first_letter_stays_in_its_word():
+    assert _read('<p><span style="float:left;font-size:3em">T</span>he tenant pays.</p>') == ["The tenant pays."]
+
+
+HEADINGS = "h3{counter-increment:s}h3::before{content:counters(s,'.') ' '}"
+
+
+@pytest.mark.parametrize(("css", "body", "lines"), [
+    ("body,h2{counter-reset:s}" + HEADINGS, "<h2>A</h2><h3>B</h3><h2>C</h2><h3>D</h3>", ["A", "1 B", "C", "2 D"]),
+    ("h2{counter-reset:s}" + HEADINGS, "<h2>A</h2><h3>B</h3><h2>C</h2><h3>D</h3>", ["A", "1 B", "C", "1 D"]),
+    ("ol{counter-reset:s;list-style:none}" + HEADINGS, "<ol><li>A<ol><li>B</li></ol><h3>C</h3></li></ol><h3>D</h3>",
+     ["A", "B", "1 C", "2 D"]),
+    ("body{counter-reset:s}h3::before{counter-increment:s;content:counter(s) ' '}h3.x::before{content:'* '}",
+     "<h3>A</h3><h3 class=x>B</h3><h3>C</h3>", ["1 A", "B", "3 C"]),
+    ("body{counter-reset:s}h3::before{counter-increment:s;content:counter(s) ' '}h3.x::before{content:none}",
+     "<h3>A</h3><h3 class=x>B</h3><h3>C</h3>", ["1 A", "B", "2 C"]),
+], ids=["page-and-heading", "heading", "after-a-list", "plain-text-counts", "no-text"])
+def test_the_count_is_the_one_a_browser_shows(css, body, lines):
+    """Chromium 159 shows these numbers."""
+    assert _read(body, css) == lines

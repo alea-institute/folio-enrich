@@ -51,7 +51,8 @@ def _parse_html(content: str) -> BeautifulSoup:
     _drop_note_marks(soup)
     # LibreOffice floats a list's number beside its text, with no space between them.
     for label in soup.find_all("span", style=_FLOATS):
-        label.append(" ")
+        if re.search(r"[\d.)\]]", label.get_text()):  # A large first letter floats too, and stays in its word.
+            label.append(" ")
     numbered = write_counters(soup, sheet) if sheet.counts else set()
     _number_lists(soup, sheet, numbered)
     return soup

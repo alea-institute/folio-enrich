@@ -24,6 +24,7 @@ _WANTED = {"counter-reset", "counter-set", "counter-increment", "content", "list
 _COUNTER_CHANGES = ("counter-reset", "counter-increment", "counter-set")
 # No page numbers its paragraphs this deep, and a hostile one must not take long.
 _DEEPEST = 50
+_BEFORE = 0  # Stands for the text before a tag, which is no tag and has no id.
 
 Style = dict[str, str]
 
@@ -131,13 +132,17 @@ def parse_declarations(body: str) -> Style:
 
 def write_counters(root: Tag, sheet: StyleSheet) -> set[int]:
     """Write the sheet's numbers into the text of *root*. Return the ids of the tags that got one."""
-    counters: dict[str, list[list]] = defaultdict(list)  # name: [value, the tag whose children see it]
+    counters: dict[str, list[list]] = defaultdict(list)  # name: [value, the parent of the tag that began it]
     opened: dict[int, list[str]] = defaultdict(list)
     numbered: set[int] = set()
     waiting: list[tuple[Tag, str]] = []  # Numbers whose text has not come yet.
     writes: list[tuple[NavigableString, str]] = []
 
-    def change(style: Style, scope: int) -> None:
+    def change(style: Style, own: int, parent: int) -> None:
+        """Follow what *style* does to the counters.
+
+        A new counter reaches the later siblings too, unless their parent has one of that name.
+        """
         for kind in _COUNTER_CHANGES:
             for name, number in _COUNTER_CHANGE.findall(style.get(kind, "")):
                 if name == "none":
@@ -145,9 +150,9 @@ def write_counters(root: Tag, sheet: StyleSheet) -> set[int]:
                 stack = counters[name]
                 value = int(number) if number else int(kind == "counter-increment")
                 if kind == "counter-reset" or not stack:
-                    if not stack or stack[-1][1] != scope:
-                        stack.append([0, scope])
-                        opened[scope].append(name)
+                    if not stack or stack[-1][1] != parent:
+                        opened[own if stack else parent].append(name)
+                        stack.append([0, parent])
                     stack[-1][0] = value
                 elif kind == "counter-increment":
                     stack[-1][0] += value
@@ -172,10 +177,14 @@ def write_counters(root: Tag, sheet: StyleSheet) -> set[int]:
         own = own | parse_declarations(node.get("style") or "")
         if own.get("display", "").lower() == "none":  # What a page hides, it does not count.
             continue
-        change(own, id(node.parent))
-        if "counter" in before.get("content", ""):
-            change(before, id(node))
-            number = _content(before["content"], counters)
+        change(own, id(node), id(node.parent))
+        content = before.get("content", "none")
+        if content.lower() not in ("none", "normal") and before.get("display", "").lower() != "none":
+            # Text such as "*" counts too, though only a number is written here.
+            change(before, _BEFORE, id(node))
+            number = _content(content, counters) if "counter" in content else ""
+            for name in opened.pop(_BEFORE, ()):
+                counters[name].pop()
             if number.strip():
                 waiting.append((node, number.strip()))
                 numbered.add(id(node))
