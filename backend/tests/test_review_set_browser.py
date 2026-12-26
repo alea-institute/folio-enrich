@@ -22,7 +22,7 @@ FRONTEND = BACKEND.parent / "frontend"
     "sameCandidateIdentity", "overlappingLayerVerdicts", "ordinaryIndividualFallback",
     "rapidClassSwapReject", "rapidPropertySwapReject", "rapidIndividualSwapReject",
     "detailNavigation", "propertyCardPicker", "reviewReimport", "unratedNoteDraft",
-    "classExportTiming", "propertyExportTiming", "individualExportTiming", "staleOrdinaryControls",
+    "pressWhilePanelOpens", "classExportTiming", "propertyExportTiming", "individualExportTiming", "staleOrdinaryControls",
     "rapidDoubleClick", "networkFailure", "timeoutSaved", "timeoutUnsaved", "recoveryFailure", "reloadDuringWrite",
     "cancelWinsAcrossPages", "staleExportAcrossPages", "transitionAndToggleGate",
     "heldVerdictAcrossRefresh", "heldRegularAcrossRefresh", "settlementRefreshRetry", "reloadSettlementRefreshRetry",

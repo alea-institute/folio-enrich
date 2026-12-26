@@ -816,11 +816,10 @@
     grid-template-columns: minmax(300px, 0.8fr) minmax(350px, 1.2fr) minmax(280px, 1fr);
     gap: 0;
     height: calc(100vh - 48px);
-    transition: grid-template-columns 0.3s ease;
+    /* No transition: moving columns carry buttons out from under the pointer, and each frame lays out the whole document. */
   }
-  main.no-transition { transition: none !important; }
 
-  /* Detail hidden: third column collapses to 0fr (animatable) */
+  /* Detail hidden: third column collapses to 0fr */
   main.detail-hidden { grid-template-columns: minmax(350px, 1fr) minmax(400px, 1.5fr) 0fr; }
   main.detail-hidden .panel-detail { overflow: hidden; min-width: 0; visibility: hidden; }
 
@@ -6288,7 +6287,6 @@ async function init() {
   const main = document.getElementById('mainLayout');
 
   // Suppress transitions on initial load to prevent animation flash
-  main.classList.add('no-transition');
 
   // Initialize theme toggle and swatches from current data-theme (set by <head> script)
   const currentTheme = document.documentElement.getAttribute('data-theme') || 'mixed';
@@ -6336,13 +6334,6 @@ async function init() {
   if (leftCollapsed === 'true') {
     main.classList.add('left-collapsed');
   }
-
-  // Re-enable transitions after first paint
-  requestAnimationFrame(() => {
-    requestAnimationFrame(() => {
-      main.classList.remove('no-transition');
-    });
-  });
 
   void loadReviewSets();
   const jobLoaded = await (recoveringJob || tryLoadJob());
