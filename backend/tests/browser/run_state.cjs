@@ -195,6 +195,36 @@ async function slowAnswersStayInOrder(browser) {
   await annotated(page).getByText('Smith').waitFor();
 }
 
+// The stream carries the log. When it drops, the finished job still has every entry.
+async function logIsWholeAfterADrop(browser) {
+  const stub = server({ api: ({ path }, _index, jobs) => {
+    // The body ends without a `complete` event, as when the connection drops.
+    if (path.endsWith('/stream')) return sse([['activity', jobs[0].result.metadata.activity_log[0]]]);
+  } });
+  const log = stub.jobs[0].result.metadata.activity_log;
+  log.push({ stage: 'llm_concept', msg: 'found two' }, { stage: 'resolution', msg: 'resolved two' });
+  const { page } = await openApp(browser, stub.api);
+  await submit(page, FIRST);
+  await status(page, 'Completed');
+  const shown = () => page.locator('#activityLog .activity-msg').allTextContents();
+  assert.deepEqual(await shown(), ['log 0', 'found two', 'resolved two']);
+  await page.reload();
+  await annotated(page).getByText('Smith').waitFor();
+  assert.deepEqual(await shown(), ['log 0', 'found two', 'resolved two']);
+}
+
+async function failedRunShowsItsWholeLog(browser) {
+  const stub = server({ api: ({ path }, _index, jobs) => {
+    if (path.endsWith('/stream')) return sse([['activity', jobs[0].result.metadata.activity_log[0]]]);
+  } });
+  Object.assign(stub.jobs[0], { status: 'failed', error: 'no text found' });
+  stub.jobs[0].result.metadata.activity_log.push({ stage: 'orchestrator', msg: 'stopped' });
+  const { page } = await openApp(browser, stub.api);
+  await submit(page, FIRST);
+  await status(page, 'Failed: no text found');
+  assert.deepEqual(await page.locator('#activityLog .activity-msg').allTextContents(), ['log 0', 'stopped']);
+}
+
 async function missingJobEndsRun(browser) {
   const stub = server({ api: ({ method, path }, index) => {
     if (path.endsWith('/stream')) return 'abort';
@@ -243,36 +273,6 @@ async function longResultsSurviveReload(browser) {
   await page.reload();
   await annotated(page).getByText('lease', { exact: true }).waitFor();
   assert.doesNotMatch(await annotated(page).textContent(), /Smith/);
-}
-
-// The stream carries the log. When it drops, the finished job still has every entry.
-async function logIsWholeAfterADrop(browser) {
-  const stub = server({ api: ({ path }, _index, jobs) => {
-    // The body ends without a `complete` event, as when the connection drops.
-    if (path.endsWith('/stream')) return sse([['activity', jobs[0].result.metadata.activity_log[0]]]);
-  } });
-  const log = stub.jobs[0].result.metadata.activity_log;
-  log.push({ stage: 'llm_concept', msg: 'found two' }, { stage: 'resolution', msg: 'resolved two' });
-  const { page } = await openApp(browser, stub.api);
-  await submit(page, FIRST);
-  await status(page, 'Completed');
-  const shown = () => page.locator('#activityLog .activity-msg').allTextContents();
-  assert.deepEqual(await shown(), ['log 0', 'found two', 'resolved two']);
-  await page.reload();
-  await annotated(page).getByText('Smith').waitFor();
-  assert.deepEqual(await shown(), ['log 0', 'found two', 'resolved two']);
-}
-
-async function failedRunShowsItsWholeLog(browser) {
-  const stub = server({ api: ({ path }, _index, jobs) => {
-    if (path.endsWith('/stream')) return sse([['activity', jobs[0].result.metadata.activity_log[0]]]);
-  } });
-  Object.assign(stub.jobs[0], { status: 'failed', error: 'no text found' });
-  stub.jobs[0].result.metadata.activity_log.push({ stage: 'orchestrator', msg: 'stopped' });
-  const { page } = await openApp(browser, stub.api);
-  await submit(page, FIRST);
-  await status(page, 'Failed: no text found');
-  assert.deepEqual(await page.locator('#activityLog .activity-msg').allTextContents(), ['log 0', 'stopped']);
 }
 
 run({
