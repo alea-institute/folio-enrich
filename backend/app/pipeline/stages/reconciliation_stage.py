@@ -206,7 +206,7 @@ class ReconciliationStage(PipelineStage):
     def _apply_pos_penalties(job: Job) -> int:
         """Penalize annotations where POS tag mismatches expected concept sense."""
         from app.config import settings
-        from app.services.nlp.pos_lookup import get_majority_pos
+        from app.services.nlp.pos_lookup import SentenceIndex, get_majority_pos
 
         if not settings.pos_confidence_enabled or not settings.pos_tagging_enabled:
             return 0
@@ -215,6 +215,7 @@ class ReconciliationStage(PipelineStage):
         if not sentence_pos:
             return 0
 
+        sentences = SentenceIndex(sentence_pos)
         penalty = settings.pos_concept_mismatch_penalty
         adjusted = 0
 
@@ -230,7 +231,7 @@ class ReconciliationStage(PipelineStage):
             if not is_single_word:
                 continue
 
-            pos = get_majority_pos(ann.span.start, ann.span.end, sentence_pos)
+            pos = get_majority_pos(ann.span.start, ann.span.end, sentences)
             if pos is None:
                 continue
 

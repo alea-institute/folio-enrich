@@ -6,11 +6,41 @@ EarlyTripleStage (spaCy dependency parsing).
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections import Counter
+from collections.abc import Iterable
+from itertools import accumulate, pairwise
+
+
+class SentenceIndex:
+    """The sentences of ``sentence_pos``, looked up by place.
+
+    A stage asks once for each annotation, and a walk through the whole
+    document every time is quadratic in its length.
+    """
+
+    def __init__(self, sentences: list[dict]) -> None:
+        self._sentences = sentences
+        self._starts = [sent.get("start", 0) for sent in sentences]
+        self._reach = list(accumulate((sent.get("end", 0) for sent in sentences), max))
+        self._in_order = all(a <= b for a, b in pairwise(self._starts))
+
+    def __len__(self) -> int:
+        return len(self._sentences)
+
+    def near(self, char_start: int, char_end: int) -> Iterable[dict]:
+        """The sentences that can overlap [char_start, char_end), in document order."""
+        first = bisect_right(self._reach, char_start)
+        last = bisect_left(self._starts, char_end) if self._in_order else len(self._sentences)
+        return (self._sentences[i] for i in range(first, last))
+
+
+def _near(sentences: list[dict] | SentenceIndex, char_start: int, char_end: int) -> Iterable[dict]:
+    return sentences.near(char_start, char_end) if isinstance(sentences, SentenceIndex) else sentences
 
 
 def get_pos_for_span(
-    char_start: int, char_end: int, sentence_pos_list: list[dict]
+    char_start: int, char_end: int, sentence_pos_list: list[dict] | SentenceIndex
 ) -> list[str]:
     """Return universal POS tags for tokens overlapping [char_start, char_end).
 
@@ -22,7 +52,7 @@ def get_pos_for_span(
         return []
 
     # Find sentence(s) containing the span
-    for sent in sentence_pos_list:
+    for sent in _near(sentence_pos_list, char_start, char_end):
         sent_start = sent.get("start", 0)
         sent_end = sent.get("end", 0)
         # Span must overlap with sentence
@@ -58,7 +88,7 @@ def get_pos_for_span(
 
 
 def get_majority_pos(
-    char_start: int, char_end: int, sentence_pos_list: list[dict]
+    char_start: int, char_end: int, sentence_pos_list: list[dict] | SentenceIndex
 ) -> str | None:
     """Return the most frequent POS tag in the span, or None if no data."""
     tags = get_pos_for_span(char_start, char_end, sentence_pos_list)
@@ -68,13 +98,13 @@ def get_majority_pos(
 
 
 def get_fine_tags_for_span(
-    char_start: int, char_end: int, sentence_pos_list: list[dict]
+    char_start: int, char_end: int, sentence_pos_list: list[dict] | SentenceIndex
 ) -> list[str]:
     """Return Penn Treebank fine tags for tokens overlapping the span."""
     if not sentence_pos_list:
         return []
 
-    for sent in sentence_pos_list:
+    for sent in _near(sentence_pos_list, char_start, char_end):
         sent_start = sent.get("start", 0)
         sent_end = sent.get("end", 0)
         if char_start >= sent_end or char_end <= sent_start:

@@ -68,6 +68,27 @@ class _MentionIndex:
         ]
 
 
+class _PropertyWordings:
+    """The properties a predicate names in words. The same few wordings recur throughout a document."""
+
+    def __init__(self, properties: list[PropertyAnnotation]) -> None:
+        self._first: dict[tuple[str, str], PropertyAnnotation] = {}
+        for prop in properties:
+            wording = prop.property_text.lower()
+            self._first.setdefault((wording, prop.folio_iri or prop.folio_label or wording), prop)
+        self._found: dict[str, list[PropertyAnnotation]] = {}
+
+    def named_in(self, predicate: str) -> list[PropertyAnnotation]:
+        """Each property whose wording occurs in *predicate*: its first mention, once."""
+        if predicate not in self._found:
+            first: dict[str, PropertyAnnotation] = {}
+            for (wording, key), prop in self._first.items():
+                if contains_phrase(predicate, wording):
+                    first.setdefault(key, prop)
+            self._found[predicate] = list(first.values())
+        return self._found[predicate]
+
+
 class TripleEnrichmentStage(PipelineStage):
     @property
     def name(self) -> str:
@@ -82,11 +103,12 @@ class TripleEnrichmentStage(PipelineStage):
             ann for ann in job.result.annotations if ann.state != "rejected" and ann.concepts
         )
         properties = _SpanIndex(job.result.properties)
+        wordings = _PropertyWordings(job.result.properties)
 
         for triple in job.result.triples:
             self._link_individuals(triple, mentions)
             self._link_concepts(triple, concepts)
-            self._link_properties(triple, properties, job.result.properties)
+            self._link_properties(triple, properties, wordings)
 
         # Backward-compatible metadata
         job.result.metadata["spo_triples"] = []
@@ -189,7 +211,7 @@ class TripleEnrichmentStage(PipelineStage):
 
     @staticmethod
     def _link_properties(
-        triple: SPOTriple, by_span: _SpanIndex, properties: list[PropertyAnnotation]
+        triple: SPOTriple, by_span: _SpanIndex, wordings: _PropertyWordings
     ) -> None:
         """Link the properties annotated on the verb itself.
 
@@ -200,13 +222,7 @@ class TripleEnrichmentStage(PipelineStage):
         """
         matched = by_span.overlapping(triple.predicate_span) if triple.predicate_span else []
         if not matched:
-            predicate = triple.predicate.lower()
-            first: dict[str, PropertyAnnotation] = {}
-            for prop in properties:
-                if contains_phrase(predicate, prop.property_text.lower()):
-                    key = prop.folio_iri or prop.folio_label or prop.property_text.lower()
-                    first.setdefault(key, prop)
-            matched = list(first.values())
+            matched = wordings.named_in(triple.predicate.lower())
         triple.predicate_links.extend(
             TripleLink(
                 entity_type="property",

@@ -28,10 +28,13 @@ def deduplicate_properties(properties: list[PropertyAnnotation]) -> list[Propert
     )
 
     kept: list[PropertyAnnotation] = []
+    open_places: list[int] = []  # Where *kept* holds a span that a later one can still overlap.
 
     for prop in sorted_props:
         dominated = False
-        for i, existing in enumerate(kept):
+        open_places = [i for i in open_places if kept[i].span.end > prop.span.start]
+        for i in open_places:
+            existing = kept[i]
             # No overlap
             if prop.span.start >= existing.span.end or prop.span.end <= existing.span.start:
                 continue
@@ -64,6 +67,7 @@ def deduplicate_properties(properties: list[PropertyAnnotation]) -> list[Propert
             break
 
         if not dominated:
+            open_places.append(len(kept))
             kept.append(prop)
 
     kept.sort(key=lambda p: (p.span.start, -(p.span.end - p.span.start)))
