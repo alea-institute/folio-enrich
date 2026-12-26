@@ -422,9 +422,10 @@ class AddressExtractor(EntityExtractor):
         return 0.87
 
     _PATTERN = re.compile(
-        r"\d{1,5}\s+[A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*"
+        # Not the end of a longer number, as in "2.1" or "1,200", nor an amount.
+        r"(?<![\w$])(?<!\d[.,])\d{1,5}\s+[A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*"
         r"\s+(?:Street|St|Avenue|Ave|Boulevard|Blvd|Road|Rd|Drive|Dr|"
-        r"Lane|Ln|Way|Court|Ct|Place|Pl|Circle|Cir|Terrace|Ter|Pike|Highway|Hwy)"
+        r"Lane|Ln|Way|Court|Ct|Place|Pl|Circle|Cir|Terrace|Ter|Pike|Highway|Hwy)\b"
         r"\.?"
         r"(?:,?\s+(?:Suite|Ste|Apt|Unit|Floor|Fl|Room|Rm)\.?\s*\d+)?"
         r"(?:,?\s+[A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*)?"
@@ -707,6 +708,9 @@ _ents_lock = threading.Lock()
 _ents_cache: tuple[str, list[tuple[str, int, int, str]]] | None = None
 
 
+_NEXT_QUOTED_LINE = re.compile(r"\s*\n[ \t]*>[>\s]*\Z")
+
+
 def _spacy_entities(text: str) -> list[tuple[str, int, int, str]] | None:
     """Return ``(text, start, end, label)`` for every spaCy entity in *text*.
 
@@ -726,10 +730,12 @@ def _spacy_entities(text: str) -> list[tuple[str, int, int, str]] | None:
     ents: list[tuple[str, int, int, str]] = []
     for offset, chunk in iter_spacy_chunks(text):
         doc = nlp(chunk)
-        ents.extend(
-            (ent.text, ent.start_char + offset, ent.end_char + offset, ent.label_)
-            for ent in doc.ents
-        )
+        for ent in doc.ents:
+            # An email's signature line runs into the ">" that begins the next one.
+            name = _NEXT_QUOTED_LINE.sub("", ent.text)
+            if name:
+                start = ent.start_char + offset
+                ents.append((name, start, start + len(name), ent.label_))
     with _ents_lock:
         _ents_cache = (text, ents)
     return ents
