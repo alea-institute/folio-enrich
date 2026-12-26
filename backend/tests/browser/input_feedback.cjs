@@ -317,4 +317,5 @@ run({
   failedUploadSaysWhy, droppedConnectionSaysWhy, emptyFileSaysSo, emptyEnrichSaysSo, lastUploadWins,
   enrichWaitsForUpload, typingDuringUploadIsKept, clearCancelsUpload, sameFileLoadsAgain, keyboardOpensFilePicker,
   rejectedRequestIsReadable, strayDropsKeepThePage, unreadableTypesAreRefused, windowsTextKeepsItsQuotes,
-  uploadLeavesTheDemo, failedUploadSaysWhatToDo, failedRunSaysWhatToDo, failedExportSaysWhatToDo });
+  uploadLeavesTheDemo, failedUploadSaysWhatToDo, failedRunSaysWhatToDo, failedExportSaysWhatToDo,
+});
