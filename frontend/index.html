@@ -7071,7 +7071,7 @@ async function testSettingsProvider(providerName) {
       status.className = 'test-status error';
     }
   } catch (e) {
-    status.textContent = e.message;
+    status.textContent = failureSentence(e);
     status.className = 'test-status error';
   }
 }
@@ -7325,7 +7325,7 @@ async function _refreshFolioModal() {
     }
   } catch (e) {
     _setFolioStatusUnknown();
-    _setFolioModalError('Failed to connect to backend: ' + e.message);
+    _setFolioModalError('Could not load the status: ' + failureReason(e));
   }
 }
 
@@ -7349,7 +7349,7 @@ async function checkFolioUpdateFromModal() {
     }
     await _refreshFolioModal();
   } catch (e) {
-    await _folioActionFailed('Check failed: ' + e.message);
+    await _folioActionFailed('Check failed: ' + failureReason(e));
   } finally {
     btn.disabled = false;
     btn.textContent = origText;
@@ -7391,7 +7391,7 @@ async function applyFolioUpdateFromModal() {
       await _folioActionFailed(data.status?.error || 'Update could not be applied — check server logs');
     }
   } catch (e) {
-    await _folioActionFailed('Apply failed: ' + e.message);
+    await _folioActionFailed('Apply failed: ' + failureReason(e));
   }
 }
 
@@ -7428,7 +7428,7 @@ function rollbackFolioFromModal() {
       }
       return _folioActionFailed(data.status?.error || 'Rollback failed');
     })
-    .catch(e => _folioActionFailed('Rollback failed: ' + e.message));
+    .catch(e => _folioActionFailed('Rollback failed: ' + failureReason(e)));
 }
 
 function saveFolioAutoSettings() {
@@ -7762,6 +7762,20 @@ function dropUpload() {
   setUnreadNotice();
 }
 
+// Why a request failed, to follow a colon. For a lost connection each browser has its own words
+// ("Failed to fetch", "NetworkError…", "Load failed"), and for an error page they are about JSON.
+function failureReason(error) {
+  if (error instanceof TypeError && /fetch|network|load failed|connection/i.test(error.message)) return 'the server could not be reached. Check your connection, then try again.';
+  if (error instanceof SyntaxError) return 'the server sent an unreadable answer. Try again in a minute.';
+  return error?.message || String(error);
+}
+
+// The same as a sentence of its own.
+function failureSentence(error) {
+  const reason = failureReason(error);
+  return reason.charAt(0).toUpperCase() + reason.slice(1);
+}
+
 // FastAPI sends a string for its own errors and a list for a rejected request body.
 function errorDetail(err, fallback) {
   const detail = err?.detail;
@@ -8045,7 +8059,7 @@ async function submitEnrichmentForTransition() {
     startSSE();
   } catch (e) {
     if (reviewing && currentJobId !== originJobId) return;
-    setStatus(`Error: ${e instanceof TypeError ? 'the server could not be reached. Check your connection, then try again.' : e.message}`, 'failed');
+    setStatus(`Error: ${failureReason(e)}`, 'failed');
     resetButton();
     // Submit failed before any stream/poll started — nothing will re-enable the
     // switcher via the normal end path, so release the lock here.
@@ -13543,7 +13557,7 @@ async function openGraphModal(iriHash) {
   } catch (e) {
     if (request !== _graphRequest) return;
     console.error('Graph load error:', e);
-    document.getElementById('graphModalTitle').textContent = e.message || 'Failed to load graph';
+    document.getElementById('graphModalTitle').textContent = failureSentence(e);
   }
 }
 
@@ -14189,7 +14203,7 @@ async function loadInsights() {
     renderInsightsPanel(data);
   } catch (e) {
     if (!stillWanted()) return;
-    panel.innerHTML = '<div class="insights-empty">Failed to load insights</div>';
+    panel.innerHTML = `<div class="insights-empty">Could not load insights. <button type="button" class="secondary small" onclick="loadInsights().then(() => document.querySelector('#insightsPanel button')?.focus())">Try again</button></div>`;
   }
 }
 
@@ -14997,7 +15011,7 @@ function applyPropositionSettings(value) {
 }
 
 function propositionApiError(error) {
-  _showInfoToast(error.message || String(error));
+  _showInfoToast(failureSentence(error));
   if (error.goldAuthFailure) {
     setPropositionAccessState('Annotation access expired or was rejected. Use a fresh scoped link.', true);
     document.getElementById('propositionAnnotationTokenInput')?.focus();
@@ -15171,7 +15185,7 @@ async function ensurePropositionSession(force, { lookupOnly = false } = {}) {
   } catch (error) {
     if (!isCurrent()) return;
     read.status = 'error';
-    read.error = error.message || String(error);
+    read.error = failureReason(error).replace(/\.$/, '');
     if (error.goldAuthFailure) propositionApiError(error);
   } finally {
     if (isCurrent()) renderPropositionReadState();
@@ -15200,7 +15214,7 @@ async function refreshPropositionCompleteness(activeJobId = currentJobId, active
   } catch (error) {
     if (!isCurrent()) return false;
     read.status = 'error';
-    read.error = error.message || String(error);
+    read.error = failureReason(error).replace(/\.$/, '');
     if (error.goldAuthFailure) propositionApiError(error);
   } finally {
     if (isCurrent()) renderPropositionReadState();
@@ -15907,7 +15921,7 @@ async function postJobRequest(path, options) {
     if (jobId !== currentJobId) return;
     postJobBusy = false;
     postJobOptimistic = null;
-    postJobError = `Could not update this job: ${e.message}`;
+    postJobError = `Could not update this job: ${failureReason(e)}`;
     renderPostJob();
     refreshPostJob();
   }
@@ -16211,7 +16225,7 @@ function clearPropositionCardError(card) {
 function showPropositionCardError(card, error) {
   clearPropositionCardError(card);
   const message = card.querySelector('.proposition-field-error');
-  message.textContent = error.message || String(error);
+  message.textContent = failureSentence(error);
   message.hidden = false;
   const controls = (error.fields || []).map(field => card.querySelector(`[data-field="${field}"]`));
   controls.forEach(control => {
@@ -16331,7 +16345,7 @@ async function drainPropositionSaves(queue) {
           else renderPropositionSaveState();
         }
       } catch (error) {
-        operation.error = error.message || String(error);
+        operation.error = failureReason(error);
         if (propositionSession?.session_id === queue.sessionId) { renderPropositionSaveState(); propositionApiError(error); }
         break;
       }
@@ -16824,7 +16838,7 @@ async function downloadExport(path, filename, verdict = false) {
   } catch (e) {
     if (!stillDisplayed()) discarded();
     else if (job) setReviewQueueNotice(e.message ? `Export failed: ${e.message}` : 'Export failed. Try again.');
-    else alert(`Export failed: ${e instanceof TypeError ? 'the server could not be reached. Check your connection, then try again.' : e.message}`);
+    else alert(`Export failed: ${failureReason(e)}`);
   } finally {
     release();
   }
@@ -16954,7 +16968,7 @@ async function generateSynthetic() {
     // Auto-enrich
     submitEnrichment();
   } catch (e) {
-    if (stillDisplayed()) alert('Generation failed: ' + e.message);
+    if (stillDisplayed()) alert('Generation failed: ' + failureReason(e));
   } finally {
     if (_syntheticRequest === request) {
       btn.disabled = false;
