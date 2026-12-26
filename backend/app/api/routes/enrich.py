@@ -64,7 +64,8 @@ class EnrichRequest(BaseModel):
     # deterministic urn:sha256: URI of the canonical text is used.
     source_uri: str | None = None
     # The notices that /enrich/extract returned with this text, kept with the job.
-    notices: list[Annotated[str, Field(max_length=1000)]] = Field(default_factory=list, max_length=10)
+    # A long scan can name thousands of pages, and a refused notice would refuse the run.
+    notices: list[Annotated[str, Field(max_length=100_000)]] = Field(default_factory=list, max_length=10)
     # Post-job flow (None = use the server default from settings):
     # wait for a human review after the pipeline finishes, and/or push the
     # job's propositions record to folio-insights (after review, if any).

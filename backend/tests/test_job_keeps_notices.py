@@ -7,6 +7,7 @@ from app.main import app
 from app.models.document import DocumentInput
 from app.models.job import Job
 from app.pipeline.orchestrator import PipelineOrchestrator
+from app.services.ingestion.pdf_ingestor import _scanned_notice
 
 NOTICE = "Page 2 of 3 gave no text. It holds an image and may need text recognition (OCR)."
 
@@ -27,11 +28,16 @@ async def test_the_job_keeps_the_notices(monkeypatch):
     assert (await _submit(monkeypatch, notices=[NOTICE]))["notices"] == [NOTICE]
 
 
+async def test_a_scan_with_thousands_of_unread_pages_still_runs(monkeypatch):
+    notice = _scanned_notice(list(range(1, 4000, 2)), 4000)
+    assert (await _submit(monkeypatch, notices=[notice]))["notices"] == [notice]
+
+
 async def test_a_job_without_notices_looks_as_before(monkeypatch):
     assert "notices" not in await _submit(monkeypatch)
 
 
-@pytest.mark.parametrize("notices", [["x"] * 11, ["x" * 1001], "x"], ids=["many", "long", "no-list"])
+@pytest.mark.parametrize("notices", [["x"] * 11, ["x" * 100_001], "x"], ids=["many", "long", "no-list"])
 async def test_a_request_cannot_store_unbounded_notices(monkeypatch, notices):
     assert await _submit(monkeypatch, notices=notices) == 422
 
