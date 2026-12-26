@@ -14543,37 +14543,40 @@ function renderTriples(triples, isFirstClass) {
     const linkClass = hasLink ? 'triple-linked' : 'triple-unlinked';
 
     // Build link badges
-    let subjBadges = '';
-    let objBadges = '';
-    let predBadges = '';
-    if (isFirstClass) {
-      for (const link of (t.subject_links || [])) {
-        if (link.entity_type === 'individual') subjBadges += `<span style="font-size:9px;background:var(--individual-citation);color:var(--bg);padding:0 4px;border-radius:3px;margin-left:3px" title="Individual: ${escapeAttr(link.folio_label || '')}">IND</span>`;
-        else if (link.entity_type === 'concept') subjBadges += `<span style="font-size:9px;background:var(--accent);color:var(--on-accent);padding:0 4px;border-radius:3px;margin-left:3px" title="Concept: ${escapeAttr(link.folio_label || '')}">CLS</span>`;
-      }
-      for (const link of (t.object_links || [])) {
-        if (link.entity_type === 'individual') objBadges += `<span style="font-size:9px;background:var(--individual-citation);color:var(--bg);padding:0 4px;border-radius:3px;margin-left:3px" title="Individual: ${escapeAttr(link.folio_label || '')}">IND</span>`;
-        else if (link.entity_type === 'concept') objBadges += `<span style="font-size:9px;background:var(--accent);color:var(--on-accent);padding:0 4px;border-radius:3px;margin-left:3px" title="Concept: ${escapeAttr(link.folio_label || '')}">CLS</span>`;
-      }
-      for (const link of (t.predicate_links || [])) {
-        if (link.entity_type === 'property') predBadges += `<span style="font-size:9px;background:var(--property-underline);color:var(--bg);padding:0 4px;border-radius:3px;margin-left:3px" title="Property: ${escapeAttr(link.folio_label || '')}">PROP</span>`;
-      }
-    }
+    const badges = links => isFirstClass ? tripleLinkBadges(links) : '';
 
     const voiceBadge = t.voice === 'passive' ? `<span style="font-size:9px;background:color-mix(in srgb, var(--orange) 60%, var(--text));color:var(--bg);padding:0 4px;border-radius:3px;margin-left:4px">passive</span>` : '';
 
     html += `<div class="triple-item ${linkClass}" style="padding:8px;border:1px solid var(--border);border-radius:6px;margin-bottom:4px">
-      <span style="color:color-mix(in srgb, var(--cyan) 60%, var(--text));font-weight:600">${escapeHtml(t.subject || '')}</span>${subjBadges}
+      <span style="color:color-mix(in srgb, var(--cyan) 60%, var(--text));font-weight:600">${escapeHtml(t.subject || '')}</span>${badges(t.subject_links)}
       <span style="color:var(--text-dim)"> \u2192 </span>
-      <span style="color:color-mix(in srgb, var(--orange) 60%, var(--text))">${escapeHtml(t.predicate || '')}</span>${predBadges}${voiceBadge}
+      <span style="color:color-mix(in srgb, var(--orange) 60%, var(--text))">${escapeHtml(t.predicate || '')}</span>${badges(t.predicate_links)}${voiceBadge}
       <span style="color:var(--text-dim)"> \u2192 </span>
-      <span style="color:var(--purple);font-weight:600">${escapeHtml(t.object || '')}</span>${objBadges}
+      <span style="color:var(--purple);font-weight:600">${escapeHtml(t.object || '')}</span>${badges(t.object_links)}
       ${t.sentence ? `<div style="font-size:10px;color:var(--text-dim);margin-top:4px;font-style:italic">"${escapeHtml(t.sentence.slice(0,120))}${t.sentence.length > 120 ? '...' : ''}"</div>` : ''}
     </div>`;
   }
 
   html += '</div>';
   container.innerHTML = html;
+}
+
+const TRIPLE_LINK_BADGES = {
+  individual: ['Individual', 'IND', 'var(--individual-citation)', 'var(--bg)'],
+  concept: ['Concept', 'CLS', 'var(--accent)', 'var(--on-accent)'],
+  property: ['Property', 'PROP', 'var(--property-underline)', 'var(--bg)'],
+};
+
+// A phrase links to every tag it covers, so one concept can come back dozens of times. Show it once.
+function tripleLinkBadges(links) {
+  const shown = new Set();
+  return (links || []).map(({ entity_type: type, folio_iri: iri, folio_label: label }) => {
+    const key = JSON.stringify([type, iri || null, label || '']);
+    if (!Object.hasOwn(TRIPLE_LINK_BADGES, type) || shown.has(key)) return '';
+    shown.add(key);
+    const [name, short, background, color] = TRIPLE_LINK_BADGES[type];
+    return `<span style="font-size:9px;background:${background};color:${color};padding:0 4px;border-radius:3px;margin-left:3px" title="${name}: ${escapeAttr(label || '')}">${short}</span>`;
+  }).join('');
 }
 
 function filterTriples(filter, btnEl) {
