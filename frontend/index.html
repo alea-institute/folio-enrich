@@ -5099,6 +5099,8 @@ const EXEMPLAR_DEMO_SLUGS = new Set([
 
 function cacheState() {
   if (!currentJob || !currentJobId) return;
+  // Back and Forward find the document through its history entry. The address stays as it is.
+  if (!isDemoMode && !isReviewSet() && history.state?.job !== currentJobId) history.replaceState({ job: currentJobId }, '');
   const cacheKey = isDemoMode && currentDemoSlug
     ? 'folio_demo_cache_' + activeOntology + '_' + currentDemoSlug
     : 'folio_enrich_cache';
@@ -6095,7 +6097,7 @@ function showJobLoading() {
   };
 }
 
-async function loadJobForTransition(params, { snapshot, keepUrl = false } = {}) {
+async function loadJobForTransition(params, { snapshot, keepUrl = false, stillWanted = () => true } = {}) {
   const jobId = params.get('job');
   const originJobId = currentJobId;
   let doneLoading;
@@ -6104,7 +6106,7 @@ async function loadJobForTransition(params, { snapshot, keepUrl = false } = {}) 
     if (!job) {
       doneLoading = showJobLoading();
       const resp = await fetch(`${API}/enrich/${encodeURIComponent(jobId)}`, { cache: 'no-store' });
-      if (currentJobId !== originJobId) return false;
+      if (currentJobId !== originJobId || !stillWanted()) return false;
       if (!resp.ok) {
         if (resp.status === 404) showDemoToast('Job not found — opening the enrichment workspace instead.');
         else showDemoToast('Job unavailable — opening the enrichment workspace instead.');
@@ -6112,7 +6114,15 @@ async function loadJobForTransition(params, { snapshot, keepUrl = false } = {}) 
       }
       job = await resp.json();
     }
-    if (currentJobId !== originJobId) return false;
+    if (currentJobId !== originJobId || !stillWanted()) return false;
+    // Back or Forward to a run that has not finished, or that failed: follow it again. The stream says why it failed.
+    if (history.state?.job === jobId && job?.id && job.status !== 'completed') {
+      if (isDemoMode) exitDemoMode();
+      clearResultsOnly();
+      resumeRun({ jobId, filename: job.input?.filename, ontology: job.input?.ontology, docInput: job.input?.content, notices: job.input?.notices });
+      rememberRun();
+      return true;
+    }
     if (!job?.result || job.status !== 'completed') {
       showDemoToast('Job is not complete — opening the enrichment workspace instead.');
       return false;
@@ -6176,7 +6186,7 @@ async function loadJobForTransition(params, { snapshot, keepUrl = false } = {}) 
       params.delete('gold_session');
     }
     const qs = params.toString();
-    if (!keepUrl) history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : ''));
+    if (!keepUrl) history.replaceState(history.state, '', window.location.pathname + (qs ? '?' + qs : ''));
     return true;
   } catch (error) {
     if (currentJobId !== originJobId) return false;
@@ -6422,6 +6432,14 @@ function navigateWorkspaceHistory() {
       }
       return;
     }
+    const { job, cleared } = history.state || {};
+    if (job && !restoreUrl) {
+      const wanted = new URLSearchParams(params);
+      wanted.set('job', job);
+      if (job !== currentJobId || isDemoMode) await loadJobForTransition(wanted, { stillWanted: () => history.state?.job === job });
+      return;
+    }
+    if (cleared && !restoreUrl) return clearWorkspace({ preserveUrl: true });
     const slug = params.get('demo');
     const ontology = params.get('ontology') || 'folio';
     if (slug) {
@@ -8003,7 +8021,8 @@ async function submitEnrichmentForTransition() {
     clearCache();
     const url = new URL(location.href);
     for (const name of ['job', 'tab', 'gold_session']) url.searchParams.delete(name);
-    history.replaceState(null, '', url);
+    // Keep the way back to a document that this run replaces.
+    history[history.state?.job ? 'pushState' : 'replaceState']({ job: data.job_id }, '', url);
     setCurrentJobId(data.job_id);
     rememberRun();
     onPostJobSubmitted(postJobChoices, data.post_job);
@@ -17022,11 +17041,14 @@ function clearWorkspace({ preserveUrl = false } = {}) {
   syncOntologyUI();
   try {
     const _p = new URLSearchParams(window.location.search);
-    if (!preserveUrl && (_p.has('demo') || isReviewSet())) {
+    const leavesDocument = !!history.state?.job;
+    if (!preserveUrl && (_p.has('demo') || isReviewSet() || leavesDocument)) {
       _p.delete('demo');
       if (isReviewSet()) _p.delete('job');
       const _qs = _p.toString();
-      history.replaceState(null, '', window.location.pathname + (_qs ? '?' + _qs : ''));
+      const _url = window.location.pathname + (_qs ? '?' + _qs : '');
+      if (leavesDocument) history.pushState({ cleared: true }, '', _url);
+      else history.replaceState(null, '', _url);
     }
   } catch (e) { /* ignore */ }
   const ta = document.getElementById('docInput');

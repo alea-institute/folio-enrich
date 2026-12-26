@@ -245,7 +245,132 @@ async function longResultsSurviveReload(browser) {
   assert.doesNotMatch(await annotated(page).textContent(), /Smith/);
 }
 
+// A run replaces the document on screen. Back and Forward must reach each reviewed document again.
+async function backReturnsToTheLastDocument(browser) {
+  const stub = server();
+  const { page, errors, settled } = await openApp(browser, stub.api);
+  const shows = async (index) => {
+    await annotated(page).getByText(['Smith', 'lease'][index], { exact: true }).waitFor();
+    await settled();
+    assert.equal(await page.evaluate(() => currentJobId), IDS[index]);
+    assert.equal(await page.locator('#docInput').inputValue(), [FIRST, SECOND][index]);
+  };
+  await submit(page, FIRST);
+  await shows(0);
+  stub.jobs[0].result.annotations[0].state = 'rejected';  // the reviewer removed a tag
+  await submit(page, SECOND);
+  await shows(1);
+  await page.goBack();
+  await shows(0);
+  assert.equal(await page.evaluate(() => currentJob.result.annotations[0].state), 'rejected');
+  await page.goForward();
+  await shows(1);
+  // Two quick steps end on the entry the browser ends on.
+  await page.evaluate(() => {
+    window.addEventListener('popstate', () => history.forward(), { once: true });
+    history.back();
+  });
+  await page.waitForTimeout(300);
+  await shows(1);
+  await page.goBack();
+  await shows(0);
+  await page.reload();
+  await shows(0);
+  assert.deepEqual(errors, []);
+}
+
+async function backUndoesClear(browser) {
+  const { page, settled } = await openApp(browser, server().api);
+  await submit(page, FIRST);
+  await annotated(page).getByText('Smith').waitFor();
+  await page.getByRole('button', { name: 'Clear', exact: true }).click();
+  assert.equal(await annotated(page).textContent(), '');
+  await page.goBack();
+  await annotated(page).getByText('Smith').waitFor();
+  await settled();
+  await page.goForward();
+  await status(page, 'Ready');
+  assert.equal(await annotated(page).textContent(), '');
+  assert.equal(await page.locator('#docInput').inputValue(), '');
+}
+
+async function backReturnsFromADemo(browser) {
+  const { page } = await openApp(browser, server().api);
+  await submit(page, FIRST);
+  await annotated(page).getByText('Smith').waitFor();
+  await page.evaluate(() => loadDemoExemplar('motion'));
+  await status(page, 'Demo:');
+  await page.goBack();
+  await annotated(page).getByText('Smith').waitFor();
+  await status(page, 'Completed: 1 annotations');
+  assert.equal(await page.evaluate(() => isDemoMode), false);
+}
+
+async function forwardFollowsTheRunAgain(browser) {
+  let streams = 0;
+  const stub = server({ api: ({ path }, index, jobs) => {
+    if (index !== 1 || !path.endsWith('/stream')) return undefined;
+    if (!streams++) return 'handled';
+    jobs[1].status = 'completed';
+    return undefined;
+  } });
+  stub.jobs[1].status = 'enriching';
+  const { page, errors } = await openApp(browser, stub.api);
+  await submit(page, FIRST);
+  await annotated(page).getByText('Smith').waitFor();
+  await submit(page, SECOND);
+  await status(page, 'submitted');
+  await page.goBack();
+  await annotated(page).getByText('Smith').waitFor();
+  assert.equal(await page.locator('#enrichBtn').isDisabled(), false);
+  await page.goForward();
+  await status(page, 'Completed');
+  await annotated(page).getByText('lease', { exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+}
+
+// The box holds the run's text again, so the warning about its unread pages must stand beside it.
+async function forwardKeepsTheUnreadNotice(browser) {
+  const notice = 'Page 2 of 3 gave no text.';
+  const stub = server({ api: ({ path }, index) => index === 1 && path.endsWith('/stream') ? 'handled' : undefined });
+  Object.assign(stub.jobs[1], { status: 'enriching' }).input.notices = [notice];
+  const { page } = await openApp(browser, stub.api);
+  await submit(page, FIRST);
+  await annotated(page).getByText('Smith').waitFor();
+  await submit(page, SECOND);
+  await status(page, 'submitted');
+  await page.goBack();
+  await annotated(page).getByText('Smith').waitFor();
+  assert.equal(await page.locator('#unreadNotice').textContent(), '');
+  await page.goForward();
+  await status(page, 'Reconnecting');
+  assert.equal(await page.locator('#docInput').inputValue(), SECOND);
+  assert.equal(await page.locator('#unreadNotice').textContent(), notice);
+}
+
+// A failed run keeps its text and its reason. The document before it must not stand in its place.
+async function forwardReachesAFailedRun(browser) {
+  const stub = server({ api: ({ path }, index) => index === 1 && path.endsWith('/stream')
+    ? sse([['complete', { status: 'failed', error: 'The model gave no answer' }]]) : undefined });
+  Object.assign(stub.jobs[1], { status: 'failed', error: 'The model gave no answer' });
+  const { page, errors } = await openApp(browser, stub.api);
+  await submit(page, FIRST);
+  await annotated(page).getByText('Smith').waitFor();
+  await submit(page, SECOND);
+  await status(page, 'The model gave no answer');
+  await page.goBack();
+  await annotated(page).getByText('Smith').waitFor();
+  await page.goForward();
+  await status(page, 'The model gave no answer');
+  assert.equal(await page.locator('#docInput').inputValue(), SECOND);
+  assert.equal(await annotated(page).textContent(), '');
+  assert.equal(await page.locator('#enrichBtn').isDisabled(), false);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('folio_enrich_running')), null);
+  assert.deepEqual(errors, []);
+}
+
 run({
+  backReturnsToTheLastDocument, backUndoesClear, backReturnsFromADemo, forwardFollowsTheRunAgain, forwardKeepsTheUnreadNotice, forwardReachesAFailedRun,
   secondRunStartsClean, reloadDuringRunResumes, reloadResumesWithoutStoredText, clearDuringRun,
   demoDuringRun, clearEmptiesEveryTab, resultsLoadAfterServerError, lateResultsLeaveNewWorkAlone,
   slowAnswersStayInOrder, missingJobEndsRun, lostConnectionSaysSo, longResultsSurviveReload,
