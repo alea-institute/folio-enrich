@@ -12,6 +12,7 @@ from functools import partial
 from uuid import uuid4
 
 from app.models.annotation import Individual, IndividualClassLink, Span, StageEvent
+from app.services.individual.heading_names import Headings
 
 logger = logging.getLogger(__name__)
 
@@ -711,6 +712,21 @@ _ents_cache: tuple[str, list[tuple[str, int, int, str]]] | None = None
 _NEXT_QUOTED_LINE = re.compile(r"\s*\n[ \t]*>[>\s]*\Z")
 
 
+def _without_headings(text: str, ents: list[tuple[str, int, int, str]]) -> list[tuple[str, int, int, str]]:
+    headings = Headings(text, _ORG_SUFFIX_RE.search)
+    kept = []
+    for name, start, end, label in ents:
+        if label in ("PERSON", "ORG", "GPE", "LOC"):
+            place = headings.trim(start, end, label)
+            if place is None:
+                continue
+            if place != (start, end):
+                start, end = place
+                name = text[start:end]
+        kept.append((name, start, end, label))
+    return kept
+
+
 def _spacy_entities(text: str) -> list[tuple[str, int, int, str]] | None:
     """Return ``(text, start, end, label)`` for every spaCy entity in *text*.
 
@@ -736,6 +752,7 @@ def _spacy_entities(text: str) -> list[tuple[str, int, int, str]] | None:
             if name:
                 start = ent.start_char + offset
                 ents.append((name, start, start + len(name), ent.label_))
+    ents = _without_headings(text, ents)
     with _ents_lock:
         _ents_cache = (text, ents)
     return ents
