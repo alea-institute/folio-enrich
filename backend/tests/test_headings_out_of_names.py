@@ -26,14 +26,14 @@ def names(monkeypatch):
 
 
 @pytest.mark.parametrize(("text", "name", "label"), [
-    ("ARTICLE VI Conditions to the Merger\nText.", "ARTICLE VI Conditions", "ORG"),
-    ("Section 1.3 Effective Time. At the Closing, it files.", "Section 1.3 Effective Time", "ORG"),
-    ("6.3 Waiver of Subrogation. Each party waives.", "6.3 Waiver of Subrogation", "PERSON"),
-    ("6.3 Waiver of Subrogation. Each party waives.", "Waiver of Subrogation", "PERSON"),
+    ("ARTICLE VI Conditions to the Merger\nThese conditions apply.", "ARTICLE VI Conditions", "ORG"),
+    ("Section 1.3 Effective Time. At the Closing, it files. The merger is effective then.", "Section 1.3 Effective Time", "ORG"),
+    ("6.3 Waiver of Subrogation. Each party waives all rights of subrogation.", "6.3 Waiver of Subrogation", "PERSON"),
+    ("6.3 Waiver of Subrogation. Each party waives all rights of subrogation.", "Waiver of Subrogation", "PERSON"),
     ("I. BACKGROUND\n\nIt began.\n\nII. FACTS", "I. BACKGROUND", "PERSON"),
     ("A. Breach\nText.\nB. Negligence\nIts negligence is clear.", "B. Negligence", "PERSON"),
     ("A. Text\nB. Conversion\nConversion is a tort. The conversion ended.", "B. Conversion\nConversion", "ORG"),
-    ("> Section 2. Notices\n> Text.", "Section 2. Notices", "ORG"),
+    ("> Section 2. Notices\n> All notices go by mail.", "Section 2. Notices", "ORG"),
 ])
 def test_a_heading_is_no_name(names, text, name, label):
     assert names(text, (name, label)) == []
@@ -86,3 +86,21 @@ def test_very_many_names_on_one_line_are_read_quickly(names):
 ])
 def test_a_listed_name_that_holds_a_plain_word_stays(names, name, label, text):
     assert names(text, (name, label)) == [name]
+
+
+LENDERS = "Lenders\n1. IBM\n2. Goldman Sachs\n3. Wells Fargo\n4. NASA\n\nEach lender signed the note."
+DIRECTORS = "ARTICLE IX DIRECTORS\n9.1 Jane Roe\n9.2 John Smith\n9.3 Goldman Sachs\n\nThe directors serve for one year."
+PARTIES = "Part I. John Smith\nHe is a citizen of Ohio.\n\nPart II. Mary Jones\nShe is a citizen of Iowa."
+
+
+@pytest.mark.parametrize(("name", "label", "text"), [
+    ("IBM", "ORG", LENDERS), ("NASA", "ORG", LENDERS),
+    ("Jane Roe", "PERSON", DIRECTORS), ("Goldman Sachs", "ORG", DIRECTORS), ("John Smith", "PERSON", PARTIES),
+])
+def test_a_listed_name_stays_after_any_label(names, name, label, text):
+    assert names(text, (name, label)) == [name]
+
+
+@pytest.mark.parametrize(("name", "left"), [("9.1 Jane Roe", "Jane Roe"), ("9.3 Goldman Sachs", "Goldman Sachs")])
+def test_a_listed_name_loses_only_its_label(names, name, left):
+    assert names(DIRECTORS, (name, "ORG")) == [left]

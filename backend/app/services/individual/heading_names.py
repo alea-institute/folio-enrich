@@ -25,6 +25,7 @@ _TITLE_END = re.compile(r"[^\S\n]*(?:[.:](?:\s|$)|\n|$)")
 _LONGEST_HEADING = 100
 _SHORT_HEADING = 60  # Shorter than a line of a paragraph that a PDF or an email wraps.
 _FIRST_WORDS = {"please", "yes", "no", "correct", "okay", "right", "sure"}
+_LONGEST_ACRONYM = 5  # "IBM" and "NASA" are names, and "BACKGROUND" is a heading.
 _VALUES = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100}
 
 
@@ -110,10 +111,12 @@ class Headings:
         whole_line = line_end - label.start() <= longest and text[line_end - 1] not in ".;,"
         if not (_TITLE_END.match(text, end) or whole_line) or self._is_organization(words):
             return False
-        if clear or " " not in words and words.isupper():
+        if " " not in words and words.isupper() and len(words) > _LONGEST_ACRONYM:
             return True
-        # Every word, because "Mark Young" and "Wells Fargo" each hold a plain one.
         long_words = re.findall(r"[a-z]{4,}", words.lower())
+        if clear:  # "9.1 Jane Roe" lists a director. The text of a clause uses a word of its title.
+            return not self._plain_words.isdisjoint(long_words)
+        # Every word, because "Mark Young" and "Wells Fargo" each hold a plain one.
         return bool(long_words) and self._plain_words.issuperset(long_words)
 
     def _line(self, place: int) -> int:
