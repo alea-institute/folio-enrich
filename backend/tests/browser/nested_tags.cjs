@@ -71,4 +71,18 @@ async function keyboardReachesTheSwitch(browser) {
   assert.deepEqual(errors, []);
 }
 
-run({ conceptUnderAnIndividualCanBeRemoved, worksOnAPhone, conceptAroundAPropertyCanBeReached, singleTagHasNoSwitch, keyboardReachesTheSwitch });
+async function buttonsAreLargeEnoughToTap(browser) {
+  for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+    const { page } = await open(browser, { viewport });
+    await page.locator('.individual-span').first().click();
+    await switchTo(page, 'Concept').click();
+    const buttons = await tip(page).locator('.tooltip-dismiss-btn').evaluateAll(all => all.map(button => {
+      const { width, height } = button.getBoundingClientRect();
+      return { name: button.textContent, width, height };
+    }));
+    assert.ok(buttons.length >= 3, 'the switch or the remove button is missing');
+    assert.deepEqual(buttons.filter(({ width, height }) => width < 24 || height < 24), []);
+  }
+}
+
+run({ buttonsAreLargeEnoughToTap, conceptUnderAnIndividualCanBeRemoved, worksOnAPhone, conceptAroundAPropertyCanBeReached, singleTagHasNoSwitch, keyboardReachesTheSwitch });

@@ -258,7 +258,7 @@ class TestExtractEndpoint:
         assert r.json() == {
             "text": (
                 "See order_id and case_file.\n\nFirst item\nNested item\nLast item\n\n"
-                "# literal_header\n  _literal_ **stars**\n\nNext step\nFinal step"
+                "# literal_header\n  _literal_ **stars**\n\n1. Next step\n2. Final step"
             ),
             "format": "markdown",
             "filename": "note.md",
