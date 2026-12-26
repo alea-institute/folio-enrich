@@ -57,6 +57,11 @@ def iter_spacy_chunks(text: str, max_chars: int | None = None):
         start = end
 
 
+def _is_blank(text: str) -> bool:
+    """Whether *text* is a line to sign on, a leader, or stray punctuation, and so names nothing."""
+    return not text.strip(" \t\r\n\u00a0_.,;:-\u2013\u2014\u2026*|/\\")
+
+
 def _shift_span(span: Span | None, offset: int) -> Span | None:
     if span is None or not offset:
         return span
@@ -155,6 +160,7 @@ class DependencyParser:
             for ent in getattr(doc, "ents", ()) or ()
         ]
 
+        triples = [t for t in triples if not (_is_blank(t.subject) or _is_blank(t.object))]
         return triples, pos_data, ner_entities
 
     def _extract_from_verb(self, verb, sent_idx: int, sent, relcl_head=None) -> list[SPOTriple]:
