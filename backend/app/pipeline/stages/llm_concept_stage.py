@@ -21,7 +21,7 @@ class LLMConceptStage(PipelineStage):
         return "llm_concept_identification"
 
     async def execute(self, job: Job) -> Job:
-        job.status = JobStatus.IDENTIFYING
+        self.show_status(job, JobStatus.IDENTIFYING)
         if job.result.canonical_text is None:
             return job
 
