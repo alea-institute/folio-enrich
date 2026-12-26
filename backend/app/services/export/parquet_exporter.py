@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 
 from app.models.job import Job
-from app.services.export.base import ExporterBase, union_fields
+from app.services.export.base import REVIEW_COLUMNS, ExporterBase, review_fields, union_fields
 
 
 class ParquetExporter(ExporterBase):
@@ -86,6 +86,7 @@ class ParquetExporter(ExporterBase):
                     "confidence": concept.confidence,
                     "source": concept.source,
                     "document_type": document_type,
+                    **review_fields(ann),
                 })
 
         for ind in job.result.individuals:
@@ -156,6 +157,7 @@ class ParquetExporter(ExporterBase):
                 ("region", pa.string()),
                 ("drifted", pa.bool_()),
             ], metadata={b"bridges": json.dumps(job.result.bridges or []).encode()})
+        schema = pa.schema([*schema, *((name, pa.string()) for name in REVIEW_COLUMNS)], metadata=schema.metadata)
         table = pa.Table.from_pylist(rows, schema=schema)
         buf = io.BytesIO()
         pq.write_table(table, buf)
