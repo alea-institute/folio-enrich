@@ -11555,7 +11555,14 @@ async function promoteConcept(annId, conceptIndex) {
         await loadConceptDetail(newIdent, annId);
         if (currentJobId !== jobId) return;
         // The chosen row is gone. Its neighbor takes the focus, and gets it back after the dialog.
-        if (fromRow && document.activeElement === document.body) focusAlternatives();
+        if (fromRow && document.activeElement === document.body) {
+          focusAlternatives();
+          // Without the concept's details there is no such neighbor, so go back to the tag.
+          const tag = `.annotation-span[data-ann-id="${CSS.escape(annId)}"]`;
+          for (const next of [tag, '#detailToggleBtn']) {
+            if (document.activeElement === document.body) document.querySelector(next)?.focus({ preventScroll: true });
+          }
+        }
       }
     }
 
