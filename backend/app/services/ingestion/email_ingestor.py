@@ -19,6 +19,9 @@ KEPT_HEADERS = ("From", "To", "Cc", "Bcc", "Subject", "Date")
 
 # A part's opening line: the boundary that the message's own header got wrong.
 _PART_START = re.compile(rb'^--([^\r\n"\\]{1,70}?)[ \t]*\r?\n(?=Content-)', re.MULTILINE | re.IGNORECASE)
+# How much of a file's attached messages to parse again, in bytes: this many times the
+# file, and at least this much. What is left goes into the text as it stands.
+_PARSE_AGAIN_TIMES, _PARSE_AGAIN_LEAST = 4, 8_000_000
 _HTML_START = re.compile(r"\s*<(?:!doctype|html|body|div|p|table)\b", re.IGNORECASE)
 
 
@@ -45,18 +48,25 @@ class EmailIngestor(IngestorBase):
         # Each message comes before the ones attached to it. A loop, because a long
         # thread of forwarded messages is deeper than Python's calls can go.
         texts = []
-        waiting = [(_parse(source), source, raw_eml is None)]
+        allowance = len(source) + max(_PARSE_AGAIN_TIMES * len(source), _PARSE_AGAIN_LEAST)
+        waiting: list[tuple[EmailMessage | None, bytes, bool]] = [(None, source, raw_eml is None)]
         while waiting:
             msg, source, decoded = waiting.pop()
+            if msg is None:
+                allowance -= len(source)
+                msg = _parse(source) if allowance >= 0 else None
+            if msg is None:
+                texts.append(source.decode("utf-8", "replace") if decoded else _decode_unlabeled(source))
+                continue
             texts.append(self._message_text(msg, source, decoded=decoded))
             waiting.extend(reversed([
-                (attached, own_source, decoded and own_source is None)
-                for attached, own_source in _attached_messages(msg)
+                (attached, own_source, decoded and not encoded)
+                for attached, own_source, encoded in _attached_messages(msg)
             ]))
         return _join_messages(texts)
 
-    def _message_text(self, msg: EmailMessage, source: bytes | None, *, decoded: bool) -> str:
-        """The headers and body of one message. *source* is None when it is part of another's."""
+    def _message_text(self, msg: EmailMessage, source: bytes, *, decoded: bool) -> str:
+        """The headers and body of one message. *source* is empty when it is part of another's."""
         parts = []
 
         # Add headers
@@ -85,7 +95,7 @@ class EmailIngestor(IngestorBase):
                 # Read the parts, or their headers and encoded files would be text.
                 header = b'Content-Type: multipart/mixed; boundary="' + opening[1] + b'"\n\n'
                 inner = _parse(header + rest)
-                part = inner.get_body(preferencelist=("plain", "html"))
+                part = None if inner is None else inner.get_body(preferencelist=("plain", "html"))
                 text = "" if part is None else _body_text(part, decoded=decoded)
                 is_html = part is not None and part.get_content_type() == "text/html"
             else:
@@ -248,8 +258,12 @@ def _relabel(words: re.Match[str]) -> str:
     return f"=?utf-8?b?{base64.b64encode(text.encode()).decode()}?="
 
 
-def _parse(source: bytes) -> EmailMessage:
-    return email.message_from_bytes(source, policy=email.policy.default)
+def _parse(source: bytes) -> EmailMessage | None:
+    """The message, or None when it holds more levels than Python's parser can follow."""
+    try:
+        return email.message_from_bytes(source, policy=email.policy.default)
+    except RecursionError:
+        return None
 
 
 def _join_messages(texts: list[str]) -> str:
@@ -258,8 +272,8 @@ def _join_messages(texts: list[str]) -> str:
     return "\n\n".join([*(text.rstrip("\r\n") for text in texts[:-1]), texts[-1]])
 
 
-def _attached_messages(msg: EmailMessage) -> Iterator[tuple[EmailMessage, bytes | None]]:
-    """Yield each message attached to *msg*, and its source if it was encoded.
+def _attached_messages(msg: EmailMessage) -> Iterator[tuple[EmailMessage | None, bytes, bool]]:
+    """Yield each message attached to *msg*, or its source to parse, and whether it was encoded.
 
     Mail programs attach one as message/rfc822, or as a file named "*.eml". A
     message inside an attached one is left for that one's own turn.
@@ -276,10 +290,9 @@ def _attached_messages(msg: EmailMessage) -> Iterator[tuple[EmailMessage, bytes 
             if encoded and not attached.is_multipart():
                 # Encoding is against the standard here, so the parser took it for text.
                 source = _decode_b64_eml(attached.as_bytes().decode("ascii", "replace"))
-            yield (attached if source is None else _parse(source)), source
+            yield (attached, b"", False) if source is None else (None, source, True)
         elif (part.get_filename() or "").lower().endswith(".eml"):
-            source = part.get_payload(decode=True) or b""
-            yield _parse(source), source if encoded else None
+            yield None, part.get_payload(decode=True) or b"", encoded
         elif part.is_multipart():
             waiting.extend(reversed(part.get_payload()))
 

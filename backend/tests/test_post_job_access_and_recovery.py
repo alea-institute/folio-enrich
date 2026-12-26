@@ -21,6 +21,7 @@ from app.models.job import JobStatus
 from app.pipeline.orchestrator import PipelineOrchestrator
 from app.pipeline.stages.base import PipelineStage
 from app.services.post_job import flow
+from app.storage import job_store
 
 from tests.helpers import make_job
 from tests.test_post_job_flow import (  # noqa: F401 — fixtures used by name
@@ -280,16 +281,16 @@ async def test_interrupted_pending_reads_as_failed_and_retries(client, store, in
 
 async def test_failed_result_save_records_failed(store, insights, monkeypatch):
     job = await completed_job(store, push=True, push_status="failed")
-    real_save = store.save
+    real_write = job_store._write_job_atomically
     calls = {"n": 0}
 
-    async def flaky(j):
+    def flaky(*args, **options):
         calls["n"] += 1
         if calls["n"] == 3:  # 1 = retry's request, 2 = "pending", 3 = the result
             raise OSError("disk full")
-        await real_save(j)
+        real_write(*args, **options)
 
-    monkeypatch.setattr(store, "save", flaky)
+    monkeypatch.setattr(job_store, "_write_job_atomically", flaky)
     with pytest.raises(flow.PostJobError) as caught:
         await flow.retry_push(store, job.id)
     assert caught.value.status_code == 500
