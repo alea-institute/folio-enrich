@@ -3845,6 +3845,19 @@
     .strip-label { writing-mode:horizontal-tb; }
   }
 
+  /* Print the open tab in full, without the controls around it. */
+  @media print {
+    body > :not(main), #mainLayout > :not(.panel-right), .panel-right > :not(#resultBody) { display:none !important; }
+    html, body, #mainLayout, .panel-right, #resultBody { display:block !important; height:auto !important; overflow:visible !important; }
+    #resultBody { padding:0 !important; }
+    #reviewQueue, #reviewQueueNotice, #resultBody :is(button, select, input, textarea) { display:none !important; }
+    .proposition-toolbar, .post-job-bar, .proposition-shortcuts, .proposition-review-controls { display:none !important; }
+    .proposition-review-shell { display:block; height:auto; min-height:0; }
+    .proposition-context-pane { display:block; }
+    .proposition-context-pane, .proposition-document, .proposition-review-panel, .proposition-candidates { height:auto; max-height:none; overflow:visible; box-shadow:none; }
+    .annotated-text { font-size:11pt; line-height:1.6; orphans:3; widows:3; }
+  }
+
 </style>
 <script>
 (function() {
@@ -5371,6 +5384,17 @@ function setTheme(theme) {
   updateThemeToggle(theme);
   updateThemeSwatches(theme);
 }
+
+// Paper is white, so print in the light theme and then put the reader's theme back.
+let themeBeforePrint = null;
+window.addEventListener('beforeprint', () => {
+  themeBeforePrint ??= document.documentElement.getAttribute('data-theme');
+  document.documentElement.setAttribute('data-theme', 'light');
+});
+window.addEventListener('afterprint', () => {
+  if (themeBeforePrint) document.documentElement.setAttribute('data-theme', themeBeforePrint);
+  themeBeforePrint = null;
+});
 
 function cycleTheme() {
   const current = document.documentElement.getAttribute('data-theme') || 'mixed';
