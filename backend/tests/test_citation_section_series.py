@@ -52,3 +52,12 @@ def test_a_very_long_series_is_read_in_time():
     began = time.monotonic()
     assert len(_citations(text)) >= 2000
     assert time.monotonic() - began < 30
+
+
+@pytest.mark.parametrize("text", [
+    "Under 42 U.S.C. §§ 1983 and 1985, 5 plaintiffs sued.",
+    "Under 42 U.S.C. §§ 1983 and 1985, and 14 officers were named.",
+    "Under 42 U.S.C. §§ 1983 & 1985, 2020 filings rose.",
+])
+def test_the_section_after_and_ends_the_series(text):
+    assert [name for name, _ in _citations(text)] == ["42 U.S.C. §§ 1983", "1985"]

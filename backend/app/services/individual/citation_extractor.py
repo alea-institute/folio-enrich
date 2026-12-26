@@ -256,6 +256,7 @@ _NEXT_SECTION = re.compile(
     r"(?![\w%/]|[.,]\d|\s+(?:[A-Z]|\((?:18|19|20)\d\d\)\s*[A-Z]|percent\b|dollars\b|days?\b|weeks?\b|months?\b|years?\b|hours?\b|times\b"
     r"|other\b|others\b|more\b|(?:business|calendar)\b))"
 )
+_LAST_OF_SERIES = re.compile(r"\b(?:and|or)\b|&")
 _SECTIONS = re.compile(r"(?P<code>.*?)\s*§§\s*(?P<first>\S+.*)", re.DOTALL)
 
 
@@ -269,9 +270,12 @@ def _rest_of_series(text: str, found: list[Individual], citator) -> list[Individ
             continue
         end = ind.span.end
         while following := _NEXT_SECTION.match(text, end):
+            is_last = _LAST_OF_SERIES.search(text[end:following.start("section")])
             start, end = following.span("section")
             if start in ends:  # CiteURL read this one itself.
                 end = max(end, ends[start])
+                if is_last:
+                    break
                 continue
             section = text[start:end]
             cite = citator.cite(f"{series['code']} § {section}")
@@ -300,6 +304,8 @@ def _rest_of_series(text: str, found: list[Individual], citator) -> list[Individ
                     )
                 ],
             ))
+            if is_last:  # "§§ 1331 and 1332, 5 plaintiffs" counts people next.
+                break
     return more
 
 
