@@ -214,16 +214,12 @@ def test_known_limit_collapses_section_range():
     assert result[0].normalized_form == "Minn. Stat. § 504B.178"
 
 
-def test_known_limit_reads_civ_p_rule_as_statute():
-    """Known citeurl limit, not fixed here: 'Minn. R. Civ. P. 56.01' after a
-    Minn. Stat. cite is read as a short-form 'Minn. Stat. § 56.01'."""
+def test_a_civ_p_rule_is_not_read_as_a_statute():
+    """CiteURL reads the bare "56.01" of "Minn. R. Civ. P. 56.01", after a
+    Minn. Stat. cite, as "Minn. Stat. § 56.01"."""
     text = "Minn. Stat. § 504B.178 applies. Then Minn. R. Civ. P. 56.01 governs."
     result = _citeurl_only(_normalize_with_citeurl(text, []))
-    _assert_spans_exact(text, result)
-    rule = [i for i in result if i.normalized_form == "Minn. Stat. § 56.01"]
-    assert len(rule) == 1
-    # Leading whitespace in CiteURL's span (" 56.01") is stripped
-    assert rule[0].span.text == "56.01"
+    assert [i.span.text for i in result] == ["Minn. Stat. § 504B.178"]
 
 
 def test_known_limit_short_form_lost_across_chunks():

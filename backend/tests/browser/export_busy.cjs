@@ -48,4 +48,25 @@ async function failedExportCanBeRetried(browser) {
   assert.deepEqual(errors, []);
 }
 
-run({ slowExportShowsProgress, failedExportCanBeRetried });
+async function failedExportGivesTheReason(browser) {
+  const answers = [
+    [{ status: 422, json: { detail: [{ loc: ['query', 'format'], msg: 'Unknown format' }] } }, 'Export failed: Unknown format'],
+    [{ status: 400, json: {} }, 'Export failed: the server answered 400'],
+    [{ status: 404, json: { detail: 'Job not found' } }, 'Export failed: Job not found'],
+    [{ status: 429, json: { detail: 'Too many requests.' } }, 'Export failed: Too many requests. Try again in a minute.'],
+    [{ status: 502, body: '<html>' }, 'Export failed: the server answered 502. Try again in a minute.'],
+  ];
+  let answer;
+  const { page, errors, json } = await openExports(browser, () => answer);
+  page.on('dialog', dialog => dialog.accept());
+  for (const [reply, message] of answers) {
+    answer = reply;
+    const dialog = page.waitForEvent('dialog');
+    await json.click();
+    assert.equal((await dialog).message(), message);
+    await page.waitForFunction(() => !document.querySelector('.export-btn[aria-busy]'));
+  }
+  assert.deepEqual(errors, []);
+}
+
+run({ failedExportGivesTheReason, slowExportShowsProgress, failedExportCanBeRetried });

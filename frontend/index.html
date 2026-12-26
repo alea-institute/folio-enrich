@@ -2030,7 +2030,7 @@
   .tooltip-remove-row .tooltip-dismiss-btn { flex: 1; justify-content: center; margin-left: 0; }
   .concept-tooltip .tooltip-dismiss-btn {
     background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 3px 8px;
-    cursor: pointer; font-size: 11px; display: inline-flex; align-items: center; gap: 3px;
+    min-height: 24px; cursor: pointer; font-size: 11px; display: inline-flex; align-items: center; gap: 3px;
     color: var(--text-dim); transition: all 0.15s ease; line-height: 1;
     font-family: -apple-system, BlinkMacSystemFont, sans-serif; white-space: nowrap;
   }
@@ -3415,6 +3415,8 @@
   .input-notice { font-size: 12px; color: var(--text-dim); overflow-wrap: anywhere; }
   .input-notice:not(:empty) { margin-bottom: 12px; }
   .input-notice.error { color: var(--red); }
+  .input-notice.warning { color: var(--conf-mid); background: var(--conf-mid-bg); }
+  .input-notice.warning:not(:empty) { padding: 6px 8px; border-radius: 6px; }
 
   /* Scrollbar */
   ::-webkit-scrollbar { width: 5px; height: 5px; }
@@ -4093,6 +4095,7 @@
       </div>
       <input type="file" id="fileInput" accept=".pdf,.docx,.html,.htm,.md,.txt,.rtf,.eml,.msg" onchange="handleFileUpload(event)" hidden>
       <div class="input-notice" id="inputNotice" role="status"></div>
+      <div class="input-notice warning" id="unreadNotice" role="status"></div>
 
       <!-- Text input -->
       <textarea id="docInput" aria-label="Document text" placeholder="Paste your legal document text here..."></textarea>
@@ -6121,7 +6124,11 @@ async function loadJobForTransition(params, { snapshot, keepUrl = false } = {}) 
     uploadedFilename = job.input?.filename || null;
 
     _seedFeedbackCaches(accumulatedAnnotations);
-    if (job.input?.content) document.getElementById('docInput').value = job.input.content;
+    if (job.input?.content) {
+      const docInput = document.getElementById('docInput');
+      if (docInput.value !== job.input.content) setUnreadNotice();
+      docInput.value = job.input.content;
+    }
 
     renderResults(job);
     renderProgressStages('completed');
@@ -6187,6 +6194,7 @@ function hydrateFromDemo(cache, slug) {
   normalizedText = cache.normalizedText || null;
   activityEntries = cache.activity || [];
   uploadedFilename = cache.filename || null;
+  setUnreadNotice();
 
   _seedFeedbackCaches(accumulatedAnnotations);
 
@@ -6357,12 +6365,13 @@ async function init() {
   const docInputEl = document.getElementById('docInput');
   if (docInputEl) {
     // Text that replaces the whole document did not come from the uploaded file.
+    const forgetUpload = () => { uploadedFilename = null; setUnreadNotice(); };
     docInputEl.addEventListener('beforeinput', () => {
       const { value, selectionStart, selectionEnd } = docInputEl;
-      if (value && !value.slice(0, selectionStart).trim() && !value.slice(selectionEnd).trim()) uploadedFilename = null;
+      if (value && !value.slice(0, selectionStart).trim() && !value.slice(selectionEnd).trim()) forgetUpload();
     });
     docInputEl.addEventListener('input', () => {
-      if (!docInputEl.value.trim()) uploadedFilename = null;
+      if (!docInputEl.value.trim()) forgetUpload();
       if (!_upload) setInputNotice('');
       if (isDemoMode) {
         exitDemoMode({ clearResults: true });
@@ -7687,12 +7696,19 @@ function setInputNotice(text, isError = false) {
   el.textContent = text;
 }
 
+// What the server could not read in the uploaded file. It stays while that file's text
+// does, unlike the input notice, because an edit does not bring the missing pages back.
+function setUnreadNotice(notices = []) {
+  document.getElementById('unreadNotice').textContent = notices.join(' ');
+}
+
 // The file being read, or null. A newer upload, a sample, or Clear replaces it.
 let _upload = null;
 
 function dropUpload() {
   _upload = null;
   setInputNotice('');
+  setUnreadNotice();
 }
 
 // FastAPI sends a string for its own errors and a list for a rejected request body.
@@ -7700,6 +7716,13 @@ function errorDetail(err, fallback) {
   const detail = err?.detail;
   if (Array.isArray(detail)) return detail.map(item => item?.msg).filter(Boolean).join('; ') || fallback;
   return typeof detail === 'string' && detail ? detail : fallback;
+}
+
+// Why the server refused. Waiting helps only when it is busy or broken, not when it rejects the request.
+async function refusalReason(response) {
+  const fallback = `the server answered ${response.status}`;
+  const reason = errorDetail(await response.json().catch(() => ({})), fallback).replace(/\.$/, '');
+  return response.status === 429 || response.status >= 500 ? `${reason}. Try again in a minute.` : reason;
 }
 
 // Formats whose raw bytes/source aren't clean prose — the backend extracts
@@ -7739,9 +7762,10 @@ async function readFileAsText(file) {
   return text;
 }
 
+// Resolves to the file's text and to what the server could not read in it.
 async function readUpload(file) {
   const ext = file.name.split('.').pop().toLowerCase();
-  if (!needsServerExtraction(file.name)) return readFileAsText(file);
+  if (!needsServerExtraction(file.name)) return { text: await readFileAsText(file) };
   // Binary formats go as base64; markup formats (HTML/EML) go as raw text —
   // their ingestors expect raw markup, not base64.
   const content = EXTRACT_BINARY_EXTS.includes(ext) ? await readFileAsBase64(file) : await readFileAsText(file);
@@ -7751,7 +7775,8 @@ async function readUpload(file) {
     body: JSON.stringify({ content, filename: file.name }),
   });
   if (!r.ok) throw new Error(errorDetail(await r.json().catch(() => ({})), `the server answered ${r.status}`));
-  return (await r.json()).text || '';
+  const { text, notices } = await r.json();
+  return { text: text || '', notices };
 }
 
 // What the reader can do about a file that did not load.
@@ -7772,7 +7797,7 @@ async function processFile(file) {
   const before = ta.value;
   setInputNotice(`Reading ${file.name}…`);
   try {
-    const text = await readUpload(file);
+    const { text, notices } = await readUpload(file);
     if (_upload !== upload) return;
     if (!text.trim()) throw new Error('no text found in the file');
     if (ta.value !== before) throw new Error('the text below changed while the file was read');
@@ -7780,6 +7805,7 @@ async function processFile(file) {
     ta.value = text;
     uploadedFilename = file.name;
     applyDebugTruncation();
+    setUnreadNotice(notices);
     setInputNotice(`Loaded ${file.name} (${(file.size/1024).toFixed(1)} KB). You can edit the text before enriching.`);
   } catch (e) {
     if (_upload !== upload) return;
@@ -7949,10 +7975,7 @@ async function submitEnrichmentForTransition() {
     });
 
     if (reviewing && currentJobId !== originJobId) return;
-    if (!r.ok) {
-      const reason = errorDetail(await r.json().catch(() => ({})), `the server answered ${r.status}`).replace(/\.$/, '');
-      throw new Error(r.status === 429 || r.status >= 500 ? `${reason}. Try again in a minute.` : reason);
-    }
+    if (!r.ok) throw new Error(await refusalReason(r));
 
     const data = await r.json();
     if (reviewing && currentJobId !== originJobId) return;
@@ -11532,7 +11555,14 @@ async function promoteConcept(annId, conceptIndex) {
         await loadConceptDetail(newIdent, annId);
         if (currentJobId !== jobId) return;
         // The chosen row is gone. Its neighbor takes the focus, and gets it back after the dialog.
-        if (fromRow && document.activeElement === document.body) focusAlternatives();
+        if (fromRow && document.activeElement === document.body) {
+          focusAlternatives();
+          // Without the concept's details there is no such neighbor, so go back to the tag.
+          const tag = `.annotation-span[data-ann-id="${CSS.escape(annId)}"]`;
+          for (const next of [tag, '#detailToggleBtn']) {
+            if (document.activeElement === document.body) document.querySelector(next)?.focus({ preventScroll: true });
+          }
+        }
       }
     }
 
@@ -16671,10 +16701,7 @@ async function downloadExport(path, filename, verdict = false) {
       setReviewQueueNotice('This review set changed. The page was refreshed. Download again to export the displayed revision.');
       return;
     }
-    if (!r.ok) {
-      const err = await r.json().catch(() => ({}));
-      throw new Error(err.detail || `the server answered ${r.status}. Try again in a minute.`);
-    }
+    if (!r.ok) throw new Error(await refusalReason(r));
     const blob = await r.blob();
     if (job) {
       let revision = r.headers.get('X-Review-Export-Revision');
