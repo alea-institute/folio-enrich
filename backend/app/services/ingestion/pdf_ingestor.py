@@ -16,6 +16,11 @@ logger = logging.getLogger(__name__)
 _LINE_END_HYPHEN = re.compile(r"(?<!\w)(\w+)-\n(?=(\w+))")
 _NUMBER_LINE = re.compile(r"[ \t]*(\d+)[ \t]*")
 _PLEADING_LINES = 20
+# "Page 3 of 12", "3 of 12", and "- 3 -".
+_PAGE_COUNT_LINE = re.compile(
+    r"[ \t]*(?:page[ \t]+(\d+)(?:[ \t]+of[ \t]+\d+)?|(\d+)[ \t]+of[ \t]+\d+|[-\u2013\u2014][ \t]*(\d+)[ \t]*[-\u2013\u2014])[ \t]*",
+    re.IGNORECASE,
+)
 
 
 def _rejoin_hyphen(match: re.Match[str]) -> str:
@@ -35,8 +40,10 @@ def _edge_numbers(lines: list[str]) -> dict[int, int]:
     filled = [i for i, line in enumerate(lines) if line.strip()]
     if len(filled) < 2:  # A number can be the entire content of a page.
         return {}
-    found = ((i, _NUMBER_LINE.fullmatch(lines[i])) for i in (filled[0], filled[-1]))
-    return {i: int(match[1]) for i, match in found if match}
+    found = (
+        (i, _NUMBER_LINE.fullmatch(lines[i]) or _PAGE_COUNT_LINE.fullmatch(lines[i])) for i in (filled[0], filled[-1])
+    )
+    return {i: int(next(filter(None, match.groups()))) for i, match in found if match}
 
 
 def _pleading_numbers(lines: list[str]) -> set[int]:
@@ -88,6 +95,78 @@ def _strip_page_furniture(pages: list[tuple[int, str]]) -> list[tuple[int, str]]
         kept = [line for i, line in enumerate(lines) if i not in skip | numbers]
         stripped.append((page, "\n".join(kept)))
     return stripped
+
+
+_EDGE_LINES = 4
+_LIST_MARK = re.compile(r"[(\[]?(?:\d{1,3}(?:\.\d+)*|[a-zA-Z]|[ivxIVX]+)[.)\]]\s|\d+(?:\.\d+)+\s|[-*\u2022]\s")
+_FULL_LINE = 40
+
+
+def _same_line(line: str, page: int, other: str, other_page: int) -> bool:
+    """Whether two pages carry the same header or footer. Its page number may advance."""
+    first, second = re.split(r"(\d+)", line.strip()), re.split(r"(\d+)", other.strip())
+    return len(first) == len(second) and all(
+        a == b or (a.isdigit() and b.isdigit() and int(a) - page == int(b) - other_page)
+        for a, b in zip(first, second, strict=True)
+    )
+
+
+def _repeated_edge(pages: list[tuple[int, list[str]]], index: int, step: int) -> int:
+    """How many lines at a page's top (*step* 1) or bottom (-1) a page nearby repeats."""
+    page, lines = pages[index]
+    near = [pages[i] for i in (index - 2, index - 1, index + 1, index + 2) if 0 <= i < len(pages)]
+    count = 0
+    for line in lines[::step][:_EDGE_LINES]:
+        if not any(
+            len(other) > count and _same_line(line, page, other[::step][count], other_page) for other_page, other in near
+        ):
+            break
+        count += 1
+    return count if count < len(lines) else 0
+
+
+def _runs_on(last: str, first: str) -> bool:
+    """Whether the sentence of a page's *last* line goes on in the next page's *first* line."""
+    last, first = last.rstrip(), first.lstrip()
+    if _LIST_MARK.match(first) or not re.search(r"[^\W\d]+\W", last):  # A page number or one word is no sentence.
+        return False
+    if first[:1].islower():
+        return True
+    ended = last.rstrip("\"'\u201d\u2019)]")[-1:] in tuple(".!?:;")
+    return not ended and len(last) >= _FULL_LINE and (last.isupper() or not first.isupper())
+
+
+def _join_pages(pages: list[tuple[int, str]]) -> str:
+    """Put a blank line between two pages, unless a sentence runs from one to the other.
+
+    There the header and footer between its two halves are left out. Elsewhere they stay.
+    """
+    split = [(page, [line for line in text.split("\n") if line.strip()]) for page, text in pages]
+    texts = [text for _, text in pages]
+    separators = [""]
+    for index in range(1, len(pages)):
+        before, after = split[index - 1][1], split[index][1]
+        separators.append("\n\n")
+        if not before or not after:  # An unread page can hold the rest of the sentence.
+            continue
+        footer, header = _repeated_edge(split, index - 1, -1), _repeated_edge(split, index, 1)
+        # A page of nothing but its header and footer has no sentence to join.
+        if (_repeated_edge(split, index - 1, 1) + footer >= len(before)
+                or header + _repeated_edge(split, index, -1) >= len(after)):
+            continue
+        if _runs_on(before[-footer - 1], after[header]):
+            separators[index] = "\n"
+            texts[index - 1] = _without_edge(texts[index - 1], footer, -1).rstrip()
+            texts[index] = _without_edge(texts[index], header, 1).lstrip()
+    return "".join(part for pair in zip(separators, texts, strict=True) for part in pair)
+
+
+def _without_edge(text: str, count: int, step: int) -> str:
+    """Take *count* lines off the top (*step* 1) or the bottom (-1), and the blank lines around them."""
+    lines = text.split("\n")[::step]
+    while count or not lines[0].strip():
+        count -= bool(lines.pop(0).strip())
+    return "\n".join(lines[::step])
 
 
 def _holds_image(resources, seen: set[int]) -> bool:
@@ -252,13 +331,12 @@ class PDFIngestor(IngestorBase):
         pages = self._extract_pages_pypdf(doc)
 
         elements: list[TextElement] = []
-        page_texts: list[str] = []
         empty: list[int] = []
         short: list[int] = []
 
-        for page_num, text in _strip_page_furniture(pages):
+        read = _strip_page_furniture(pages)
+        for page_num, text in read:
             text = self._normalize_pdf_text(text)
-            page_texts.append(text)
             if text.strip() in ("", str(page_num)):  # A stamped page number is not the page's text.
                 empty.append(page_num)
             elif len(text.split()) < _STAMP_WORDS:
@@ -278,7 +356,7 @@ class PDFIngestor(IngestorBase):
         notices = [_scanned_notice(scanned, len(pages))] if scanned else []
         if stamped:
             notices.append(_scanned_notice(stamped, len(pages), "gave only a few words, such as a stamp"))
-        return "\n\n".join(page_texts), elements, notices
+        return self._normalize_pdf_text(_join_pages(read)), elements, notices
 
     def _normalize_pdf_text(self, text: str) -> str:
         text = _LINE_END_HYPHEN.sub(_rejoin_hyphen, text)
