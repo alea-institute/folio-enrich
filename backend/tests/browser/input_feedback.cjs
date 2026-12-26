@@ -347,9 +347,24 @@ async function unreadNoticeStaysWithTheJob(browser) {
   assert.equal(await app.page.locator('#unreadNotice').textContent(), '');
 }
 
+// A job on screen, a newer file in the box: an edit saves both, and a reload shows the file's own notice.
+async function unreadNoticeStaysWithANewerFile(browser) {
+  const job = makeJob(JOB, 'An older text.');
+  const app = await open(browser, partlyRead, ({ path }) => path === `/enrich/${JOB}` ? { json: job } : undefined);
+  await app.page.goto(`${ORIGIN}/?job=${JOB}`);
+  await app.page.waitForFunction(id => currentJob?.id === id, JOB);
+  await app.upload(pdf('scan.pdf'));
+  await unread(app.page).waitFor();
+  await app.page.evaluate(() => cacheEdit());
+  await app.page.goto(`${ORIGIN}/`);
+  await app.page.waitForFunction(id => currentJob?.id === id, JOB);
+  assert.equal(await app.page.locator('#docInput').inputValue(), 'Text of scan.pdf');
+  assert.equal(await app.page.locator('#unreadNotice').textContent(), `${UNREAD} Second sentence.`);
+}
+
 run({
   failedUploadSaysWhy, droppedConnectionSaysWhy, emptyFileSaysSo, emptyEnrichSaysSo, lastUploadWins,
   enrichWaitsForUpload, typingDuringUploadIsKept, clearCancelsUpload, sameFileLoadsAgain, keyboardOpensFilePicker,
   rejectedRequestIsReadable, strayDropsKeepThePage, unreadableTypesAreRefused, windowsTextKeepsItsQuotes,
   uploadLeavesTheDemo, unreadPagesAreNamed,
-  unreadNoticeLeavesWithItsText, failedUploadKeepsTheUnreadNotice, unreadNoticeStaysWithTheJob, failedUploadSaysWhatToDo, failedRunSaysWhatToDo, failedExportSaysWhatToDo });
+  unreadNoticeLeavesWithItsText, failedUploadKeepsTheUnreadNotice, unreadNoticeStaysWithTheJob, unreadNoticeStaysWithANewerFile, failedUploadSaysWhatToDo, failedRunSaysWhatToDo, failedExportSaysWhatToDo });

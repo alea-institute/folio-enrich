@@ -5102,6 +5102,7 @@ function cacheState() {
       activity: activityEntries,
       docInput: document.getElementById('docInput')?.value || '',
       filename: uploadedFilename,
+      notices: _unreadNotices,
       ontology: activeOntology,
       ...(isDemoMode && currentDemoMeta ? { _demoMeta: currentDemoMeta } : {}),
     }));
@@ -5195,7 +5196,8 @@ async function restoreState() {
     if (cache.docInput) {
       document.getElementById('docInput').value = cache.docInput;
     }
-    setUnreadNotice(currentJob.input?.notices);
+    // The box can hold a newer file than the job. An older cache has no notices of its own.
+    setUnreadNotice(cache.notices || currentJob.input?.notices);
 
     renderResults(currentJob);
     renderProgressStages('completed');
