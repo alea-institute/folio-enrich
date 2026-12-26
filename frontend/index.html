@@ -6103,11 +6103,11 @@ async function loadJobForTransition(params, { snapshot, keepUrl = false, stillWa
       job = await resp.json();
     }
     if (currentJobId !== originJobId || !stillWanted()) return false;
-    // Back or Forward to a run that has not finished: follow it again.
-    if (history.state?.job === jobId && job?.id && !['completed', 'failed'].includes(job.status)) {
+    // Back or Forward to a run that has not finished, or that failed: follow it again. The stream says why it failed.
+    if (history.state?.job === jobId && job?.id && job.status !== 'completed') {
       if (isDemoMode) exitDemoMode();
       clearResultsOnly();
-      resumeRun({ jobId, filename: job.input?.filename, ontology: job.input?.ontology, docInput: job.input?.content });
+      resumeRun({ jobId, filename: job.input?.filename, ontology: job.input?.ontology, docInput: job.input?.content, notices: job.input?.notices });
       rememberRun();
       return true;
     }

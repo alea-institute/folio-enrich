@@ -11,6 +11,7 @@ from tests.browser_support import run_browser_scenario
     "demoDuringRun", "clearEmptiesEveryTab", "resultsLoadAfterServerError", "lateResultsLeaveNewWorkAlone",
     "slowAnswersStayInOrder", "missingJobEndsRun", "lostConnectionSaysSo", "longResultsSurviveReload",
     "backReturnsToTheLastDocument", "backUndoesClear", "backReturnsFromADemo", "forwardFollowsTheRunAgain",
+    "forwardKeepsTheUnreadNotice", "forwardReachesAFailedRun",
 ])
 def test_run_state_browser(scenario):
     run_browser_scenario("run_state.cjs", scenario)

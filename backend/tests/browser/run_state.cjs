@@ -329,8 +329,48 @@ async function forwardFollowsTheRunAgain(browser) {
   assert.deepEqual(errors, []);
 }
 
+// The box holds the run's text again, so the warning about its unread pages must stand beside it.
+async function forwardKeepsTheUnreadNotice(browser) {
+  const notice = 'Page 2 of 3 gave no text.';
+  const stub = server({ api: ({ path }, index) => index === 1 && path.endsWith('/stream') ? 'handled' : undefined });
+  Object.assign(stub.jobs[1], { status: 'enriching' }).input.notices = [notice];
+  const { page } = await openApp(browser, stub.api);
+  await submit(page, FIRST);
+  await annotated(page).getByText('Smith').waitFor();
+  await submit(page, SECOND);
+  await status(page, 'submitted');
+  await page.goBack();
+  await annotated(page).getByText('Smith').waitFor();
+  assert.equal(await page.locator('#unreadNotice').textContent(), '');
+  await page.goForward();
+  await status(page, 'Reconnecting');
+  assert.equal(await page.locator('#docInput').inputValue(), SECOND);
+  assert.equal(await page.locator('#unreadNotice').textContent(), notice);
+}
+
+// A failed run keeps its text and its reason. The document before it must not stand in its place.
+async function forwardReachesAFailedRun(browser) {
+  const stub = server({ api: ({ path }, index) => index === 1 && path.endsWith('/stream')
+    ? sse([['complete', { status: 'failed', error: 'The model gave no answer' }]]) : undefined });
+  Object.assign(stub.jobs[1], { status: 'failed', error: 'The model gave no answer' });
+  const { page, errors } = await openApp(browser, stub.api);
+  await submit(page, FIRST);
+  await annotated(page).getByText('Smith').waitFor();
+  await submit(page, SECOND);
+  await status(page, 'The model gave no answer');
+  await page.goBack();
+  await annotated(page).getByText('Smith').waitFor();
+  await page.goForward();
+  await status(page, 'The model gave no answer');
+  assert.equal(await page.locator('#docInput').inputValue(), SECOND);
+  assert.equal(await annotated(page).textContent(), '');
+  assert.equal(await page.locator('#enrichBtn').isDisabled(), false);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('folio_enrich_running')), null);
+  assert.deepEqual(errors, []);
+}
+
 run({
-  backReturnsToTheLastDocument, backUndoesClear, backReturnsFromADemo, forwardFollowsTheRunAgain,
+  backReturnsToTheLastDocument, backUndoesClear, backReturnsFromADemo, forwardFollowsTheRunAgain, forwardKeepsTheUnreadNotice, forwardReachesAFailedRun,
   secondRunStartsClean, reloadDuringRunResumes, reloadResumesWithoutStoredText, clearDuringRun,
   demoDuringRun, clearEmptiesEveryTab, resultsLoadAfterServerError, lateResultsLeaveNewWorkAlone,
   slowAnswersStayInOrder, missingJobEndsRun, lostConnectionSaysSo, longResultsSurviveReload,
