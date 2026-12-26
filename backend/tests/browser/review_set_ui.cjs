@@ -1302,6 +1302,28 @@ async function assertVerdictBlocked(button) {
   assert.equal(await button.getAttribute('href'), null);
 }
 
+// Opening a tag opens the detail panel, which narrows the text column. A press
+// that starts right away must still end on the same button.
+async function pressWhilePanelOpens(page, writes) {
+  await page.goto(base + '/?job=' + fixture.cache.job.id);
+  const queue = page.locator('#reviewQueue');
+  await queue.getByRole('button', { name: 'Confirm', exact: true }).waitFor();
+  assert.equal(await page.locator('main.detail-hidden').count(), 1);
+  const point = await page.evaluate(() => {
+    document.querySelector('#annotatedText [data-ann-id="force"]')
+      .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    const { x, y, width, height } = document.querySelector('#reviewQueueCurrent [data-review-action="confirm"]').getBoundingClientRect();
+    return [x + width / 2, y + height / 2];
+  });
+  assert.equal(await page.locator('main.detail-hidden').count(), 0);
+  await page.mouse.move(...point);
+  await page.mouse.down();
+  await page.waitForTimeout(400);
+  await page.mouse.up();
+  await queue.locator('#reviewQueueSelection').getByText('Confirmed', { exact: true }).waitFor({ timeout: 5000 });
+  assert.deepEqual(writes, [['force', 'confirm']]);
+}
+
 async function exportTiming(page, writes, scenario, _releaseCatalog, _holdNextWrite, { holdRequest, requests }) {
   const [layer, id, label, status] = exportLayers[scenario];
   const endpoint = `${origin}/${layer}/${id}/reject`;
@@ -1837,6 +1859,7 @@ const scenarios = {
   overlappingLayerVerdicts, ordinaryIndividualFallback,
   rapidClassSwapReject: rapidSwapReject, rapidPropertySwapReject: rapidSwapReject, rapidIndividualSwapReject: rapidSwapReject,
   detailNavigation, propertyCardPicker, reviewReimport, unratedNoteDraft,
+  pressWhilePanelOpens,
   classExportTiming: exportTiming, propertyExportTiming: exportTiming, individualExportTiming: exportTiming,
   staleOrdinaryControls, rapidDoubleClick, reloadDuringWrite, cancelWinsAcrossPages, staleExportAcrossPages, transitionAndToggleGate,
   verdictDownloadCleanup, heldVerdictAcrossRefresh: heldExportAcrossRefresh, heldRegularAcrossRefresh: heldExportAcrossRefresh,
