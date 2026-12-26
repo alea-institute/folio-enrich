@@ -194,9 +194,127 @@ async function uploadLeavesTheDemo(browser) {
   assert.equal(await app.page.locator('#annotatedText').textContent(), '');
 }
 
+async function failedUploadSaysWhatToDo(browser) {
+  let answer = { json: { text: ' ' } };
+  const app = await open(browser, () => answer);
+  await app.upload(pdf('scan.pdf'));
+  await app.says('Could not load scan.pdf: no text found in the file. If it is a scan, run text recognition (OCR) on it, then upload it again.');
+  await app.upload(txt('blank.txt', ' '));
+  await app.says('Could not load blank.txt: no text found in the file. Upload another file or paste the text.');
+  await app.upload({ name: 'photo.png', mimeType: 'image/png', buffer: Buffer.from([137, 80, 0, 0]) });
+  await app.says('Could not load photo.png: this file type is not supported. Save it as PDF, DOCX, or TXT, then upload it again.');
+  answer = { status: 422, json: { detail: 'Could not extract text: broken file' } };
+  await app.upload(pdf('broken.pdf'));
+  await app.says('Could not load broken.pdf: Could not extract text: broken file. Upload it again, or paste its text.');
+  answer = 'abort';
+  await app.upload(pdf('brief.pdf'));
+  await app.says('Could not load brief.pdf: the server could not be reached. Check your connection, then upload it again.');
+}
+
+async function failedRunSaysWhatToDo(browser) {
+  let answer;
+  const app = await open(browser, extracted, ({ method, path }) => method === 'POST' && path === '/enrich' ? answer : undefined);
+  await app.page.evaluate(() => { _llmBannerDismissed = true; });
+  await app.box.fill('Tenant pays rent.');
+  for (const [reply, message] of [
+    ['abort', 'Error: the server could not be reached. Check your connection, then try again.'],
+    [{ status: 502, contentType: 'text/html', body: '<h1>Bad gateway</h1>' }, 'Error: the server answered 502. Try again in a minute.'],
+    [{ status: 429, json: { detail: 'Too many requests.' } }, 'Error: Too many requests. Try again in a minute.'],
+    [{ status: 422, json: { detail: 'Text is too long' } }, 'Error: Text is too long'],
+  ]) {
+    answer = reply;
+    await app.page.locator('#enrichBtn').click();
+    await app.page.waitForFunction(text => document.getElementById('statusText').textContent === text, message, { timeout: 3000 })
+      .catch(async () => assert.equal(await app.page.locator('#statusText').innerText(), message));
+    assert.equal(await app.box.inputValue(), 'Tenant pays rent.');
+  }
+}
+
+async function failedExportSaysWhatToDo(browser) {
+  const job = makeJob(JOB, 'Tenant pays rent.');
+  let answer;
+  const app = await open(browser, extracted, ({ path }) => path === `/enrich/${JOB}` ? { json: job } : path.endsWith('/export') ? answer : undefined, { query: `?job=${JOB}` });
+  const said = [];
+  app.page.on('dialog', dialog => { said.push(dialog.message()); void dialog.accept(); });
+  for (answer of ['abort', { status: 502, contentType: 'text/html', body: 'x' }, { status: 404, json: { detail: 'Job not found' } }]) {
+    await app.page.evaluate(() => exportFormat('json', '.json'));
+    await app.page.waitForTimeout(100);
+  }
+  assert.deepEqual(said, [
+    'Export failed: the server could not be reached. Check your connection, then try again.',
+    'Export failed: the server answered 502. Try again in a minute.',
+    'Export failed: Job not found',
+  ]);
+}
+
+const UNREAD = 'Page 2 of 3 gave no text. It holds an image and may need text recognition (OCR).';
+const partlyRead = name => ({ json: { ...extracted(name).json, notices: [UNREAD, 'Second sentence.'] } });
+const unread = page => page.getByRole('status').filter({ hasText: 'Page 2 of 3' });
+
+// The notice names the lost pages, reaches a screen reader, and outlives an edit and a run.
+async function unreadPagesAreNamed(browser) {
+  const app = await open(browser, partlyRead, ({ method, path }) =>
+    method === 'POST' && path === '/enrich' ? { status: 500, json: { detail: 'stop' } } : undefined);
+  assert.equal(await app.page.locator('#unreadNotice').getAttribute('role'), 'status');
+  await app.upload(pdf('brief.pdf'));
+  await app.says('Loaded brief.pdf');
+  assert.equal(await unread(app.page).textContent(), `${UNREAD} Second sentence.`);
+  const colors = await unread(app.page).evaluate(el => {
+    const probe = document.body.appendChild(document.createElement('i'));
+    probe.style.color = 'var(--conf-mid)';
+    return [getComputedStyle(el).color, getComputedStyle(probe).color];
+  });
+  assert.equal(colors[0], colors[1]);
+  await app.box.press('End');
+  await app.box.pressSequentially(' more');
+  assert.ok(await unread(app.page).isVisible());
+  await app.page.evaluate(() => { _llmBannerDismissed = true; });
+  await app.page.locator('#enrichBtn').click();
+  await app.settled();
+  assert.equal(app.submitted().length, 1);
+  assert.ok(await unread(app.page).isVisible());
+  assert.deepEqual(app.errors, []);
+}
+
+// It describes one file's text, so it goes when that text does.
+async function unreadNoticeLeavesWithItsText(browser) {
+  const app = await open(browser, name => name === 'scan.pdf' ? partlyRead(name) : extracted(name));
+  const gone = async () => assert.equal(await app.page.locator('#unreadNotice').textContent(), '');
+  const load = async () => { await app.upload(pdf('scan.pdf')); await unread(app.page).waitFor(); };
+  await gone();
+  await load();
+  await app.upload(pdf('whole.pdf'));
+  await app.says('Loaded whole.pdf');
+  await gone();
+  await load();
+  await app.box.fill('');
+  await gone();
+  await load();
+  await app.box.press('ControlOrMeta+a');
+  await app.box.pressSequentially('Mine');
+  await gone();
+  await load();
+  await app.page.getByRole('button', { name: 'Clear', exact: true }).first().click();
+  await gone();
+  await load();
+  await app.page.evaluate(() => prefillSample(Object.keys(SAMPLES)[0]));
+  await gone();
+}
+
+// A file that fails to load keeps the earlier text, so its notice stays too.
+async function failedUploadKeepsTheUnreadNotice(browser) {
+  const app = await open(browser, name =>
+    name === 'scan.pdf' ? partlyRead(name) : { status: 422, json: { detail: 'broken file' } });
+  await app.upload(pdf('scan.pdf'));
+  await unread(app.page).waitFor();
+  await app.upload(pdf('broken.pdf'));
+  await app.says('Could not load broken.pdf');
+  assert.ok(await unread(app.page).isVisible());
+}
+
 run({
+  unreadPagesAreNamed, unreadNoticeLeavesWithItsText, failedUploadKeepsTheUnreadNotice,
   failedUploadSaysWhy, droppedConnectionSaysWhy, emptyFileSaysSo, emptyEnrichSaysSo, lastUploadWins,
   enrichWaitsForUpload, typingDuringUploadIsKept, clearCancelsUpload, sameFileLoadsAgain, keyboardOpensFilePicker,
   rejectedRequestIsReadable, strayDropsKeepThePage, unreadableTypesAreRefused, windowsTextKeepsItsQuotes,
-  uploadLeavesTheDemo,
-});
+  uploadLeavesTheDemo, failedUploadSaysWhatToDo, failedRunSaysWhatToDo, failedExportSaysWhatToDo });
