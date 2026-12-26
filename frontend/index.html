@@ -8035,6 +8035,7 @@ function pollJob() {
       await showFinishedJob(job);
     } else if (job.status === 'failed') {
       forgetRun();
+      showWholeLog(job);
       endRun(`Failed: ${job.error || 'Unknown error'}`);
     } else {
       setStatus(`Stage: ${STAGE_LABELS[job.status] || job.status}`, 'running');
@@ -8249,6 +8250,14 @@ function closeSSE() {
   setOntologySwitcherDisabled(false);
 }
 
+// The stream stops adding to the log when the connection drops. The job itself has every entry.
+function showWholeLog(job) {
+  const entries = job.result?.metadata?.activity_log || [];
+  if (entries.length <= activityEntries.length) return;
+  activityEntries = entries;
+  renderActivityLog();
+}
+
 function renderActivityLog() {
   const container = document.getElementById('activityLog');
   if (!container) return;
@@ -8435,6 +8444,7 @@ async function showFinishedJob(job) {
   accumulatedIndividuals = job.result?.individuals || [];
   accumulatedProperties = job.result?.properties || [];
   accumulatedPropositions = job.result?.propositions || [];
+  showWholeLog(job);
   // Seed feedback caches from inline annotation feedback
   _seedFeedbackCaches(accumulatedAnnotations);
   cacheState();

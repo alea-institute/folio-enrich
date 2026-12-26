@@ -9,6 +9,7 @@ from tests.browser_support import run_browser_scenario
 @pytest.mark.parametrize("scenario", [
     "secondRunStartsClean", "reloadDuringRunResumes", "reloadResumesWithoutStoredText", "clearDuringRun",
     "demoDuringRun", "clearEmptiesEveryTab", "resultsLoadAfterServerError", "lateResultsLeaveNewWorkAlone",
+    "logIsWholeAfterADrop", "failedRunShowsItsWholeLog",
     "slowAnswersStayInOrder", "missingJobEndsRun", "lostConnectionSaysSo", "longResultsSurviveReload",
 ])
 def test_run_state_browser(scenario):
