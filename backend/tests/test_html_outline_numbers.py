@@ -1,5 +1,7 @@
 """A number that an HTML file writes for its reader, such as "1.1", reaches the text once."""
 
+import time
+
 import pytest
 
 from app.models.document import DocumentFormat, DocumentInput
@@ -101,3 +103,41 @@ HEADINGS = "h3{counter-increment:s}h3::before{content:counters(s,'.') ' '}"
 def test_the_count_is_the_one_a_browser_shows(css, body, lines):
     """Chromium 159 shows these numbers."""
     assert _read(body, css) == lines
+
+
+MANY = 20_000
+NUMBERED = "p::before{counter-increment:a;content:counter(a) ' '}"
+
+
+@pytest.mark.timeout(20)
+@pytest.mark.parametrize(("css", "body"), [
+    ("p::before{content:" + "counter(a) " * MANY + "}", "<p>x</p>" * 4000),
+    ("p{counter-reset:" + "a " * MANY + "}" + NUMBERED, "<p>x</p>" * 4000),
+    ("p::before{content:'" + "z" * MANY + "' counter(a)}", "<p>x</p>" * 4000),
+    ("p{counter-reset:" + "a:" * MANY + "'}" + NUMBERED, "<p>x</p>"),
+    ("p{" + " " * MANY + "}" + NUMBERED, "<p>x</p>"),
+    ("counter" + "/* " * MANY, "<p>x</p>"),
+    ("".join(f"p{{counter-reset:c{i}}}" for i in range(4000)) + NUMBERED,
+     "".join(f"<p class=c{i}>x</p>" for i in range(4000))),
+], ids=["content", "names", "text", "colons", "spaces", "comments", "rules"])
+def test_a_very_long_style_sheet_reads_quickly(css, body):
+    began = time.monotonic()
+    lines = _read(body, css)
+    assert len(lines) == body.count("</p>")
+    assert time.monotonic() - began < 10
+
+
+def test_twenty_counters_in_one_rule_still_count():
+    names = " ".join(f"c{number}" for number in range(20))
+    assert _read("<p>A</p><p>B</p>", f"body{{counter-reset:{names}}}p::before{{counter-increment:c19;content:counter(c19)}}") == [
+        "1 A", "2 B"]
+
+
+@pytest.mark.parametrize(("css", "lines"), [
+    ("@import 'x.css';" + NUMBERED, ["1 A", "2 B"]),
+    ("b{};" + NUMBERED, ["A", "B"]),
+    ("p{content:'a;b}'}" + NUMBERED, ["1 A", "2 B"]),
+], ids=["import", "stray-semicolon", "marks-in-a-string"])
+def test_where_a_rule_begins(css, lines):
+    """As Chromium 159 reads it."""
+    assert _read("<div><p>A</p><p>B</p></div>", "div{counter-reset:a}" + css) == lines

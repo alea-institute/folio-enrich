@@ -12,9 +12,9 @@ from dataclasses import dataclass, field
 
 from bs4.element import CData, NavigableString, Tag
 
-_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
+_COMMENT = re.compile(r"/\*.*?(?:\*/|\Z)", re.DOTALL)
 _STRING = r"\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'"
-_DECLARATION = re.compile(rf"\s*([\w-]+)\s*:((?:{_STRING}|[^;\"'])*)(?:;|$)")
+_MARK = re.compile(rf"\\.|{_STRING}|[{{}};]")  # An escape and a string are taken whole, so what they hold ends nothing.
 _COMPOUND = re.compile(r"([a-zA-Z][\w-]*|\*)?((?:[.#][\w-]+)*)")
 _CONTENT = re.compile(
     rf"({_STRING})|(counters?)\(\s*([\w-]+)\s*(?:,\s*({_STRING})\s*)?(?:,\s*([\w-]+)\s*)?\)", re.IGNORECASE)
@@ -24,6 +24,10 @@ _WANTED = {"counter-reset", "counter-set", "counter-increment", "content", "list
 _COUNTER_CHANGES = ("counter-reset", "counter-increment", "counter-set")
 # No page numbers its paragraphs this deep, and a hostile one must not take long.
 _DEEPEST = 50
+_MOST_COUNTERS = 20  # Google Docs uses nine in one value, one for each level.
+_LONGEST_VALUE = 1000
+_LONGEST_NUMBER = 100
+_MOST_CHECKS = 2_000_000  # Rules tried on tags, over a whole page.
 _BEFORE = 0  # Stands for the text before a tag, which is no tag and has no id.
 
 Style = dict[str, str]
@@ -53,13 +57,15 @@ class _Rule:
             return f".{min(self.parts[1][3])}>{name or '*'}"
         return name or "*"
 
-    def fits(self, tag: Tag) -> bool:
+    def fits(self, tag: Tag, sheet: StyleSheet) -> bool:
         holder: Tag | None = tag
+        sheet.checks += 1
         for index, (combinator, *part) in enumerate(self.parts):
             if index:
                 holder = holder.parent
                 if combinator == " ":
                     for _ in range(_DEEPEST):
+                        sheet.checks += 1
                         if holder is None or _is_match(holder, *part):
                             break
                         holder = holder.parent
@@ -75,10 +81,11 @@ class StyleSheet:
     rules: dict[str, list[tuple[tuple, _Rule]]] = field(default_factory=lambda: defaultdict(list))
     counts: bool = False  # Whether the page writes counters that this module can follow.
     seen: dict[tuple, tuple[Style, Style]] = field(default_factory=dict)
+    checks: int = 0
 
     def styles(self, tag: Tag) -> tuple[Style, Style]:
         """What the sheet says about *tag*, and about the text it puts before it."""
-        if not self.rules:
+        if not self.rules or self.checks > _MOST_CHECKS:
             return {}, {}
         classes = _classes(tag)
         kind = (id(tag.parent), tag.name, tag.get("id"), *classes)  # Alike siblings look alike.
@@ -88,7 +95,7 @@ class StyleSheet:
         if tag.parent is not None:
             keys += [f".{name}>{key}" for name in set(_classes(tag.parent)) for key in keys[:2]]
         found = sorted(
-            ((rank, rule) for key in keys for rank, rule in self.rules.get(key, ()) if rule.fits(tag)),
+            ((rank, rule) for key in keys for rank, rule in self.rules.get(key, ()) if rule.fits(tag, self)),
             key=lambda pair: pair[0],
         )
         own: Style = {}
@@ -109,10 +116,17 @@ def read_style_sheet(css: str) -> StyleSheet:
         declarations = parse_declarations(body)
         if not declarations:
             continue
+        counts = any("counter" in f"{name}{value}" for name, value in declarations.items())
+        if counts and any(
+            len(value) > _LONGEST_VALUE or len(_read_value(name, value)) > _MOST_COUNTERS
+            for name, value in declarations.items()
+        ):
+            unknown = True
+            continue
         for selector in _split_outside_strings(selectors):
             rule = _read_selector(selector, declarations)
             if rule is None:
-                unknown = unknown or any("counter" in f"{name}{value}" for name, value in declarations.items())
+                unknown = unknown or counts
                 continue
             sheet.rules[rule.key].append(((*rule.weight, order), rule))
             order += 1
@@ -124,10 +138,23 @@ def read_style_sheet(css: str) -> StyleSheet:
 
 def parse_declarations(body: str) -> Style:
     """The properties in *body* that bear on numbers. The last of each name wins."""
-    return {
-        name.lower(): value.replace("!important", "").strip()
-        for name, value in _DECLARATION.findall(body) if name.lower() in _WANTED
-    }
+    style: Style = {}
+    start = 0
+    for end in [*(mark.start() for mark in _MARK.finditer(body) if mark[0] == ";"), len(body)]:
+        name, _, value = body[start:end].partition(":")
+        if (name := name.strip().lower()) in _WANTED:
+            style[name] = value.replace("!important", "").strip()
+        start = end + 1
+    return style
+
+
+def _read_value(name: str, value: str) -> list[tuple[str, ...]]:
+    """The counters that a property names, and the texts between them."""
+    if len(value) > _LONGEST_VALUE:
+        return []
+    if name in _COUNTER_CHANGES:
+        return _COUNTER_CHANGE.findall(value)
+    return _CONTENT.findall(value) if name == "content" else []
 
 
 def write_counters(root: Tag, sheet: StyleSheet) -> set[int]:
@@ -137,6 +164,13 @@ def write_counters(root: Tag, sheet: StyleSheet) -> set[int]:
     numbered: set[int] = set()
     waiting: list[tuple[Tag, str]] = []  # Numbers whose text has not come yet.
     writes: list[tuple[NavigableString, str]] = []
+    values: dict[tuple[str, str], list[tuple[str, ...]]] = {}  # Many tags share a rule, so each value is read once.
+
+    def read(style: Style, name: str) -> list[tuple[str, ...]]:
+        key = (name, style.get(name, ""))
+        if key not in values:
+            values[key] = _read_value(*key)
+        return values[key]
 
     def change(style: Style, own: int, parent: int) -> None:
         """Follow what *style* does to the counters.
@@ -144,7 +178,7 @@ def write_counters(root: Tag, sheet: StyleSheet) -> set[int]:
         A new counter reaches the later siblings too, unless their parent has one of that name.
         """
         for kind in _COUNTER_CHANGES:
-            for name, number in _COUNTER_CHANGE.findall(style.get(kind, "")):
+            for name, number in read(style, kind):
                 if name == "none":
                     continue
                 stack = counters[name]
@@ -182,7 +216,7 @@ def write_counters(root: Tag, sheet: StyleSheet) -> set[int]:
         if content.lower() not in ("none", "normal") and before.get("display", "").lower() != "none":
             # Text such as "*" counts too, though only a number is written here.
             change(before, _BEFORE, id(node))
-            number = _content(content, counters) if "counter" in content else ""
+            number = _content(read(before, "content"), counters) if "counter" in content else ""
             for name in opened.pop(_BEFORE, ()):
                 counters[name].pop()
             if number.strip():
@@ -190,6 +224,8 @@ def write_counters(root: Tag, sheet: StyleSheet) -> set[int]:
                 numbered.add(id(node))
         nodes.append((node, True))
         nodes.extend((child, False) for child in reversed(node.contents))
+    if sheet.checks > _MOST_CHECKS:  # The later tags went without their rules.
+        return set()
     for text, number in writes:
         text.replace_with(NavigableString(f"{number} {text.lstrip()}"))
     return numbered
@@ -226,9 +262,9 @@ _ROMAN = (
 )
 
 
-def _content(value: str, counters: dict[str, list[list]]) -> str:
+def _content(value: list[tuple[str, ...]], counters: dict[str, list[list]]) -> str:
     parts: list[str] = []
-    for text, function, name, separator, style in _CONTENT.findall(value):
+    for text, function, name, separator, style in value:
         if text:
             parts.append(_unquote(text))
             continue
@@ -241,7 +277,8 @@ def _content(value: str, counters: dict[str, list[list]]) -> str:
         if None in numbers:
             return ""
         parts.append(_unquote(separator).join(numbers))
-    return "".join(parts)
+    number = "".join(parts)
+    return number if len(number) <= _LONGEST_NUMBER else ""
 
 
 def _unquote(text: str) -> str:
@@ -257,10 +294,13 @@ def _blocks(css: str):
     start = place = 0
     printing: list[bool] = []
     at_rule = re.compile(r"\s*@")
-    for match in re.finditer(rf"{_STRING}|[{{}};]", css):
+    head_seen = -1  # Where the last ";" outside a rule looked for "@import …;". Once is enough for each start.
+    for match in _MARK.finditer(css):
         mark = match[0]
-        if mark == ";" and not place and at_rule.match(css, start):  # "@import …;"
-            start = match.end()
+        if mark == ";" and not place:
+            if start != head_seen and at_rule.match(css, start):
+                start = match.end()
+            head_seen = start
         elif mark == "{":
             head = css[start:match.start()].strip()
             if head[:1] == "@":
@@ -287,7 +327,7 @@ def _read_selector(selector: str, declarations: Style) -> _Rule | None:
     selector = selector[:before.start()] if before else selector
     parts = []
     combinator = " "
-    for word in re.sub(r"\s*>\s*", " > ", selector).split():
+    for word in selector.replace(">", " > ").split():
         if word == ">":
             combinator = ">"
             continue
