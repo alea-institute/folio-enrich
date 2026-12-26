@@ -27,6 +27,7 @@ from app.models.feedback import FeedbackEntry, InsightsSummary
 from app.models.job import Job
 from app.services.export.sanitize import spreadsheet_csv_writer
 from app.storage.feedback_store import FeedbackStore
+from app.storage.job_json import tags_by_id
 from app.storage.job_store import JobStore
 
 logger = logging.getLogger(__name__)
@@ -218,6 +219,19 @@ async def save_job_feedback(
             job_id = UUID(legacy_job_id)
         except ValueError:
             raise HTTPException(status_code=422, detail="Invalid job_id format") from None
+        entry_id = ""
+
+        def rate(current: Job) -> bool:
+            nonlocal entry_id
+            entry_id = upsert_feedback_for_annotation(
+                job_id=legacy_job_id, annotation=_feedback_annotation(current, req.annotation_id), rating=req.rating,
+                stage=req.stage, comment=req.comment if "comment" in req.model_fields_set else None,
+            )
+            return True
+
+        rated = await store.update_tags(job_id, tags_by_id(req.annotation_id), rate)
+        if rated is not None and not rated.review_set:
+            return {"id": entry_id, "status": "saved"}
     job = await store.load_to_read(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -258,21 +272,7 @@ async def save_job_feedback(
             after_commit=project_feedback,
         )
 
-    if legacy_job_id is None:
-        raise HTTPException(status_code=404, detail="Review set not found")
-    entry_id = ""
-
-    def rate(current: Job) -> bool:
-        nonlocal entry_id
-        entry_id = upsert_feedback_for_annotation(
-            job_id=legacy_job_id, annotation=_feedback_annotation(current, req.annotation_id), rating=req.rating,
-            stage=req.stage, comment=req.comment if "comment" in req.model_fields_set else None,
-        )
-        return True
-
-    if await store.update(job_id, rate) is None:
-        raise HTTPException(status_code=404, detail="Job not found")
-    return {"id": entry_id, "status": "saved"}
+    raise HTTPException(status_code=404, detail="Review set not found")
 
 
 def _feedback_annotation(job: Job, annotation_id: str) -> Annotation:
