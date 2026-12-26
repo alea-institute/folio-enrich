@@ -61,20 +61,23 @@ def upsert_feedback_for_annotation(
     rating: str,
     stage: str | None = None,
     comment: str | None = None,
+    removal_reason: str | None = None,
 ) -> str:
     """Create or update a feedback entry for an annotation. Returns entry ID.
 
-    A *comment* of None keeps the saved note; an empty one deletes it.
+    A *comment* of None keeps the saved note; an empty one deletes it. A
+    *removal_reason* says why the tag goes, and leaves the note alone.
 
     Shared by the feedback API and the reject/restore endpoints so that
     every user action lands in the feedback/insights system.
     """
-    return _upsert_feedback(job_id, annotation, rating, stage, comment)
+    return _upsert_feedback(job_id, annotation, rating, stage, comment, removal_reason=removal_reason)
 
 
 def _upsert_feedback(
     job_id: str, annotation: Annotation, rating: str, stage: str | None, comment: str | None,
     *, review_snapshot: ReviewPrecondition | None = None, projection: list[FeedbackEntry] | None = None,
+    removal_reason: str | None = None,
 ) -> str:
     now = datetime.now(timezone.utc).isoformat()
     concept = annotation.concepts[0] if annotation.concepts else None
@@ -84,6 +87,10 @@ def _upsert_feedback(
     existing = _feedback_store.find_entry(job_id, annotation.id, candidate_id)
     prior = _candidate_feedback(annotation, candidate_id) if identity else None
     if existing:
+        if removal_reason and existing.rating != "dismissed":
+            existing.rating_before_removal = existing.rating
+        if removal_reason:
+            existing.removal_reason = removal_reason
         existing.rating = rating
         if stage:
             existing.stage = stage
@@ -105,6 +112,7 @@ def _upsert_feedback(
         candidate_id=candidate_id,
         lineage=[e.model_dump() for e in annotation.lineage],
         created_at=now,
+        removal_reason=removal_reason,
     )
     if review_snapshot is not None:
         entry.folio_iri = concept.folio_iri if concept else None
@@ -122,6 +130,8 @@ def _upsert_feedback(
         stage=entry.stage,
         comment=entry.comment,
         created_at=now,
+        removal_reason=entry.removal_reason,
+        rating_before_removal=entry.rating_before_removal,
         review_primary=identity,
         review_revision=review_snapshot.review_revision if review_snapshot else None,
         note_version=(prior.note_version if prior else 0) + int(
@@ -166,11 +176,28 @@ def _save_candidate_note(
     return item.id
 
 
-def remove_feedback_for_annotation(job_id: str, annotation_id: str) -> None:
-    """Delete the feedback entry for an annotation (used on restore)."""
-    existing = _feedback_store.find_entry(job_id, annotation_id)
-    if existing:
-        _feedback_store.delete_entry(existing.id)
+def undo_removal_feedback(job_id: str, annotation: Annotation) -> None:
+    """Give a restored tag the rating and note it had.
+
+    A note first written after the removal stays too, with an empty rating.
+    """
+    item = next(iter(annotation.feedback), None)
+    entry = _feedback_store.find_entry(job_id, annotation.id)
+    rating = None
+    if item is not None:
+        rating = item.rating_before_removal if item.rating == "dismissed" else item.rating
+        if rating is None and item.comment:
+            rating = ""
+    if rating is None:
+        annotation.feedback = []
+        if entry:
+            _feedback_store.delete_entry(entry.id)
+        return
+    for record in filter(None, (item, entry)):
+        record.rating = rating
+        record.removal_reason = record.rating_before_removal = None
+    if entry:
+        _feedback_store.save_entry(entry)
 
 
 @router.post("", status_code=201)
@@ -275,7 +302,7 @@ async def export_feedback(format: str = Query("json", pattern="^(json|csv)$")) -
         write_row = spreadsheet_csv_writer(buf)
         write_row([
             "id", "job_id", "annotation_id", "rating", "stage", "comment",
-            "annotation_text", "folio_iri", "folio_label", "lineage", "created_at",
+            "annotation_text", "folio_iri", "folio_label", "lineage", "created_at", "removal_reason",
         ])
         for e in entries:
             # Serialize lineage as compact JSON string within the CSV cell
@@ -283,7 +310,7 @@ async def export_feedback(format: str = Query("json", pattern="^(json|csv)$")) -
             write_row([
                 e.id, e.job_id, e.annotation_id, e.rating, e.stage or "",
                 e.comment, e.annotation_text, e.folio_iri or "", e.folio_label or "",
-                lineage_json, e.created_at,
+                lineage_json, e.created_at, e.removal_reason or "",
             ])
         return Response(
             content=buf.getvalue(),
