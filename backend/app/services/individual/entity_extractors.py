@@ -408,6 +408,20 @@ class ConstraintExtractor(EntityExtractor):
         return results
 
 
+_STATE_NAMES = "|".join(
+    name.replace(" ", r"\s+")
+    for name in (
+        "Alabama", "Alaska", "Arizona", "Arkansas", "California", "Colorado", "Connecticut", "Delaware",
+        "District of Columbia", "Florida", "Georgia", "Hawaii", "Idaho", "Illinois", "Indiana", "Iowa", "Kansas",
+        "Kentucky", "Louisiana", "Maine", "Maryland", "Massachusetts", "Michigan", "Minnesota", "Mississippi",
+        "Missouri", "Montana", "Nebraska", "Nevada", "New Hampshire", "New Jersey", "New Mexico", "New York",
+        "North Carolina", "North Dakota", "Ohio", "Oklahoma", "Oregon", "Pennsylvania", "Puerto Rico",
+        "Rhode Island", "South Carolina", "South Dakota", "Tennessee", "Texas", "Utah", "Vermont", "Virginia",
+        "Washington", "West Virginia", "Wisconsin", "Wyoming",
+    )
+)
+
+
 class AddressExtractor(EntityExtractor):
     @property
     def name(self) -> str:
@@ -425,11 +439,12 @@ class AddressExtractor(EntityExtractor):
         # Not the end of a longer number, as in "2.1" or "1,200", nor an amount.
         r"(?<![\w$])(?<!\d[.,])\d{1,5}\s+[A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*"
         r"\s+(?:Street|St|Avenue|Ave|Boulevard|Blvd|Road|Rd|Drive|Dr|"
-        r"Lane|Ln|Way|Court|Ct|Place|Pl|Circle|Cir|Terrace|Ter|Pike|Highway|Hwy)\b"
+        r"Lane|Ln|Way|Court|Ct|Place|Pl|Circle|Cir|Terrace|Ter|Pike|Highway|Hwy|"
+        r"Parkway|Pkwy|Plaza|Mall|Trail|Square(?!\s+(?:Feet|Foot|Miles?|Yards?|Met(?:er|re)s?)\b))\b"
         r"\.?"
         r"(?:,?\s+(?:Suite|Ste|Apt|Unit|Floor|Fl|Room|Rm)\.?\s*\d+)?"
         r"(?:,?\s+[A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*)?"
-        r"(?:,?\s+[A-Z]{2})?"
+        rf"(?:,?\s+(?:[A-Z]{{2}}\b|(?:{_STATE_NAMES})\b))?"
         r"(?:\s+\d{5}(?:-\d{4})?)?",
         re.MULTILINE,
     )
