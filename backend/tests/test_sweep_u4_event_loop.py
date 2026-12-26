@@ -9,6 +9,11 @@ every 50 ms, and assert the longest gap between ticks stays far below that.
 from __future__ import annotations
 
 import asyncio
+import gc
+import os
+import signal
+import subprocess
+import threading
 import time
 
 import pytest
@@ -71,27 +76,43 @@ def _job(text: str) -> Job:
 async def _max_tick_gap(make_work) -> float:
     """Run ``make_work()`` while a ticker sleeps TICK in a loop; return the longest gap.
 
-    The gap is in seconds of an idle machine. The work is pure computation, so
-    it uses about one processor when it has the machine to itself. If other
-    processes leave it only a third of one, every gap grows about threefold
-    through no fault of the stage, and this divides by that slowdown. On an
-    idle machine the gap is plain wall time.
+    Wall time cannot tell a blocked loop from a machine that stopped this whole
+    process for a second. So each gap counts what the process did meanwhile, and
+    takes the larger of two clocks that stop with it:
+
+    * its processor time, which shows work on the loop, and work in a thread
+      that holds the GIL;
+    * the beats of a plain thread, which show a loop that waits (``time.sleep``,
+      blocking I/O) while other threads run.
+
+    Objects that earlier tests left behind are frozen first. Otherwise one full
+    garbage collection walks all of them and adds half a second to a gap.
 
     The work is created only after the ticker is running: ``asyncio.gather``
     schedules its tasks immediately, so passing it in pre-built would let
     blocking work finish before the ticker ever started."""
     done = asyncio.Event()
+    stop = threading.Event()
     gaps: list[float] = []
+    beats = 0
+
+    def heartbeat() -> None:
+        nonlocal beats
+        while not stop.wait(TICK):
+            beats += 1
 
     async def ticker() -> None:
-        last = time.perf_counter()
+        last_cpu, last_beats = time.process_time(), beats
         while not done.is_set():
             await asyncio.sleep(TICK)
-            now = time.perf_counter()
-            gaps.append(now - last)
-            last = now
+            cpu, beat = time.process_time(), beats
+            gaps.append(max(cpu - last_cpu, (beat - last_beats) * TICK))
+            last_cpu, last_beats = cpu, beat
 
-    start, start_cpu = time.perf_counter(), time.process_time()
+    gc.collect()
+    gc.freeze()
+    thread = threading.Thread(target=heartbeat, daemon=True)
+    thread.start()
     tick_task = asyncio.create_task(ticker())
     await asyncio.sleep(0)  # let the ticker start before the work begins
     try:
@@ -99,10 +120,50 @@ async def _max_tick_gap(make_work) -> float:
     finally:
         done.set()
         await tick_task
-    if not gaps:
-        return float("inf")
-    share = (time.process_time() - start_cpu) / (time.perf_counter() - start)
-    return max(gaps) * min(1.0, share)
+        stop.set()
+        thread.join()
+        gc.unfreeze()
+    return max(gaps) if gaps else float("inf")
+
+
+def _compute(seconds: float) -> None:
+    end = time.thread_time() + seconds
+    while time.thread_time() < end:
+        pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("block", [_compute, time.sleep])
+async def test_gap_shows_a_blocked_loop(block):
+    async def work() -> None:
+        block(1.5 * MAX_GAP)
+
+    assert await _max_tick_gap(work) > MAX_GAP
+
+
+@pytest.mark.asyncio
+async def test_gap_shows_a_thread_that_holds_the_gil():
+    # sum() over a range is one C call, so no other thread runs until it ends.
+    count = 10_000_000
+    start = time.thread_time()
+    sum(range(count))
+    count = int(count * 1.5 * MAX_GAP / (time.thread_time() - start))
+    assert await _max_tick_gap(lambda: asyncio.to_thread(sum, range(count))) > MAX_GAP
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not hasattr(signal, "SIGSTOP"), reason="needs POSIX job control")
+async def test_gap_leaves_out_time_the_machine_took():
+    """A busy machine can stop the whole process for a second. That is not a stall."""
+    pause = f"sleep 0.3; kill -STOP {os.getpid()}; sleep {1.5 * MAX_GAP}; kill -CONT {os.getpid()}"
+    start = time.perf_counter()
+    helper = subprocess.Popen(["sh", "-c", pause])
+    try:
+        gap = await _max_tick_gap(lambda: asyncio.to_thread(_compute, 1.0))
+    finally:
+        helper.wait()
+    assert time.perf_counter() - start > 1.5 * MAX_GAP  # the pause really happened
+    assert gap < MAX_GAP / 2
 
 
 def _loaded_ruler() -> FOLIOEntityRuler:
