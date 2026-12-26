@@ -104,7 +104,8 @@ def _find_marks(lines: list[_Line]) -> list[tuple[_Line, Piece, Piece]]:
             if not piece.text.strip():
                 continue
             if (
-                before is not None and _MARKS.fullmatch(piece.text) and piece.size <= before.size * 0.85
+                # Text that runs sideways has no size here, and its height tells nothing.
+                before is not None and _MARKS.fullmatch(piece.text) and 0 < piece.size <= before.size * 0.85
                 and 0.1 * before.size <= piece.height - before.height <= before.size
             ):
                 marks.append((line, piece, before))
