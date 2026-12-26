@@ -116,12 +116,85 @@ def _page_list(pages: list[int]) -> str:
     return " and ".join(filter(None, [", ".join(names[:-1]), names[-1]]))
 
 
-def _scanned_notice(pages: list[int], total: int) -> str:
+def _scanned_notice(pages: list[int], total: int, gave: str = "gave no text") -> str:
     one = len(pages) == 1
     return (
-        f"{'Page' if one else 'Pages'} {_page_list(pages)} of {total} gave no text. "
+        f"{'Page' if one else 'Pages'} {_page_list(pages)} of {total} {gave}. "
         f"{'It holds an image' if one else 'They hold images'} and may need text recognition (OCR)."
     )
+
+
+# Court stamps, Bates numbers, and "CONFIDENTIAL" together stay below this many words.
+_STAMP_WORDS = 40
+
+
+def _is_stamped_scan(page) -> bool:
+    """Whether one image, or its strips, fills over half the page and nobody has read it yet.
+
+    Text recognition writes its words invisibly over the image, so a page that
+    holds invisible text has been read already, however few words it has.
+    """
+    from pypdf.generic import ContentStream
+
+    covered = 0.0
+    was_read = False
+    forms: set[int] = set()  # Each form counts once: a broken file can hold itself.
+
+    def walk(content, resources, matrix: list[float]) -> None:
+        nonlocal covered, was_read
+        objects = resources.get_object().get("/XObject") if resources is not None else None
+        objects = objects.get_object() if objects is not None else {}
+        saved = []
+        for operands, operator in ContentStream(content, page.pdf).operations:
+            if operator == b"q":
+                saved.append(matrix)
+            elif operator == b"Q" and saved:
+                matrix = saved.pop()
+            elif operator == b"cm":
+                matrix = _times([float(value) for value in operands], matrix)
+            elif operator == b"Tr":
+                was_read = was_read or operands[0] == 3
+            elif operator == b"INLINE IMAGE":
+                covered += abs(matrix[0] * matrix[3] - matrix[1] * matrix[2])
+            elif operator == b"Do" and operands[0] in objects:
+                item = objects[operands[0]].get_object()
+                if item.get("/Subtype") == "/Image":
+                    covered += abs(matrix[0] * matrix[3] - matrix[1] * matrix[2])
+                elif id(item) not in forms:
+                    forms.add(id(item))
+                    inner = [float(value) for value in item.get("/Matrix", (1, 0, 0, 1, 0, 0))]
+                    walk(item, item.get("/Resources", resources), _times(inner, matrix))
+
+    # Reading a drawing's operators takes long, and most drawings hold no picture.
+    if not _holds_image(page.get("/Resources"), set()) and not _holds_inline_image(page):
+        return False
+    if page.get_contents() is not None:
+        walk(page.get_contents(), page.get("/Resources"), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+    return not was_read and covered > float(page.cropbox.width * page.cropbox.height) / 2
+
+
+def _holds_inline_image(page) -> bool:
+    """Whether the page's own content, or a form it can draw, may hold a picture written in place."""
+    seen: set[int] = set()
+
+    def forms(resources):
+        objects = resources.get_object().get("/XObject") if resources is not None else None
+        for item in (objects.get_object() if objects is not None else {}).values():
+            item = item.get_object()
+            if item.get("/Subtype") == "/Form" and id(item) not in seen:
+                seen.add(id(item))
+                yield item
+                yield from forms(item.get("/Resources"))
+
+    streams = [page.get_contents(), *forms(page.get("/Resources"))]
+    return any(re.search(rb"\bBI\b", stream.get_data()) for stream in streams if stream is not None)
+
+
+def _times(first: list[float], second: list[float]) -> list[float]:
+    """Multiply two PDF matrices: *first* applies before *second*."""
+    a, b, c, d, e, f = first
+    g, h, i, j, k, m = second
+    return [a * g + b * i, a * h + b * j, c * g + d * i, c * h + d * j, e * g + f * i + k, e * h + f * j + m]
 
 
 class PDFIngestor(IngestorBase):
@@ -149,18 +222,21 @@ class PDFIngestor(IngestorBase):
             pages.append((page_num, page.extract_text() or ""))
         return pages
 
-    def _pages_with_image(self, doc: DocumentInput, pages: list[int]) -> list[int]:
-        """Keep the pages that hold an image. A blank page holds none."""
+    def _scanned_pages(self, doc: DocumentInput, empty: list[int], short: list[int]) -> tuple[list[int], list[int]]:
+        """The *empty* pages that hold an image, and the *short* ones that a scan fills."""
         import io
 
         from pypdf import PdfReader
 
         try:
             reader = PdfReader(io.BytesIO(self._get_pdf_bytes(doc)))
-            return [page for page in pages if _holds_image(reader.pages[page - 1].get("/Resources"), set())]
+            return (
+                [page for page in empty if _holds_image(reader.pages[page - 1].get("/Resources"), set())],
+                [page for page in short if _is_stamped_scan(reader.pages[page - 1])],
+            )
         except Exception:  # noqa: BLE001 - a broken picture must not cost the text
             logger.warning("Could not look for scanned pages", exc_info=True)
-            return []
+            return [], []
 
     # -- Public interface --------------------------------------------------
 
@@ -178,12 +254,15 @@ class PDFIngestor(IngestorBase):
         elements: list[TextElement] = []
         page_texts: list[str] = []
         empty: list[int] = []
+        short: list[int] = []
 
         for page_num, text in _strip_page_furniture(pages):
             text = self._normalize_pdf_text(text)
             page_texts.append(text)
             if text.strip() in ("", str(page_num)):  # A stamped page number is not the page's text.
                 empty.append(page_num)
+            elif len(text.split()) < _STAMP_WORDS:
+                short.append(page_num)
             for para in text.split("\n\n"):
                 para = para.strip()
                 if para:
@@ -195,8 +274,10 @@ class PDFIngestor(IngestorBase):
                         )
                     )
 
-        scanned = self._pages_with_image(doc, empty) if empty else []
+        scanned, stamped = self._scanned_pages(doc, empty, short) if empty or short else ([], [])
         notices = [_scanned_notice(scanned, len(pages))] if scanned else []
+        if stamped:
+            notices.append(_scanned_notice(stamped, len(pages), "gave only a few words, such as a stamp"))
         return "\n\n".join(page_texts), elements, notices
 
     def _normalize_pdf_text(self, text: str) -> str:
