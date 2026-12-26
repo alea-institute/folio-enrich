@@ -51,6 +51,9 @@ class FeedbackStore:
         return entries
 
     async def delete(self, feedback_id: str) -> bool:
+        return self.delete_entry(feedback_id)
+
+    def delete_entry(self, feedback_id: str) -> bool:
         path = self._feedback_path(feedback_id)
         if path.exists():
             path.unlink()

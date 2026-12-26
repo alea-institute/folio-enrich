@@ -422,9 +422,10 @@ class AddressExtractor(EntityExtractor):
         return 0.87
 
     _PATTERN = re.compile(
-        r"\d{1,5}\s+[A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*"
+        # Not the end of a longer number, as in "2.1" or "1,200", nor an amount.
+        r"(?<![\w$])(?<!\d[.,])\d{1,5}\s+[A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*"
         r"\s+(?:Street|St|Avenue|Ave|Boulevard|Blvd|Road|Rd|Drive|Dr|"
-        r"Lane|Ln|Way|Court|Ct|Place|Pl|Circle|Cir|Terrace|Ter|Pike|Highway|Hwy)"
+        r"Lane|Ln|Way|Court|Ct|Place|Pl|Circle|Cir|Terrace|Ter|Pike|Highway|Hwy)\b"
         r"\.?"
         r"(?:,?\s+(?:Suite|Ste|Apt|Unit|Floor|Fl|Room|Rm)\.?\s*\d+)?"
         r"(?:,?\s+[A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*)?"
@@ -492,15 +493,26 @@ class CopyrightExtractor(EntityExtractor):
     def confidence(self) -> float:
         return 0.93
 
+    _WORD = r"(?!All\s+[Rr]ights)[A-Z][\w&'’-]*"
+    _SPACE = r"[^\S\n]+"
+    _BREAK = r"[^\S\n]*\n[^\S\n]*"
+    _JOIN = r"(?:of|and|the|for|&)"
     _PATTERN = re.compile(
         r"(?:©|Copyright\s*(?:\(c\)|©)?)\s*\d{4}(?:\s*[-–]\s*\d{4})?"
         # The owner: capitalized words, ending at a sentence's or line's end.
-        r"(?:\s+(?-i:(?:by\s+)?(?:the\s+)?(?!All\s+[Rr]ights)[a-z]?[A-Z][\w&'’-]*"
-        r"(?:(?:\.?,?[^\S\n]+(?:(?:Inc|LLC|LLP|LP|Ltd|Corp|Co|Company)\b)"
+        rf"(?:\s+(?-i:(?:by\s+)?(?:the\s+)?[a-z]?{_WORD}"
+        rf"(?:(?:\.?,?{_SPACE}(?:(?:Inc|LLC|LLP|LP|Ltd|Corp|Co|Company)\b)"
         # "Smith, Jones & Co.": a comma continues a name only on the way to an "&".
         r"|,[^\S\n]+(?=(?:[A-Z][\w'’-]*,?[^\S\n]+){1,6}&)[A-Z][\w'’-]*"
         r"|(?<=\b[A-Z])\.[^\S\n]*[A-Z][\w'’-]*"
-        r"|[^\S\n]+(?:(?:of|and|the|for|&)[^\S\n]+)*(?!All\s+[Rr]ights)[A-Z][\w&'’-]*)"
+        rf"|{_SPACE}(?:{_JOIN}{_SPACE})*{_WORD}"
+        # The next line is often a heading, so the name goes on there only with a
+        # sign that it does: a joining word at the break, a company's suffix that
+        # starts the line, or "All rights reserved" after the name.
+        rf"|(?:{_SPACE}|{_BREAK})(?:{_JOIN}(?:{_SPACE}|{_BREAK}))+{_WORD}"
+        rf"|,?{_BREAK}(?:Inc|LLC|LLP|LP|Ltd|Limited|Corp|Corporation|Co|Company)\b"
+        r"(?=[^\S\n]*(?:[.,]|$|\n|All\s+[Rr]ights))"
+        rf"|{_BREAK}(?=(?:{_WORD}{_SPACE}){{0,4}}{_WORD}[.,]?{_SPACE}All\s+[Rr]ights){_WORD})"
         r")*(?:(?<=Inc)\.|(?<=Ltd)\.|(?<=Corp)\.|(?<=Co)\.)?))?",
         re.IGNORECASE,
     )
@@ -696,6 +708,9 @@ _ents_lock = threading.Lock()
 _ents_cache: tuple[str, list[tuple[str, int, int, str]]] | None = None
 
 
+_NEXT_QUOTED_LINE = re.compile(r"\s*\n[ \t]*>[>\s]*\Z")
+
+
 def _spacy_entities(text: str) -> list[tuple[str, int, int, str]] | None:
     """Return ``(text, start, end, label)`` for every spaCy entity in *text*.
 
@@ -715,10 +730,12 @@ def _spacy_entities(text: str) -> list[tuple[str, int, int, str]] | None:
     ents: list[tuple[str, int, int, str]] = []
     for offset, chunk in iter_spacy_chunks(text):
         doc = nlp(chunk)
-        ents.extend(
-            (ent.text, ent.start_char + offset, ent.end_char + offset, ent.label_)
-            for ent in doc.ents
-        )
+        for ent in doc.ents:
+            # An email's signature line runs into the ">" that begins the next one.
+            name = _NEXT_QUOTED_LINE.sub("", ent.text)
+            if name:
+                start = ent.start_char + offset
+                ents.append((name, start, start + len(name), ent.label_))
     with _ents_lock:
         _ents_cache = (text, ents)
     return ents

@@ -130,4 +130,40 @@ async function finishedJobOutlastsAWaitingRedraw(browser) {
   assert.deepEqual(errors, []);
 }
 
-run({ renderTimeGrowsWithLength, streamingLeavesTimeForTheUser, overlappingTagsKeepTheirOrder, finishedJobOutlastsAWaitingRedraw });
+// The server sends one event per item. Redrawing a whole list for each one froze the
+// page for minutes on a 100-page contract.
+async function streamedListsShareOneRedraw(browser) {
+  const { page, errors } = await openApp(browser, () => undefined);
+  const items = 300;
+  const drawn = await page.evaluate(async items => {
+    let source;
+    window.EventSource = class extends EventTarget {
+      constructor() { super(); source = this; }
+      close() {}
+    };
+    startSSE('00000000-0000-4000-8000-000000000001');
+    const draws = {};
+    for (const name of ['renderTriples', 'renderIndividualsTab', 'renderPropertiesTab']) {
+      const draw = window[name];
+      draws[name] = 0;
+      window[name] = (...args) => { draws[name] += 1; draw(...args); };
+    }
+    const emit = (type, data) => source.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) }));
+    for (let i = 0; i < items; i += 1) {
+      emit('triple_added', { id: `t${i}`, subject: `Party ${i}`, predicate: 'pays', object: 'Rent' });
+      emit('individual_added', { id: `i${i}`, name: `Party ${i}`, class_links: [] });
+      emit('property_added', { id: `p${i}`, property_text: 'pays', folio_label: 'pays' });
+    }
+    emit('triple_removed', { id: 't0' });
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    return { draws, triples: document.querySelectorAll('.triple-item').length, badge: document.querySelector('[data-tab="triples"]').textContent };
+  }, items);
+  assert.equal(drawn.triples, items - 1, 'the list lost an item');
+  assert.equal(drawn.badge, `Triples (${items - 1})`);
+  for (const [name, count] of Object.entries(drawn.draws)) {
+    assert.ok(count >= 1 && count <= 5, `${name} ran ${count} times for ${items} items`);
+  }
+  assert.deepEqual(errors, []);
+}
+
+run({ renderTimeGrowsWithLength, streamingLeavesTimeForTheUser, overlappingTagsKeepTheirOrder, finishedJobOutlastsAWaitingRedraw, streamedListsShareOneRedraw });
