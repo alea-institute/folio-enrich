@@ -5114,6 +5114,7 @@ function cacheState() {
       activity: activityEntries,
       docInput: document.getElementById('docInput')?.value || '',
       filename: uploadedFilename,
+      notices: _unreadNotices,
       ontology: activeOntology,
       ...(isDemoMode && currentDemoMeta ? { _demoMeta: currentDemoMeta } : {}),
     }));
@@ -5131,7 +5132,7 @@ function cacheState() {
 const RUN_KEY = 'folio_enrich_running';
 
 function rememberRun() {
-  const record = { jobId: currentJobId, filename: uploadedFilename, ontology: activeOntology };
+  const record = { jobId: currentJobId, filename: uploadedFilename, ontology: activeOntology, notices: _unreadNotices };
   const docInput = document.getElementById('docInput').value;
   for (const value of [{ ...record, docInput }, record]) {
     try {
@@ -5145,10 +5146,11 @@ function forgetRun() {
   try { sessionStorage.removeItem(RUN_KEY); } catch { /* storage is unavailable */ }
 }
 
-function resumeRun({ jobId, filename, ontology, docInput }) {
+function resumeRun({ jobId, filename, ontology, docInput, notices }) {
   if (ontology) applyOntology(ontology, { push: false, persist: false });
   setCurrentJobId(jobId);
   uploadedFilename = filename || null;
+  setUnreadNotice(notices);
   const input = document.getElementById('docInput');
   if (docInput) input.value = docInput;
   else void fetchJob(jobId).then(job => {
@@ -5206,6 +5208,8 @@ async function restoreState() {
     if (cache.docInput) {
       document.getElementById('docInput').value = cache.docInput;
     }
+    // The box can hold a newer file than the job. An older cache has no notices of its own.
+    setUnreadNotice(cache.notices || currentJob.input?.notices);
 
     renderResults(currentJob);
     renderProgressStages('completed');
@@ -6137,9 +6141,8 @@ async function loadJobForTransition(params, { snapshot, keepUrl = false } = {}) 
 
     _seedFeedbackCaches(accumulatedAnnotations);
     if (job.input?.content) {
-      const docInput = document.getElementById('docInput');
-      if (docInput.value !== job.input.content) setUnreadNotice();
-      docInput.value = job.input.content;
+      document.getElementById('docInput').value = job.input.content;
+      setUnreadNotice(job.input.notices);
     }
 
     renderResults(job);
@@ -7710,7 +7713,10 @@ function setInputNotice(text, isError = false) {
 
 // What the server could not read in the uploaded file. It stays while that file's text
 // does, unlike the input notice, because an edit does not bring the missing pages back.
+let _unreadNotices = [];
+
 function setUnreadNotice(notices = []) {
+  _unreadNotices = notices;
   document.getElementById('unreadNotice').textContent = notices.join(' ');
 }
 
@@ -7964,6 +7970,7 @@ async function submitEnrichmentForTransition() {
       // that plain text as the original binary/markup (→ empty job).
       if (needsServerExtraction(uploadedFilename)) body.format = 'plain_text';
     }
+    if (_unreadNotices.length) body.notices = _unreadNotices;
     // Capture-at-submit: the job runs under whatever ontology is active right now.
     body.ontology = activeOntology;
     // Post-job choices for this job (prefilled from this browser's preferences).
