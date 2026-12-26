@@ -136,7 +136,22 @@ class MarkdownIngestor(IngestorBase):
         tokens = _MARKDOWN.parse(doc.content)
         notes = set().union(*(_note_labels(token.children or []) for token in tokens if token.type == "inline"))
         ended = _ended_tags(doc.content)
+        lists: list[int | None] = []  # The next number of each open list. None is a bulleted one.
+        number = ""
         for token in tokens:
+            if token.type == "ordered_list_open":
+                lists.append(int(token.attrs.get("start", 1)))
+            elif token.type == "bullet_list_open":
+                lists.append(None)
+            elif token.type in {"ordered_list_close", "bullet_list_close"}:
+                lists.pop()
+            elif token.type == "list_item_open" and lists[-1] is not None:
+                # Counted, because many files number every item "1."
+                number = f"{lists[-1]}{token.markup} "
+                lists[-1] += 1
+            elif token.type == "list_item_open" or token.type == "list_item_close":
+                number = ""
+
             if token.type == "inline":
                 text = _inline_text(token.children or [], notes, ended)
             elif token.type in {"fence", "code_block"}:
@@ -147,6 +162,7 @@ class MarkdownIngestor(IngestorBase):
                 continue
             if not text or token.map is None:
                 continue
+            text, number = number + text, ""
 
             start, end = token.map
             if parts:

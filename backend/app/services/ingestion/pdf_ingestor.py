@@ -16,6 +16,11 @@ logger = logging.getLogger(__name__)
 _LINE_END_HYPHEN = re.compile(r"(?<!\w)(\w+)-\n(?=(\w+))")
 _NUMBER_LINE = re.compile(r"[ \t]*(\d+)[ \t]*")
 _PLEADING_LINES = 20
+# "Page 3 of 12", "3 of 12", and "- 3 -".
+_PAGE_COUNT_LINE = re.compile(
+    r"[ \t]*(?:page[ \t]+(\d+)(?:[ \t]+of[ \t]+\d+)?|(\d+)[ \t]+of[ \t]+\d+|[-\u2013\u2014][ \t]*(\d+)[ \t]*[-\u2013\u2014])[ \t]*",
+    re.IGNORECASE,
+)
 
 
 def _rejoin_hyphen(match: re.Match[str]) -> str:
@@ -35,8 +40,10 @@ def _edge_numbers(lines: list[str]) -> dict[int, int]:
     filled = [i for i, line in enumerate(lines) if line.strip()]
     if len(filled) < 2:  # A number can be the entire content of a page.
         return {}
-    found = ((i, _NUMBER_LINE.fullmatch(lines[i])) for i in (filled[0], filled[-1]))
-    return {i: int(match[1]) for i, match in found if match}
+    found = (
+        (i, _NUMBER_LINE.fullmatch(lines[i]) or _PAGE_COUNT_LINE.fullmatch(lines[i])) for i in (filled[0], filled[-1])
+    )
+    return {i: int(next(filter(None, match.groups()))) for i, match in found if match}
 
 
 def _pleading_numbers(lines: list[str]) -> set[int]:
@@ -90,6 +97,78 @@ def _strip_page_furniture(pages: list[tuple[int, str]]) -> list[tuple[int, str]]
     return stripped
 
 
+_EDGE_LINES = 4
+_LIST_MARK = re.compile(r"[(\[]?(?:\d{1,3}(?:\.\d+)*|[a-zA-Z]|[ivxIVX]+)[.)\]]\s|\d+(?:\.\d+)+\s|[-*\u2022]\s")
+_FULL_LINE = 40
+
+
+def _same_line(line: str, page: int, other: str, other_page: int) -> bool:
+    """Whether two pages carry the same header or footer. Its page number may advance."""
+    first, second = re.split(r"(\d+)", line.strip()), re.split(r"(\d+)", other.strip())
+    return len(first) == len(second) and all(
+        a == b or (a.isdigit() and b.isdigit() and int(a) - page == int(b) - other_page)
+        for a, b in zip(first, second, strict=True)
+    )
+
+
+def _repeated_edge(pages: list[tuple[int, list[str]]], index: int, step: int) -> int:
+    """How many lines at a page's top (*step* 1) or bottom (-1) a page nearby repeats."""
+    page, lines = pages[index]
+    near = [pages[i] for i in (index - 2, index - 1, index + 1, index + 2) if 0 <= i < len(pages)]
+    count = 0
+    for line in lines[::step][:_EDGE_LINES]:
+        if not any(
+            len(other) > count and _same_line(line, page, other[::step][count], other_page) for other_page, other in near
+        ):
+            break
+        count += 1
+    return count if count < len(lines) else 0
+
+
+def _runs_on(last: str, first: str) -> bool:
+    """Whether the sentence of a page's *last* line goes on in the next page's *first* line."""
+    last, first = last.rstrip(), first.lstrip()
+    if _LIST_MARK.match(first) or not re.search(r"[^\W\d]+\W", last):  # A page number or one word is no sentence.
+        return False
+    if first[:1].islower():
+        return True
+    ended = last.rstrip("\"'\u201d\u2019)]")[-1:] in tuple(".!?:;")
+    return not ended and len(last) >= _FULL_LINE and (last.isupper() or not first.isupper())
+
+
+def _join_pages(pages: list[tuple[int, str]]) -> str:
+    """Put a blank line between two pages, unless a sentence runs from one to the other.
+
+    There the header and footer between its two halves are left out. Elsewhere they stay.
+    """
+    split = [(page, [line for line in text.split("\n") if line.strip()]) for page, text in pages]
+    texts = [text for _, text in pages]
+    separators = [""]
+    for index in range(1, len(pages)):
+        before, after = split[index - 1][1], split[index][1]
+        separators.append("\n\n")
+        if not before or not after:  # An unread page can hold the rest of the sentence.
+            continue
+        footer, header = _repeated_edge(split, index - 1, -1), _repeated_edge(split, index, 1)
+        # A page of nothing but its header and footer has no sentence to join.
+        if (_repeated_edge(split, index - 1, 1) + footer >= len(before)
+                or header + _repeated_edge(split, index, -1) >= len(after)):
+            continue
+        if _runs_on(before[-footer - 1], after[header]):
+            separators[index] = "\n"
+            texts[index - 1] = _without_edge(texts[index - 1], footer, -1).rstrip()
+            texts[index] = _without_edge(texts[index], header, 1).lstrip()
+    return "".join(part for pair in zip(separators, texts, strict=True) for part in pair)
+
+
+def _without_edge(text: str, count: int, step: int) -> str:
+    """Take *count* lines off the top (*step* 1) or the bottom (-1), and the blank lines around them."""
+    lines = text.split("\n")[::step]
+    while count or not lines[0].strip():
+        count -= bool(lines.pop(0).strip())
+    return "\n".join(lines[::step])
+
+
 def _holds_image(resources, seen: set[int]) -> bool:
     """Whether a page's resources hold a picture, also one inside a form."""
     resources = resources.get_object() if resources is not None else {}
@@ -116,12 +195,85 @@ def _page_list(pages: list[int]) -> str:
     return " and ".join(filter(None, [", ".join(names[:-1]), names[-1]]))
 
 
-def _scanned_notice(pages: list[int], total: int) -> str:
+def _scanned_notice(pages: list[int], total: int, gave: str = "gave no text") -> str:
     one = len(pages) == 1
     return (
-        f"{'Page' if one else 'Pages'} {_page_list(pages)} of {total} gave no text. "
+        f"{'Page' if one else 'Pages'} {_page_list(pages)} of {total} {gave}. "
         f"{'It holds an image' if one else 'They hold images'} and may need text recognition (OCR)."
     )
+
+
+# Court stamps, Bates numbers, and "CONFIDENTIAL" together stay below this many words.
+_STAMP_WORDS = 40
+
+
+def _is_stamped_scan(page) -> bool:
+    """Whether one image, or its strips, fills over half the page and nobody has read it yet.
+
+    Text recognition writes its words invisibly over the image, so a page that
+    holds invisible text has been read already, however few words it has.
+    """
+    from pypdf.generic import ContentStream
+
+    covered = 0.0
+    was_read = False
+    forms: set[int] = set()  # Each form counts once: a broken file can hold itself.
+
+    def walk(content, resources, matrix: list[float]) -> None:
+        nonlocal covered, was_read
+        objects = resources.get_object().get("/XObject") if resources is not None else None
+        objects = objects.get_object() if objects is not None else {}
+        saved = []
+        for operands, operator in ContentStream(content, page.pdf).operations:
+            if operator == b"q":
+                saved.append(matrix)
+            elif operator == b"Q" and saved:
+                matrix = saved.pop()
+            elif operator == b"cm":
+                matrix = _times([float(value) for value in operands], matrix)
+            elif operator == b"Tr":
+                was_read = was_read or operands[0] == 3
+            elif operator == b"INLINE IMAGE":
+                covered += abs(matrix[0] * matrix[3] - matrix[1] * matrix[2])
+            elif operator == b"Do" and operands[0] in objects:
+                item = objects[operands[0]].get_object()
+                if item.get("/Subtype") == "/Image":
+                    covered += abs(matrix[0] * matrix[3] - matrix[1] * matrix[2])
+                elif id(item) not in forms:
+                    forms.add(id(item))
+                    inner = [float(value) for value in item.get("/Matrix", (1, 0, 0, 1, 0, 0))]
+                    walk(item, item.get("/Resources", resources), _times(inner, matrix))
+
+    # Reading a drawing's operators takes long, and most drawings hold no picture.
+    if not _holds_image(page.get("/Resources"), set()) and not _holds_inline_image(page):
+        return False
+    if page.get_contents() is not None:
+        walk(page.get_contents(), page.get("/Resources"), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+    return not was_read and covered > float(page.cropbox.width * page.cropbox.height) / 2
+
+
+def _holds_inline_image(page) -> bool:
+    """Whether the page's own content, or a form it can draw, may hold a picture written in place."""
+    seen: set[int] = set()
+
+    def forms(resources):
+        objects = resources.get_object().get("/XObject") if resources is not None else None
+        for item in (objects.get_object() if objects is not None else {}).values():
+            item = item.get_object()
+            if item.get("/Subtype") == "/Form" and id(item) not in seen:
+                seen.add(id(item))
+                yield item
+                yield from forms(item.get("/Resources"))
+
+    streams = [page.get_contents(), *forms(page.get("/Resources"))]
+    return any(re.search(rb"\bBI\b", stream.get_data()) for stream in streams if stream is not None)
+
+
+def _times(first: list[float], second: list[float]) -> list[float]:
+    """Multiply two PDF matrices: *first* applies before *second*."""
+    a, b, c, d, e, f = first
+    g, h, i, j, k, m = second
+    return [a * g + b * i, a * h + b * j, c * g + d * i, c * h + d * j, e * g + f * i + k, e * h + f * j + m]
 
 
 class PDFIngestor(IngestorBase):
@@ -149,18 +301,21 @@ class PDFIngestor(IngestorBase):
             pages.append((page_num, page.extract_text() or ""))
         return pages
 
-    def _pages_with_image(self, doc: DocumentInput, pages: list[int]) -> list[int]:
-        """Keep the pages that hold an image. A blank page holds none."""
+    def _scanned_pages(self, doc: DocumentInput, empty: list[int], short: list[int]) -> tuple[list[int], list[int]]:
+        """The *empty* pages that hold an image, and the *short* ones that a scan fills."""
         import io
 
         from pypdf import PdfReader
 
         try:
             reader = PdfReader(io.BytesIO(self._get_pdf_bytes(doc)))
-            return [page for page in pages if _holds_image(reader.pages[page - 1].get("/Resources"), set())]
+            return (
+                [page for page in empty if _holds_image(reader.pages[page - 1].get("/Resources"), set())],
+                [page for page in short if _is_stamped_scan(reader.pages[page - 1])],
+            )
         except Exception:  # noqa: BLE001 - a broken picture must not cost the text
             logger.warning("Could not look for scanned pages", exc_info=True)
-            return []
+            return [], []
 
     # -- Public interface --------------------------------------------------
 
@@ -176,14 +331,16 @@ class PDFIngestor(IngestorBase):
         pages = self._extract_pages_pypdf(doc)
 
         elements: list[TextElement] = []
-        page_texts: list[str] = []
         empty: list[int] = []
+        short: list[int] = []
 
-        for page_num, text in _strip_page_furniture(pages):
+        read = _strip_page_furniture(pages)
+        for page_num, text in read:
             text = self._normalize_pdf_text(text)
-            page_texts.append(text)
             if text.strip() in ("", str(page_num)):  # A stamped page number is not the page's text.
                 empty.append(page_num)
+            elif len(text.split()) < _STAMP_WORDS:
+                short.append(page_num)
             for para in text.split("\n\n"):
                 para = para.strip()
                 if para:
@@ -195,9 +352,11 @@ class PDFIngestor(IngestorBase):
                         )
                     )
 
-        scanned = self._pages_with_image(doc, empty) if empty else []
+        scanned, stamped = self._scanned_pages(doc, empty, short) if empty or short else ([], [])
         notices = [_scanned_notice(scanned, len(pages))] if scanned else []
-        return "\n\n".join(page_texts), elements, notices
+        if stamped:
+            notices.append(_scanned_notice(stamped, len(pages), "gave only a few words, such as a stamp"))
+        return self._normalize_pdf_text(_join_pages(read)), elements, notices
 
     def _normalize_pdf_text(self, text: str) -> str:
         text = _LINE_END_HYPHEN.sub(_rejoin_hyphen, text)

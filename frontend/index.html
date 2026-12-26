@@ -2030,7 +2030,7 @@
   .tooltip-remove-row .tooltip-dismiss-btn { flex: 1; justify-content: center; margin-left: 0; }
   .concept-tooltip .tooltip-dismiss-btn {
     background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 3px 8px;
-    cursor: pointer; font-size: 11px; display: inline-flex; align-items: center; gap: 3px;
+    min-height: 24px; cursor: pointer; font-size: 11px; display: inline-flex; align-items: center; gap: 3px;
     color: var(--text-dim); transition: all 0.15s ease; line-height: 1;
     font-family: -apple-system, BlinkMacSystemFont, sans-serif; white-space: nowrap;
   }
@@ -7742,6 +7742,13 @@ function errorDetail(err, fallback) {
   return typeof detail === 'string' && detail ? detail : fallback;
 }
 
+// Why the server refused. Waiting helps only when it is busy or broken, not when it rejects the request.
+async function refusalReason(response) {
+  const fallback = `the server answered ${response.status}`;
+  const reason = errorDetail(await response.json().catch(() => ({})), fallback).replace(/\.$/, '');
+  return response.status === 429 || response.status >= 500 ? `${reason}. Try again in a minute.` : reason;
+}
+
 // Formats whose raw bytes/source aren't clean prose — the backend extracts
 // readable text so the editor shows the document, not a blob or markup.
 //   binary → base64-encode first (PyMuPDF / python-docx / striprtf / extract-msg)
@@ -7993,10 +8000,7 @@ async function submitEnrichmentForTransition() {
     });
 
     if (reviewing && currentJobId !== originJobId) return;
-    if (!r.ok) {
-      const reason = errorDetail(await r.json().catch(() => ({})), `the server answered ${r.status}`).replace(/\.$/, '');
-      throw new Error(r.status === 429 || r.status >= 500 ? `${reason}. Try again in a minute.` : reason);
-    }
+    if (!r.ok) throw new Error(await refusalReason(r));
 
     const data = await r.json();
     if (reviewing && currentJobId !== originJobId) return;
@@ -11577,7 +11581,14 @@ async function promoteConcept(annId, conceptIndex) {
         await loadConceptDetail(newIdent, annId);
         if (currentJobId !== jobId) return;
         // The chosen row is gone. Its neighbor takes the focus, and gets it back after the dialog.
-        if (fromRow && document.activeElement === document.body) focusAlternatives();
+        if (fromRow && document.activeElement === document.body) {
+          focusAlternatives();
+          // Without the concept's details there is no such neighbor, so go back to the tag.
+          const tag = `.annotation-span[data-ann-id="${CSS.escape(annId)}"]`;
+          for (const next of [tag, '#detailToggleBtn']) {
+            if (document.activeElement === document.body) document.querySelector(next)?.focus({ preventScroll: true });
+          }
+        }
       }
     }
 
@@ -16716,10 +16727,7 @@ async function downloadExport(path, filename, verdict = false) {
       setReviewQueueNotice('This review set changed. The page was refreshed. Download again to export the displayed revision.');
       return;
     }
-    if (!r.ok) {
-      const err = await r.json().catch(() => ({}));
-      throw new Error(err.detail || `the server answered ${r.status}. Try again in a minute.`);
-    }
+    if (!r.ok) throw new Error(await refusalReason(r));
     const blob = await r.blob();
     if (job) {
       let revision = r.headers.get('X-Review-Export-Revision');
