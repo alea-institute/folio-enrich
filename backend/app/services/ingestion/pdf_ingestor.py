@@ -126,9 +126,25 @@ def _repeated_edge(pages: list[tuple[int, list[str]]], index: int, step: int) ->
     return count if count < len(lines) else 0
 
 
+# "477 U.S." or "28 U.S.C. §" at a page's end, and its number on the next page. The dot ends no sentence.
+_CUT_CITATIONS = [
+    (
+        re.compile(
+            r"\b\d{1,4}\s+(?:[A-Z][A-Za-z'\u2019]*\.(?:\d(?:d|th))?\s?){1,6}(?:\d(?:d|th))?$"
+            r"|\bFed\.\s?R\.\s?(?:Civ\.\s?P|Crim\.\s?P|App\.\s?P|Bankr\.\s?P|Evid)\.$|\bStat\.$|[\u00a7\u00b6]$"
+        ),
+        # "12. The plaintiff" begins a paragraph.
+        re.compile(r"(?:\u00a7+\s*)?\d+(?!\d|[.)]\s+[A-Z])"),
+    ),
+    (re.compile(r"\w[.,]?\s+vs?\.$"), re.compile(r"[A-Z][\w.'\u2019]*[\s,]")),
+]
+
+
 def _runs_on(last: str, first: str) -> bool:
     """Whether the sentence of a page's *last* line goes on in the next page's *first* line."""
     last, first = last.rstrip(), first.lstrip()
+    if any(ends.search(last[-_FULL_LINE:]) and begins.match(first) for ends, begins in _CUT_CITATIONS):
+        return True
     if _LIST_MARK.match(first) or not re.search(r"[^\W\d]+\W", last):  # A page number or one word is no sentence.
         return False
     if first[:1].islower():
