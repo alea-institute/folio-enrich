@@ -7695,13 +7695,6 @@ function dropUpload() {
   setInputNotice('');
 }
 
-// FastAPI sends a string for its own errors and a list for a rejected request body.
-function errorDetail(err, fallback) {
-  const detail = err?.detail;
-  if (Array.isArray(detail)) return detail.map(item => item?.msg).filter(Boolean).join('; ') || fallback;
-  return typeof detail === 'string' && detail ? detail : fallback;
-}
-
 // Why a request failed, to follow a colon. For a lost connection each browser has its own words
 // ("Failed to fetch", "NetworkError…", "Load failed"), and for an error page they are about JSON.
 function failureReason(error) {
@@ -7714,6 +7707,13 @@ function failureReason(error) {
 function failureSentence(error) {
   const reason = failureReason(error);
   return reason.charAt(0).toUpperCase() + reason.slice(1);
+}
+
+// FastAPI sends a string for its own errors and a list for a rejected request body.
+function errorDetail(err, fallback) {
+  const detail = err?.detail;
+  if (Array.isArray(detail)) return detail.map(item => item?.msg).filter(Boolean).join('; ') || fallback;
+  return typeof detail === 'string' && detail ? detail : fallback;
 }
 
 // Formats whose raw bytes/source aren't clean prose — the backend extracts
