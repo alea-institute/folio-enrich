@@ -63,6 +63,11 @@ def test_a_true_name_stays_whole(names, text, name, label):
     assert names(text, (name, label)) == [name]
 
 
+def test_the_letters_of_a_transcript_are_no_initials(names):
+    text = "     Q.   Please state your name.\n     A.   Harold James Whitcombe."
+    assert names(text, ("Q.   Please", "PERSON"), ("A.   Harold James Whitcombe", "PERSON")) == ["Harold James Whitcombe"]
+
+
 def test_dates_and_amounts_are_left_alone(names):
     assert names("1.1 Term. June 1, 2024.", ("1.1", "CARDINAL"), ("June 1, 2024", "DATE")) == ["1.1", "June 1, 2024"]
 

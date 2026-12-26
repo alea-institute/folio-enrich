@@ -24,6 +24,7 @@ _NOTE = re.compile(r"\d{1,3}[^\S\n]+(?=The\s)")  # A footnote: "4 The Court assu
 _TITLE_END = re.compile(r"[^\S\n]*(?:[.:](?:\s|$)|\n|$)")
 _LONGEST_HEADING = 100
 _SHORT_HEADING = 60  # Shorter than a line of a paragraph that a PDF or an email wraps.
+_FIRST_WORDS = {"please", "yes", "no", "correct", "okay", "right", "sure"}
 _VALUES = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100}
 
 
@@ -34,6 +35,8 @@ class Headings:
         self._text = text
         self._is_organization = is_organization
         self._labels = {match[1] for match in re.finditer(rf"(?m)^{_LINE_START}{_OTHER_LABEL}", text)}
+        self._roman_values = {_value(label) for label in self._labels if set(label) <= set(_VALUES)}
+        self._is_transcript = {"Q", "A"} <= self._labels
         self._plain_words = set(re.findall(r"\b[a-z]{4,}\b", text))
 
     def trim(self, start: int, end: int, kind: str) -> tuple[int, int] | None:
@@ -65,6 +68,10 @@ class Headings:
             start = label.end()
         if start >= end:
             return None
+        if self._is_transcript and label[0].strip() in ("Q.", "A."):
+            # The model takes the first word of an answer for a surname: "Q. Please state …"
+            word = text[start:end].lower()
+            return None if word in self._plain_words or word in _FIRST_WORDS else (start, end)
         return None if self._is_title(label, start, end, kind) else (start, end)
 
     def _label(self, place: int) -> re.Match[str] | None:
@@ -85,14 +92,11 @@ class Headings:
 
     def _is_in_order(self, label: str) -> bool:
         """Whether the label before or after this one begins a line too. An initial has none."""
-        if label.isdigit():
+        if label.isdigit() or self._is_transcript and label in "QA":
             return True
-        near = set()
-        if len(label) == 1:
-            near |= {chr(ord(label) - 1), chr(ord(label) + 1)}
-        if set(label) <= set(_VALUES):
-            near |= {other for other in self._labels if set(other) <= set(_VALUES) and abs(_value(other) - _value(label)) == 1}
-        return not near.isdisjoint(self._labels)
+        if set(label) <= set(_VALUES) and {_value(label) - 1, _value(label) + 1} & self._roman_values:
+            return True
+        return len(label) == 1 and not {chr(ord(label) - 1), chr(ord(label) + 1)}.isdisjoint(self._labels)
 
     def _is_title(self, label: re.Match[str], start: int, end: int, kind: str) -> bool:
         """Whether the words from *start* to *end* are a heading's title and no name in it."""
