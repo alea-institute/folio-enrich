@@ -5,7 +5,7 @@ import io
 import re
 
 import pytest
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from app.models.document import DocumentFormat, DocumentInput
@@ -122,3 +122,18 @@ def test_a_page_with_very_many_marks_reads_quickly():
 def test_a_high_mark_before_the_note_keeps_the_notes_place():
     page = [("The lease", 12, 72, 700), ("1", 7, 122, 711), ("ended.", 12, 128, 700), *_cited()[2:], *NOTE]
     assert _read(page, NEXT) == f"The lease ended.\n{START} contract. It sues.\n1 See ECF No. 69."
+
+
+def test_a_sideways_page_keeps_its_numbers():
+    """Text that runs up the page has no size of its own, so a lone number looked small and raised."""
+    lines = ["The rent is due on the first day.", "12", "months are payable in advance.", "3", "keys go to the tenant."]
+    document = _pdf([("x", 12, 0, 0)])
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(base64.b64decode(document.content))))
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(
+        f"BT /F1 11 Tf 0 1 -1 0 {100 + 14 * row} 40 Tm ({text}) Tj ET" for row, text in enumerate(lines)).encode())
+    writer.pages[0][NameObject("/Contents")] = writer._add_object(stream)
+    out = io.BytesIO()
+    writer.write(out)
+    text = ingest(DocumentInput(content=base64.b64encode(out.getvalue()).decode(), format=DocumentFormat.PDF))
+    assert text.split() == " ".join(lines).split()
