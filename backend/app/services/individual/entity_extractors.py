@@ -708,6 +708,9 @@ _ents_lock = threading.Lock()
 _ents_cache: tuple[str, list[tuple[str, int, int, str]]] | None = None
 
 
+_NEXT_QUOTED_LINE = re.compile(r"\s*\n[ \t]*>[>\s]*\Z")
+
+
 def _spacy_entities(text: str) -> list[tuple[str, int, int, str]] | None:
     """Return ``(text, start, end, label)`` for every spaCy entity in *text*.
 
@@ -727,10 +730,12 @@ def _spacy_entities(text: str) -> list[tuple[str, int, int, str]] | None:
     ents: list[tuple[str, int, int, str]] = []
     for offset, chunk in iter_spacy_chunks(text):
         doc = nlp(chunk)
-        ents.extend(
-            (ent.text, ent.start_char + offset, ent.end_char + offset, ent.label_)
-            for ent in doc.ents
-        )
+        for ent in doc.ents:
+            # An email's signature line runs into the ">" that begins the next one.
+            name = _NEXT_QUOTED_LINE.sub("", ent.text)
+            if name:
+                start = ent.start_char + offset
+                ents.append((name, start, start + len(name), ent.label_))
     with _ents_lock:
         _ents_cache = (text, ents)
     return ents

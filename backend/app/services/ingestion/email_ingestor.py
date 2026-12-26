@@ -84,6 +84,8 @@ class EmailIngestor(IngestorBase):
             body_content = _body_text(body, decoded=decoded)
             if body.get_content_type() == "text/html":
                 body_content = extract_html_text(body_content)
+            else:
+                body_content = _join_quoted_lines(body_content)
             parts.append(body_content)
         elif msg.get_content_maintype() == "multipart" and isinstance(msg.get_payload(), str):
             # A multipart message whose boundary is missing or wrong has no
@@ -102,7 +104,7 @@ class EmailIngestor(IngestorBase):
                 text = _decode_unlabeled(rest)
                 is_html = _HTML_START.match(text)
             if text.strip():
-                parts.append(extract_html_text(text) if is_html else text)
+                parts.append(extract_html_text(text) if is_html else _join_quoted_lines(text))
 
         return "\n".join(parts)
 
@@ -150,8 +152,37 @@ class EmailIngestor(IngestorBase):
         if parts:
             parts.append("")
         if body:
-            parts.append(body)
+            parts.append(_join_quoted_lines(body))
         return "\n".join(parts)
+
+
+_QUOTED = re.compile(r"((?:>[ \t]?)+)(.*)")
+_NEW_ITEM = re.compile(r"(?:[(\[]?(?:\d{1,3}|[a-zA-Z]|[ivxIVX]{1,5})[.)\]]|[-*\u2022\u2013\u2014])\s|(?:From|Sent|To|Cc|Date|Subject):")
+
+
+def _join_quoted_lines(text: str) -> str:
+    """Put each quoted paragraph on one line, so that no ">" stands inside a sentence.
+
+    The ">" that begins the paragraph stays, because it shows who wrote it.
+    """
+    lines: list[list[str]] = []
+    depth = above = 0  # the quoting depth of the line above, and its length in the file
+    for line in text.split("\n"):
+        quoted = _QUOTED.match(line.rstrip("\r"))
+        if quoted is None:
+            lines.append([line])
+            depth = 0
+            continue
+        marks, words = quoted[1].count(">"), quoted[2].strip()
+        # A mail program wraps a deep line anew, and marks its rest one level less deep.
+        rest = marks < depth and (words[:1].islower() or above >= 60) and lines[-1][-1][-1] not in ".!?:;"
+        if words and depth and (marks == depth and above >= 40 or rest) and not _NEW_ITEM.match(words):
+            lines[-1].append(words)
+            above = len(words) if marks == depth else 0
+        else:
+            lines.append([line.rstrip()])
+            depth, above = (marks if words else 0), len(words)
+    return "\n".join(map(" ".join, lines))
 
 
 # An RFC 822 header line ("Field-Name: value"; names are printable ASCII) or
