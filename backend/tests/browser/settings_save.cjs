@@ -45,6 +45,15 @@ async function refusedSaveStaysOpen(browser) {
   assert.deepEqual(errors, []);
 }
 
+async function blankModelSaysWhatToDo(browser) {
+  const detail = 'Choose a model, then save again. The saved settings did not change.';
+  const { page, errors } = await openSettings(browser, { put: () => ({ status: 422, json: { detail } }) });
+  await page.locator('#settingsModal .btn-save').click();
+  await page.locator('#infoToast').getByText(detail).waitFor();
+  assert.equal(await isOpen(page), true);
+  assert.deepEqual(errors, []);
+}
+
 async function localModelSettingsSave(browser) {
   const { page, errors, saved } = await openSettings(browser, { provider: 'ollama' });
   await page.locator('#translationMatchingEnabled').uncheck();
@@ -67,4 +76,4 @@ async function unknownOptionIsNotOverwritten(browser) {
   assert.deepEqual(errors, []);
 }
 
-run({ refusedSaveStaysOpen, localModelSettingsSave, unknownOptionIsNotOverwritten });
+run({ blankModelSaysWhatToDo, refusedSaveStaysOpen, localModelSettingsSave, unknownOptionIsNotOverwritten });

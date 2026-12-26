@@ -5052,7 +5052,10 @@ async function putServerSettings(body) {
     body: JSON.stringify(body),
   }).catch(() => ({ ok: false }));
   if (r.status === 403) _showInfoToast(`${ADMIN_ONLY_MESSAGE} — server settings were not changed.`);
-  else if (!r.ok) _showInfoToast('Settings not saved. Try again.', 'alert');
+  else if (!r.ok) {
+    const fallback = 'Settings not saved. Try again.';
+    _showInfoToast(r.status === 422 ? errorDetail(await r.json().catch(() => ({})), fallback) : fallback, 'alert');
+  }
   return r.ok;
 }
 // Restore the inline key for the active provider from this browser's storage.
