@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from app.models.annotation import RemovalRecord
 
-class FeedbackEntry(BaseModel):
+
+class FeedbackEntry(RemovalRecord):
     """Self-contained feedback record: user opinion + system lineage snapshot.
 
     Persists across job cleanup so feedback and the system's reasoning are
@@ -13,7 +15,7 @@ class FeedbackEntry(BaseModel):
     id: str
     job_id: str
     annotation_id: str
-    rating: str  # "up" or "down"
+    rating: str  # "up", "down", "dismissed", or "" for a note alone
     stage: str | None = None
     comment: str = ""
     # Concept context (self-contained even after job is deleted)

@@ -27,7 +27,7 @@ except ImportError:  # Windows
 from app.config import settings
 from app.models.annotation import Annotation, StageEvent
 from app.models.job import Job, ReviewOperation
-from app.storage.job_json import dump_job, parse_job
+from app.storage.job_json import PickTags, TagTexts, dump_job, parse_job
 
 logger = logging.getLogger(__name__)
 
@@ -149,11 +149,11 @@ def _replace(source: Path, target: Path) -> None:
     source.replace(target)
 
 
-def _write_job_atomically(path: Path, data: str, *, overwrite: bool = True) -> None:
+def _write_job_atomically(path: Path, data: str | bytes, *, overwrite: bool = True) -> None:
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     tmp_path = Path(tmp_name)
     try:
-        with open(fd, "w", encoding="utf-8") as f:
+        with open(fd, "wb") if isinstance(data, bytes) else open(fd, "w", encoding="utf-8") as f:
             f.write(data)
         if overwrite:
             _replace(tmp_path, path)
@@ -168,6 +168,19 @@ def _fail_job(path: Path, data: dict, error: str) -> None:
     data["error"] = error
     data["updated_at"] = datetime.now(timezone.utc).isoformat()
     _write_job_atomically(path, json.dumps(data, indent=2))
+
+
+def _read_tag_texts(path: Path) -> tuple[tuple[int, int, int] | None, bytes | None, TagTexts | None]:
+    """The file's stamp and contents, and its tags as text when the layout allows it."""
+    stamp = _file_stamp(path)  # First, so that a save in between shows as a change.
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return None, None, None
+    try:
+        return stamp, data, TagTexts(data)
+    except ValueError:
+        return stamp, data, None
 
 
 def _job_header(path: Path) -> tuple[str, str | None]:
@@ -206,6 +219,12 @@ class JobSnapshot:
 
 # Held weakly, so a snapshot lives only while a stream is watching the job.
 _SNAPSHOTS: WeakValueDictionary[Path, JobSnapshot] = WeakValueDictionary()
+
+# One snapshot outlives its last reader for a while, because a reader who downloads
+# one format often downloads the next. A long job takes 200 MB, so keep no more.
+_KEEP_SECONDS = 60
+_kept_snapshot: JobSnapshot | None = None
+_keep_timer: asyncio.TimerHandle | None = None
 
 # One parse at a time per job file, so that viewers who see a change together
 # share its snapshot. Apart from _JOB_LOCKS, so that a save never waits for a parse.
@@ -375,6 +394,20 @@ class JobStore:
             snapshot = await _in_job_thread(self._parse_snapshot, path)
         return snapshot
 
+    @staticmethod
+    def keep_snapshot(snapshot: JobSnapshot) -> None:
+        """Hold *snapshot* for the next reader, in place of the one held before."""
+        global _kept_snapshot, _keep_timer
+        if _keep_timer is not None:
+            _keep_timer.cancel()  # It would hold on to the one before.
+        _kept_snapshot = snapshot
+        _keep_timer = asyncio.get_running_loop().call_later(_KEEP_SECONDS, JobStore.let_snapshot_go)
+
+    @staticmethod
+    def let_snapshot_go() -> None:
+        global _kept_snapshot
+        _kept_snapshot = None
+
     def _parse_snapshot(self, path: Path) -> JobSnapshot | None:
         with _thread_lock(path, _SNAPSHOT_LOCKS):
             stamp = _file_stamp(path)
@@ -397,13 +430,52 @@ class JobStore:
 
     def _update_now(self, path: Path, mutate: Callable[[Job], bool]) -> Job | None:
         with _job_lock(path):
-            job = self._read_job(path)
-            if job is not None and mutate(job):
-                if job.review_set:
-                    job.review_export_revision += 1
-                self._merge_post_job(job)
+            return self._change_whole_job(path, self._read_job(path), mutate)
+
+    def _change_whole_job(self, path: Path, job: Job | None, mutate: Callable[[Job], bool]) -> Job | None:
+        if job is not None and mutate(job):
+            if job.review_set:
+                job.review_export_revision += 1
+            self._merge_post_job(job)
+            self._merge_tag_edits(job)
+            _write_job_atomically(path, dump_job(job, indent=2))
+        return job
+
+    async def update_tags(self, job_id: UUID, pick: PickTags, mutate: Callable[[Job], bool]) -> Job | None:
+        """Like :meth:`update`, for an edit that reads and changes only the tags in *pick*.
+
+        *mutate* may see a job with no other tags and no other results. The rest of
+        the file stays as it is, so a click on a long document need not parse it.
+        A job in a review set comes back unchanged: its edits need the whole job.
+        """
+        return await self._write_in_turn(self._job_path(job_id), self._update_tags_now, pick, mutate)
+
+    def _update_tags_now(self, path: Path, pick: PickTags, mutate: Callable[[Job], bool]) -> Job | None:
+        # Read before taking the lock: a review set then waits for no one here, and
+        # an edit holds the lock only while it writes.
+        stamp, data, texts = _read_tag_texts(path)
+        if texts is not None and texts.job.review_set:
+            return texts.job
+        with _job_lock(path):
+            if _file_stamp(path) != stamp:
+                stamp, data, texts = _read_tag_texts(path)
+            if data is None:
+                return None
+            if texts is None:  # Another layout, no tags, or a job that is not valid.
+                job = parse_job(data.decode())
+                return job if job.review_set else self._change_whole_job(path, job, mutate)
+            job = texts.job
+            if job.review_set:
+                return job
+            latest = _POST_JOB_LATEST.get(str(job.id))
+            if latest is not None and (job.post_job is None or job.post_job.revision < latest.revision):
+                # A write failed before. Only a whole save puts its post-job state back.
+                return self._change_whole_job(path, parse_job(data.decode()), mutate)
+            picked = sorted(set(pick(texts.items)))
+            job.result.annotations = tags = texts.parse(picked)
+            if mutate(job):
                 self._merge_tag_edits(job)
-                _write_job_atomically(path, dump_job(job, indent=2))
+                _write_job_atomically(path, texts.data_with(picked, tags))
             return job
 
     async def settle_review_operation(

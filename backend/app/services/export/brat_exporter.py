@@ -5,7 +5,7 @@ import re
 
 from app.models.annotation import UNION_CONCEPT_FIELDS
 from app.models.job import Job
-from app.services.export.base import ExporterBase
+from app.services.export.base import ExporterBase, review_fields
 from folio_propositions import Proposition
 
 
@@ -32,6 +32,7 @@ class BratExporter(ExporterBase):
 
     def export(self, job: Job) -> str:
         lines = []
+        notes = []
         t_idx = 1
         a_idx = 1
 
@@ -60,6 +61,11 @@ class BratExporter(ExporterBase):
                         if value is not None:
                             lines.append(f"A{a_idx}\t{key} T{t_idx} {json.dumps(value)}")
                             a_idx += 1
+            review = review_fields(ann)
+            if review:
+                text = "; ".join(f"{key}: {_field(value)}" for key, value in review.items())
+                # Number 1 is the bridges note.
+                notes.append(f"#{len(notes) + 2}\tAnnotatorNotes T{t_idx}\t{text}")
             t_idx += 1
 
         # Individual annotations
@@ -121,7 +127,7 @@ class BratExporter(ExporterBase):
 
         if job.result.ontology_id == "both":
             lines.append(f"#1\tAnnotatorNotes T1\tbridges {json.dumps(job.result.bridges or [])}")
-        return "\n".join(lines)
+        return "\n".join(lines + notes)
 
     @staticmethod
     def export_propositions(

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Header
+from fastapi import APIRouter, Header, HTTPException
 from folio_propositions import WORKING_TAXONOMY
 from pydantic import BaseModel
 
@@ -192,6 +192,13 @@ async def update_settings(
     # any assignment so a refused request changes nothing.
     if any(value is not None for value in update.model_dump().values()):
         require_admin_fail_closed(x_admin_token)
+    # Every job needs both, and a blank one would make its AI stages stop or be skipped.
+    for name, value in (("provider", update.llm_provider), ("model", update.llm_model)):
+        if value is not None and not value.strip():
+            raise HTTPException(
+                status_code=422,
+                detail=f"Choose a {name}, then save again. The saved settings did not change.",
+            )
     if update.llm_provider is not None:
         settings.llm_provider = update.llm_provider
     if update.llm_model is not None:

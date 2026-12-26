@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 
 from app.models.annotation import UNION_CONCEPT_FIELDS
 from app.models.job import Job
-from app.services.export.base import ExporterBase
+from app.services.export.base import ExporterBase, review_fields
 from app.services.export.sanitize import strip_xml_illegal
 
 
@@ -70,6 +70,8 @@ class XMLExporter(ExporterBase):
                         value = getattr(concept, key)
                         if value is not None:
                             _add_value(c_elem, key, value)
+            for key, value in review_fields(ann).items():
+                ET.SubElement(ann_elem, key).text = value
 
         # Individuals
         inds_elem = ET.SubElement(root, "individuals")

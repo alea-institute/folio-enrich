@@ -5,7 +5,7 @@ import io
 
 from app.models.annotation import UNION_CONCEPT_FIELDS
 from app.models.job import Job
-from app.services.export.base import ExporterBase, union_cells
+from app.services.export.base import REVIEW_COLUMNS, ExporterBase, review_cells, union_cells
 from app.services.export.sanitize import spreadsheet_csv_writer
 
 
@@ -28,10 +28,11 @@ class CSVExporter(ExporterBase):
             "concept_text", "folio_iri", "folio_label",
             "branch", "branch_color", "confidence", "source",
             "hierarchy_path", "definition",
-        ] + ([*UNION_CONCEPT_FIELDS] if job.result.ontology_id == "both" else []))
+        ] + ([*UNION_CONCEPT_FIELDS] if job.result.ontology_id == "both" else []) + [*REVIEW_COLUMNS])
 
         # Rows
         for ann in job.result.annotations:
+            review = review_cells(ann)
             for concept in ann.concepts:
                 hierarchy = " > ".join(concept.hierarchy_path) if concept.hierarchy_path else ""
                 write_row([
@@ -47,7 +48,7 @@ class CSVExporter(ExporterBase):
                     concept.source,
                     hierarchy,
                     concept.folio_definition or "",
-                ] + (union_cells(concept) if job.result.ontology_id == "both" else []))
+                ] + (union_cells(concept) if job.result.ontology_id == "both" else []) + review)
 
         # Individuals section (blank row separator)
         if job.result.individuals:

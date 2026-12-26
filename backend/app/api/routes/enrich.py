@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 from uuid import UUID
@@ -37,7 +38,7 @@ from app.services.proposition.source import (
     validate_source_uri,
 )
 from app.services.streaming.sse import job_event_stream
-from app.storage.job_json import dump_job
+from app.storage.job_json import PickTags, dump_job, tag_and_others_like_it, tags_by_concept, tags_by_id
 from app.storage.job_store import JobStore
 
 logger = logging.getLogger(__name__)
@@ -282,6 +283,16 @@ async def load_job_for_write(job_id: UUID, request: Request) -> Job:
     return job
 
 
+async def _edit_tags(job_id: UUID, request: Request, pick: PickTags, mutate: Callable[[Job], bool]) -> bool:
+    """Edit tags of an ordinary job. False means a review set, which *request* may change."""
+    job = await _job_store.update_tags(job_id, pick, mutate)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.review_set:
+        await load_job_for_write(job_id, request)
+    return not job.review_set
+
+
 class JobResponse(Job):
     review_operations: dict[str, ReviewOperation] = Field(exclude=True)
     retired_review_operations: dict[str, ReviewOperation] = Field(exclude=True)
@@ -407,11 +418,9 @@ def _dismiss_annotation(ann: Annotation, now: str, *, bulk: bool = False) -> Non
     ))
 
 
-def _restore_annotation(ann: Annotation, *, preserve_feedback: bool = False) -> None:
+def _restore_annotation(ann: Annotation) -> None:
     ann.state = "confirmed"
     ann.dismissed_at = None
-    if not preserve_feedback:
-        ann.feedback = []
     ann.lineage.append(StageEvent(stage="user", action="user_restored", detail="Restored from dismissed state"))
 
 
@@ -451,7 +460,7 @@ async def apply_class_review(
             if ann.state != "rejected":
                 result.update(status="not_rejected", current_state=ann.state)
                 return result
-            _restore_annotation(ann, preserve_feedback=True)
+            _restore_annotation(ann)
             if ann.reviewer_verdict == "rejected":
                 ann.reviewer_verdict = "unreviewed"
             result.update(status="restored", annotation_id=annotation_id)
@@ -466,11 +475,6 @@ async def apply_class_review(
 @router.post("/{job_id}/annotations/{annotation_id}/promote")
 async def promote_concept(job_id: UUID, annotation_id: str, req: PromoteRequest, request: Request) -> dict:
     """Promote a backup concept to primary (index 0)."""
-    if (await load_job_for_write(job_id, request)).review_set:
-        return await apply_class_review(
-            job_id, annotation_id, "promote", await displayed_review_precondition(request), request,
-        )
-
     result = {"status": "already_primary"}
 
     def promote(job: Job) -> bool:
@@ -489,16 +493,17 @@ async def promote_concept(job_id: UUID, annotation_id: str, req: PromoteRequest,
         )
         return True
 
-    if await _job_store.update(job_id, promote) is None:
-        raise HTTPException(status_code=404, detail="Job not found")
-    return result
+    if await _edit_tags(job_id, request, tags_by_id(annotation_id), promote):
+        return result
+    return await apply_class_review(
+        job_id, annotation_id, "promote", await displayed_review_precondition(request), request,
+    )
 
 
 @router.post("/{job_id}/cascade-promote")
 async def cascade_promote(job_id: UUID, req: CascadePromoteRequest, request: Request) -> dict:
     """Promote a backup concept across all annotations sharing the old primary IRI."""
-    job = await load_job_for_write(job_id, request)
-    expected = await displayed_batch_preconditions(request) if job.review_set else {}
+    expected = {}
     id_filter = set(req.annotation_ids) if req.annotation_ids is not None else None
     updated = 0
     revisions = {}
@@ -534,13 +539,12 @@ async def cascade_promote(job_id: UUID, req: CascadePromoteRequest, request: Req
         mutate(current)
         return {"status": "cascade_complete", "updated_count": updated, "tag_review_revisions": revisions}
 
-    if job.review_set:
-        return await commit_review_operation(
-            _job_store, job_id, await request_operation_id(request), request, apply_change,
-        )
-    if await _job_store.update(job_id, mutate) is None:
-        raise HTTPException(status_code=404, detail="Job not found")
-    return {"status": "cascade_complete", "updated_count": updated}
+    if await _edit_tags(job_id, request, tags_by_concept(req.old_iri), mutate):
+        return {"status": "cascade_complete", "updated_count": updated}
+    expected = await displayed_batch_preconditions(request)
+    return await commit_review_operation(
+        _job_store, job_id, await request_operation_id(request), request, apply_change,
+    )
 
 
 class BulkRejectRequest(BaseModel):
@@ -555,11 +559,6 @@ async def reject_annotation(
     """Dismiss an annotation as a false positive (set state to rejected)."""
     from app.api.routes.feedback import upsert_feedback_for_annotation
 
-    if (await load_job_for_write(job_id, request)).review_set:
-        return await apply_class_review(
-            job_id, annotation_id, "reject", await displayed_review_precondition(request), request,
-        )
-
     result = {"status": "already_rejected"}
 
     def reject(job: Job) -> bool:
@@ -568,7 +567,7 @@ async def reject_annotation(
             return False
         _dismiss_annotation(ann, datetime.now(timezone.utc).isoformat())
         upsert_feedback_for_annotation(
-            job_id=str(job_id), annotation=ann, rating="dismissed", comment="Removed as false positive",
+            job_id=str(job_id), annotation=ann, rating="dismissed", removal_reason="Removed as false positive",
         )
         primary_iri = ann.concepts[0].folio_iri if ann.concepts else None
         same_iri_count = 0
@@ -586,20 +585,17 @@ async def reject_annotation(
         )
         return True
 
-    if await _job_store.update(job_id, reject) is None:
-        raise HTTPException(status_code=404, detail="Job not found")
-    return result
+    if await _edit_tags(job_id, request, tag_and_others_like_it(annotation_id), reject):
+        return result
+    return await apply_class_review(
+        job_id, annotation_id, "reject", await displayed_review_precondition(request), request,
+    )
 
 
 @router.post("/{job_id}/annotations/{annotation_id}/restore")
 async def restore_annotation(job_id: UUID, annotation_id: str, request: Request) -> dict:
     """Restore a dismissed annotation (set state back to confirmed)."""
-    from app.api.routes.feedback import remove_feedback_for_annotation
-
-    if (await load_job_for_write(job_id, request)).review_set:
-        return await apply_class_review(
-            job_id, annotation_id, "restore", await displayed_review_precondition(request), request,
-        )
+    from app.api.routes.feedback import undo_removal_feedback
 
     result = {}
 
@@ -609,13 +605,18 @@ async def restore_annotation(job_id: UUID, annotation_id: str, request: Request)
             result.update(status="not_rejected", current_state=ann.state)
             return False
         _restore_annotation(ann)
-        remove_feedback_for_annotation(str(job_id), annotation_id)
-        result.update(status="restored", annotation_id=annotation_id)
+        undo_removal_feedback(str(job_id), ann)
+        result.update(
+            status="restored", annotation_id=annotation_id,
+            feedback=[item.model_dump(mode="json") for item in ann.feedback],
+        )
         return True
 
-    if await _job_store.update(job_id, restore) is None:
-        raise HTTPException(status_code=404, detail="Job not found")
-    return result
+    if await _edit_tags(job_id, request, tags_by_id(annotation_id), restore):
+        return result
+    return await apply_class_review(
+        job_id, annotation_id, "restore", await displayed_review_precondition(request), request,
+    )
 
 
 @router.post("/{job_id}/annotations/bulk-reject")
@@ -623,15 +624,14 @@ async def bulk_reject_annotations(job_id: UUID, req: BulkRejectRequest, request:
     """Dismiss all annotations sharing the same primary FOLIO IRI."""
     from app.api.routes.feedback import upsert_feedback_for_annotation
 
-    job = await load_job_for_write(job_id, request)
-    review_set = bool(job.review_set)
-    expected = await displayed_batch_preconditions(request) if review_set else {}
+    expected = {}
     now = datetime.now(timezone.utc).isoformat()
     rejected_ids = []
     revisions = {}
 
     def dismiss(job: Job) -> bool:
         require_review_job_write(job, request)
+        review_set = bool(job.review_set)
         targets = []
         for ann in job.result.annotations:
             if ann.state == "rejected" and (not review_set or ann.reviewer_verdict == "rejected"):
@@ -649,30 +649,30 @@ async def bulk_reject_annotations(job_id: UUID, req: BulkRejectRequest, request:
                 revisions[ann.id] = ann.review_revision
             else:
                 upsert_feedback_for_annotation(
-                    job_id=str(job_id), annotation=ann, rating="dismissed", comment="Bulk removed as false positive",
+                    job_id=str(job_id), annotation=ann, rating="dismissed",
+                    removal_reason="Bulk removed as false positive",
                 )
             rejected_ids.append(ann.id)
         return bool(rejected_ids)
 
-    if review_set:
-        def apply_change(current: Job) -> dict:
-            dismiss(current)
-            return {
-                "status": "bulk_rejected", "updated_count": len(rejected_ids),
-                "rejected_ids": rejected_ids, "tag_review_revisions": revisions,
-            }
+    if await _edit_tags(job_id, request, tags_by_concept(req.folio_iri), dismiss):
+        return {
+            "status": "bulk_rejected",
+            "updated_count": len(rejected_ids),
+            "rejected_ids": rejected_ids,
+        }
 
-        return await commit_review_operation(
-            _job_store, job_id, await request_operation_id(request), request, apply_change,
-        )
-    if await _job_store.update(job_id, dismiss) is None:
-        raise HTTPException(status_code=404, detail="Job not found")
+    def apply_change(current: Job) -> dict:
+        dismiss(current)
+        return {
+            "status": "bulk_rejected", "updated_count": len(rejected_ids),
+            "rejected_ids": rejected_ids, "tag_review_revisions": revisions,
+        }
 
-    return {
-        "status": "bulk_rejected",
-        "updated_count": len(rejected_ids),
-        "rejected_ids": rejected_ids,
-    }
+    expected = await displayed_batch_preconditions(request)
+    return await commit_review_operation(
+        _job_store, job_id, await request_operation_id(request), request, apply_change,
+    )
 
 
 @router.get("/{job_id}/stream")

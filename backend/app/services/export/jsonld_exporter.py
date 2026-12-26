@@ -3,7 +3,10 @@ from __future__ import annotations
 import json
 
 from app.models.job import Job
-from app.services.export.base import ExporterBase, union_fields
+from app.services.export.base import ExporterBase, review_fields, union_fields
+
+
+_TERMS = {"rating": "rating", "note": "note", "removal_reason": "removalReason"}
 
 
 class JSONLDExporter(ExporterBase):
@@ -54,6 +57,7 @@ class JSONLDExporter(ExporterBase):
                     },
                     "oa:motivatedBy": "oa:tagging",
                     "schema:confidence": concept.confidence,
+                    **{f"{p}:{_TERMS[key]}": value for key, value in review_fields(ann).items()},
                 })
 
         # OWL Named Individuals

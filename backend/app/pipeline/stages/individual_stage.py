@@ -97,7 +97,7 @@ class EarlyIndividualStage(PipelineStage):
         if not full_text:
             return job
 
-        job.status = JobStatus.EXTRACTING_INDIVIDUALS
+        self.show_status(job, JobStatus.EXTRACTING_INDIVIDUALS)
         log = job.result.metadata.setdefault("activity_log", [])
 
         # Pass 1: Citation extraction (Eyecite + CiteURL)

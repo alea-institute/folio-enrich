@@ -4,10 +4,18 @@ import abc
 from datetime import datetime, timezone
 
 from app.models.annotation import Annotation, StageEvent
-from app.models.job import Job
+from app.models.job import Job, JobStatus
 
 
 class PipelineStage(abc.ABC):
+    # Several stages can work on one job at once. Then the orchestrator says which
+    # one the reader sees, because each stage would replace the others' status.
+    runs_beside_others = False
+
+    def show_status(self, job: Job, status: JobStatus) -> None:
+        if not self.runs_beside_others:
+            job.status = status
+
     @property
     @abc.abstractmethod
     def name(self) -> str: ...

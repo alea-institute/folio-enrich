@@ -162,6 +162,44 @@ async function unratedNoteAsksForRating(browser) {
   assert.deepEqual(job.result.annotations[0].feedback[0], { id: 'fb', rating: 'down', comment: 'No rating yet' });
 }
 
+// A removal used to put its own words in the note box after a reload.
+async function removedTagKeepsItsNoteAfterReload(browser) {
+  const stub = server();
+  const [court] = stub.job.result.annotations;
+  const down = { id: 'fb', rating: 'down', comment: 'Wrong court' };
+  Object.assign(court, { state: 'rejected', feedback: [{ ...down, rating: 'dismissed', removal_reason: 'Removed as false positive' }] });
+  const posts = [];
+  const { page, settled, errors } = await openApp(browser, call => {
+    if (call.method === 'POST') posts.push(call.path);
+    if (!call.path.endsWith('/restore')) return stub.api(call);
+    Object.assign(court, { state: 'confirmed', feedback: [down] });
+    return { json: { status: 'restored', feedback: [down] } };
+  }, { query: `?job=${JOB}` });
+  await span(page, 'court').click();
+  await settled();
+  assert.equal(await page.locator('#detailFeedbackNote').inputValue(), 'Wrong court');
+  await page.evaluate(() => restoreAnnotation('court'));
+  await settled();
+  assert.deepEqual(posts.filter(path => path === '/feedback'), [], 'the note was saved a second time');
+  await span(page, 'court').click();
+  assert.equal(await page.locator('#tooltip [data-rating="down"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('#tooltipNoteInput').inputValue(), 'Wrong court');
+  assert.deepEqual(errors, []);
+}
+
+// The note is the reader's. The reason is the app's, so it is not shown as a quote.
+async function insightsTellsNoteFromReason(browser) {
+  const stub = server();
+  const entry = { id: 'fb', rating: 'dismissed', comment: 'Wrong court', removal_reason: 'Removed as false positive', annotation_text: 'court', folio_label: 'Court', lineage: [] };
+  const { page, errors } = await openApp(browser, call => !call.path.startsWith('/feedback/insights') ? stub.api(call) : { json: {
+    total_feedback: 1, thumbs_up: 0, thumbs_down: 0, total_dismissed: 1, by_stage: {}, most_downvoted_concepts: [], most_dismissed_concepts: [], recent_feedback: [entry],
+  } }, { query: `?job=${JOB}` });
+  await page.locator('#tabbtn-insights').click();
+  await page.locator('#tab-insights').getByText('Removed as false positive', { exact: true }).waitFor();
+  assert.deepEqual(await page.locator('#tab-insights .insights-comment').allTextContents(), ['Wrong court']);
+  assert.deepEqual(errors, []);
+}
+
 async function lateFailureLeavesNewJobAlone(browser) {
   let release;
   const gate = new Promise(resolve => { release = resolve; });
@@ -218,6 +256,7 @@ async function removalSurvivesRefetch(browser) {
 }
 
 run({
+  removedTagKeepsItsNoteAfterReload, insightsTellsNoteFromReason,
   undoKeepsRatingAndNote, removalSurvivesRefetch,
   removedTagSurvivesReload, swapSurvivesNextEditAndReload, ratingAndNoteSurviveReload,
   failedEditsSaySo, failedNoteIsRetried, unratedNoteAsksForRating, lateFailureLeavesNewJobAlone,

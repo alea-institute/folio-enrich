@@ -49,7 +49,7 @@ class EarlyPropertyStage(PipelineStage):
         if not full_text:
             return job
 
-        job.status = JobStatus.EXTRACTING_PROPERTIES
+        self.show_status(job, JobStatus.EXTRACTING_PROPERTIES)
         log = job.result.metadata.setdefault("activity_log", [])
 
         # Build matcher and scan text (property labels for the active ontology)

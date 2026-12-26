@@ -1,22 +1,37 @@
 from __future__ import annotations
 
 import json
+from bisect import bisect_left, bisect_right
+from collections.abc import Callable
 
-from app.models.annotation import SPOTriple
+from app.models.annotation import Span, SPOTriple
 from app.models.document import TextChunk
 from app.models.job import Job
-from app.services.export.base import ExporterBase, union_fields
+from app.services.export.base import ExporterBase, review_fields, union_fields
 
 
-def _triple_in_chunk(triple: SPOTriple, chunk: TextChunk) -> bool:
-    """Place a triple by its first known span, or else by its sentence.
+class _ByPlace[T]:
+    """Finds the items of a chunk without a look at every item of the document."""
 
-    A passive with no stated agent ("the motion was filed") has no subject span.
-    """
-    span = triple.subject_span or triple.predicate_span or triple.object_span
-    if span is None:
-        return bool(triple.sentence) and triple.sentence in chunk.text
-    return span.start >= chunk.start_offset and span.end <= chunk.end_offset
+    def __init__(self, items: list[T], span_of: Callable[[T], Span | None] = lambda item: item.span) -> None:
+        self._items = items
+        spans = [span_of(item) for item in items]
+        self._placed = sorted((span.start, span.end, index) for index, span in enumerate(spans) if span is not None)
+        self._starts = [start for start, _, _ in self._placed]
+        self._unplaced = [index for index, span in enumerate(spans) if span is None]
+
+    def inside(self, chunk: TextChunk, unplaced: Callable[[T], bool] = lambda item: False) -> list[T]:
+        """The items in *chunk*, in the job's order. *unplaced* decides on one with no span."""
+        first = bisect_left(self._starts, chunk.start_offset)
+        last = bisect_right(self._starts, chunk.end_offset)
+        found = [index for _, end, index in self._placed[first:last] if end <= chunk.end_offset]
+        found += [index for index in self._unplaced if unplaced(self._items[index])]
+        return [self._items[index] for index in sorted(found)]
+
+
+def _triple_span(triple: SPOTriple) -> Span | None:
+    """A triple's first known span. A passive with no stated agent has no subject span."""
+    return triple.subject_span or triple.predicate_span or triple.object_span
 
 
 class RAGExporter(ExporterBase):
@@ -32,77 +47,79 @@ class RAGExporter(ExporterBase):
         if job.result.canonical_text is None:
             return json.dumps([])
 
+        annotations = _ByPlace(job.result.annotations)
+        individuals = _ByPlace(job.result.individuals)
+        properties = _ByPlace(job.result.properties)
+        triples = _ByPlace(job.result.triples, _triple_span)
+
         chunks = []
         for chunk in job.result.canonical_text.chunks:
             # Find annotations within this chunk
             chunk_annotations = []
-            for ann in job.result.annotations:
-                if ann.span.start >= chunk.start_offset and ann.span.end <= chunk.end_offset:
-                    chunk_annotations.append({
-                        "span_text": ann.span.text,
-                        "span_start": ann.span.start,
-                        "span_end": ann.span.end,
-                        "concepts": [
-                            {
-                                "concept_text": c.concept_text,
-                                **(union_fields(c) if job.result.ontology_id == "both" else {}),
-                                "folio_iri": c.folio_iri,
-                                "folio_label": c.folio_label,
-                                "branch": c.branches[0] if c.branches else "",
-                                "branches": c.branches,
-                                "confidence": c.confidence,
-                            }
-                            for c in ann.concepts
-                        ],
-                    })
+            for ann in annotations.inside(chunk):
+                chunk_annotations.append({
+                    "span_text": ann.span.text,
+                    "span_start": ann.span.start,
+                    "span_end": ann.span.end,
+                    "concepts": [
+                        {
+                            "concept_text": c.concept_text,
+                            **(union_fields(c) if job.result.ontology_id == "both" else {}),
+                            "folio_iri": c.folio_iri,
+                            "folio_label": c.folio_label,
+                            "branch": c.branches[0] if c.branches else "",
+                            "branches": c.branches,
+                            "confidence": c.confidence,
+                        }
+                        for c in ann.concepts
+                    ],
+                    **review_fields(ann),
+                })
 
             # Find individuals within this chunk
             chunk_individuals = []
-            for ind in job.result.individuals:
-                if ind.span.start >= chunk.start_offset and ind.span.end <= chunk.end_offset:
-                    chunk_individuals.append({
-                        "name": ind.name,
-                        "mention_text": ind.mention_text,
-                        "individual_type": ind.individual_type,
-                        "span_start": ind.span.start,
-                        "span_end": ind.span.end,
-                        "class_links": [
-                            {
-                                "folio_label": cl.folio_label,
-                                "folio_iri": cl.folio_iri,
-                            }
-                            for cl in ind.class_links
-                        ],
-                        "confidence": ind.confidence,
-                        "source": ind.source,
-                    })
+            for ind in individuals.inside(chunk):
+                chunk_individuals.append({
+                    "name": ind.name,
+                    "mention_text": ind.mention_text,
+                    "individual_type": ind.individual_type,
+                    "span_start": ind.span.start,
+                    "span_end": ind.span.end,
+                    "class_links": [
+                        {
+                            "folio_label": cl.folio_label,
+                            "folio_iri": cl.folio_iri,
+                        }
+                        for cl in ind.class_links
+                    ],
+                    "confidence": ind.confidence,
+                    "source": ind.source,
+                })
 
             # Find properties within this chunk
             chunk_properties = []
-            for prop in job.result.properties:
-                if prop.span.start >= chunk.start_offset and prop.span.end <= chunk.end_offset:
-                    chunk_properties.append({
-                        "property_text": prop.property_text,
-                        "span_start": prop.span.start,
-                        "span_end": prop.span.end,
-                        "folio_iri": prop.folio_iri,
-                        "folio_label": prop.folio_label,
-                        "confidence": prop.confidence,
-                        "source": prop.source,
-                    })
+            for prop in properties.inside(chunk):
+                chunk_properties.append({
+                    "property_text": prop.property_text,
+                    "span_start": prop.span.start,
+                    "span_end": prop.span.end,
+                    "folio_iri": prop.folio_iri,
+                    "folio_label": prop.folio_label,
+                    "confidence": prop.confidence,
+                    "source": prop.source,
+                })
 
             # Find triples within this chunk
             chunk_triples = []
-            for t in job.result.triples:
-                if _triple_in_chunk(t, chunk):
-                    chunk_triples.append({
-                        "subject": t.subject,
-                        "predicate": t.predicate,
-                        "object": t.object,
-                        "voice": t.voice,
-                        "confidence": t.confidence,
-                        "has_folio_link": bool(t.subject_links or t.object_links or t.predicate_links),
-                    })
+            for t in triples.inside(chunk, lambda t: bool(t.sentence) and t.sentence in chunk.text):
+                chunk_triples.append({
+                    "subject": t.subject,
+                    "predicate": t.predicate,
+                    "object": t.object,
+                    "voice": t.voice,
+                    "confidence": t.confidence,
+                    "has_folio_link": bool(t.subject_links or t.object_links or t.predicate_links),
+                })
 
             chunks.append({
                 **({"bridges": job.result.bridges or []} if job.result.ontology_id == "both" else {}),

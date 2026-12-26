@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 
 from app.models.job import Job
-from app.services.export.base import ExporterBase, triple_link_fields, union_fields
+from app.services.export.base import ExporterBase, review_fields, triple_link_fields, union_fields
 
 
 class JSONLExporter(ExporterBase):
@@ -36,6 +36,7 @@ class JSONLExporter(ExporterBase):
                     }
                     for c in ann.concepts
                 ],
+                **review_fields(ann),
             }
             lines.append(json.dumps(record))
         # Individual records

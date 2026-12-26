@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+from functools import lru_cache
 
 from openpyxl import Workbook
 from openpyxl.cell import Cell
@@ -11,7 +12,7 @@ from openpyxl.styles import Font, PatternFill
 
 from app.models.annotation import UNION_CONCEPT_FIELDS
 from app.models.job import Job
-from app.services.export.base import ExporterBase, union_cells
+from app.services.export.base import REVIEW_COLUMNS, ExporterBase, review_cells, union_cells
 from app.services.export.sanitize import clean_cell, has_formula_prefix
 
 
@@ -34,14 +35,22 @@ def _append_row(ws, row: list) -> None:
     ws.append(cells)
 
 
+@lru_cache(maxsize=256)  # A new style for each of ten thousand cells takes half a second.
+def _solid_fill(color: str) -> PatternFill:
+    return PatternFill(start_color=color, end_color=color, fill_type="solid")
+
+
+_WHITE_FONT = Font(color="FFFFFFFF")
+
+
 def _confidence_fill(confidence: float) -> PatternFill | None:
     """Return a fill color based on confidence score."""
     if confidence >= 0.90:
-        return PatternFill(start_color="FF228B22", end_color="FF228B22", fill_type="solid")  # green
+        return _solid_fill("FF228B22")  # green
     elif confidence >= 0.60:
-        return PatternFill(start_color="FFFFD700", end_color="FFFFD700", fill_type="solid")  # gold
+        return _solid_fill("FFFFD700")  # gold
     elif confidence >= 0.45:
-        return PatternFill(start_color="FFFF8C00", end_color="FFFF8C00", fill_type="solid")  # orange
+        return _solid_fill("FFFF8C00")  # orange
     return None
 
 
@@ -68,6 +77,7 @@ class ExcelExporter(ExporterBase):
         ]
         if job.result.ontology_id == "both":
             headers.extend(UNION_CONCEPT_FIELDS)
+        headers.extend(name.replace("_", " ").title() for name in REVIEW_COLUMNS)
         ws.append(headers)
         for cell in ws[1]:
             cell.font = Font(bold=True)
@@ -75,6 +85,7 @@ class ExcelExporter(ExporterBase):
         # Data rows
         row_idx = 2
         for ann in job.result.annotations:
+            review = review_cells(ann)
             for concept in ann.concepts:
                 branch_color = concept.branch_color or ""
                 hierarchy = " > ".join(concept.hierarchy_path) if concept.hierarchy_path else ""
@@ -95,17 +106,15 @@ class ExcelExporter(ExporterBase):
                 ]
                 if job.result.ontology_id == "both":
                     row_data.extend(union_cells(concept))
+                row_data.extend(review)
                 _append_row(ws, row_data)
 
                 # Apply branch color to the Branch cell
                 if branch_color:
                     try:
                         branch_cell = ws.cell(row=row_idx, column=7)
-                        fill_color = _hex_to_rgb(branch_color)
-                        branch_cell.fill = PatternFill(
-                            start_color=fill_color, end_color=fill_color, fill_type="solid"
-                        )
-                        branch_cell.font = Font(color="FFFFFFFF")
+                        branch_cell.fill = _solid_fill(_hex_to_rgb(branch_color))
+                        branch_cell.font = _WHITE_FONT
                     except Exception:
                         pass
 
