@@ -43,6 +43,13 @@ def test_pages_that_only_the_count_divides():
     assert _plain(text.split("\n")) == _plain(PAGE + LAST)
 
 
+def test_the_column_of_pleading_paper_goes():
+    column = [str(number) for number in range(1, 29)]
+    first, second = [*column, "The tenant claims a breach of"], [*column, "contract, and it asks for damages."]
+    assert _text(first, second) == "The tenant claims a breach of\ncontract, and it asks for damages."
+    assert _text(first, ["The end."]).startswith("1\n2\n")
+
+
 def test_double_spacing_and_an_empty_numbered_line():
     lines = [*_numbered(PAGE), "26"]
     assert _plain(_text(["\n".join([line, ""]) for line in lines]).split("\n")) == _plain(PAGE)
