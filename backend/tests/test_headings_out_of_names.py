@@ -77,3 +77,12 @@ def test_very_many_names_on_one_line_are_read_quickly(names):
     text = "x " * 1_000_000
     ents = [("x", start, start + 1, "ORG") for start in range(0, 200_000, 10)]
     assert entity_extractors._without_headings(text, ents) == ents
+
+
+@pytest.mark.parametrize(("name", "label", "text"), [
+    ("Mark Young", "PERSON", "1. Mark Young\n2. Ann Lee\nThe mark is hers."),
+    ("Wells Fargo", "ORG", "1. Wells Fargo\n2. Acme\nThe wells are dry."),
+    ("Will Hunt", "PERSON", "A. Will Hunt\nB. Ann Lee\nThe tenant will pay."),
+])
+def test_a_listed_name_that_holds_a_plain_word_stays(names, name, label, text):
+    assert names(text, (name, label)) == [name]

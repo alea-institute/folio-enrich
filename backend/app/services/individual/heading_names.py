@@ -110,10 +110,11 @@ class Headings:
         whole_line = line_end - label.start() <= longest and text[line_end - 1] not in ".;,"
         if not (_TITLE_END.match(text, end) or whole_line) or self._is_organization(words):
             return False
-        return (
-            clear or " " not in words and words.isupper()
-            or any(word in self._plain_words for word in re.findall(r"[a-z]{4,}", words.lower()))
-        )
+        if clear or " " not in words and words.isupper():
+            return True
+        # Every word, because "Mark Young" and "Wells Fargo" each hold a plain one.
+        long_words = re.findall(r"[a-z]{4,}", words.lower())
+        return bool(long_words) and self._plain_words.issuperset(long_words)
 
     def _line(self, place: int) -> int:
         """Where the line of *place* starts. No heading is so long that a farther start matters."""
