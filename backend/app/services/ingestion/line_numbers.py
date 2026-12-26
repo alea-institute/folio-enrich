@@ -11,6 +11,7 @@ from collections import Counter
 
 _NUMBERED = re.compile(r"[^\S\n]*(\d{1,2})(?:[^\S\n]+(?=\S)|[^\S\n]*$)")
 _CONTINUES = re.compile(r"[a-z]")
+_GOES_ON = re.compile(r"[^\W\d_][,\u2019']?\s*$")  # A table's row often ends with an amount.
 _FULL_PAGE = 20  # Transcripts have 24 or 25 lines to a page, and pleadings 25 to 28.
 _LONGEST_PAGE = 45  # A longer count is a table or a list.
 _HEADER_LINES = 4  # As many can stand above and below the numbered lines.
@@ -78,7 +79,7 @@ def _is_margin(lines: list[str], run: list[int]) -> bool:
     if not _FULL_PAGE <= len(run) <= _LONGEST_PAGE:
         return False
     going_on = sum(
-        len(lines[above].strip()) >= _WRAPPED_LINE
+        len(lines[above].strip()) >= _WRAPPED_LINE and bool(_GOES_ON.search(lines[above]))
         and bool(_CONTINUES.match(lines[index], _NUMBERED.match(lines[index]).end()))
         for above, index in zip(run, run[1:])
     )

@@ -73,3 +73,9 @@ def test_a_list_in_an_exhibit_keeps_its_numbers():
 def test_windows_line_ends_stay_in_other_text():
     source = "One.\r\nTwo.\fThree."
     assert ingest(DocumentInput(content=source, format=DocumentFormat.PLAIN_TEXT)) == source
+
+
+@pytest.mark.parametrize("read", [_text, _as_pdf])
+def test_the_rows_of_a_long_table_keep_their_numbers(read):
+    rows = [f"{number} brass handles for the front door {number * 7}" for number in range(1, 28)]
+    assert _plain(read(rows).split("\n")) == _plain(rows)
